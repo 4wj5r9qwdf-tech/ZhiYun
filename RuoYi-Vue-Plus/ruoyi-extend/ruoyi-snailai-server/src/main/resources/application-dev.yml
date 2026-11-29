@@ -33,8 +33,8 @@ spring:
       keepaliveTime: 30000
 
 server:
-  # WSL 开发端口只绑定本机，供同机 Windows 浏览器通过 localhost 转发访问。
-  address: ${SNAILAI_BIND_ADDRESS:127.0.0.1}
+  # 管理 HTTP 监听地址由环境变量控制；开发环境默认监听所有网卡，便于同网段设备访问。
+  address: ${SNAILAI_BIND_ADDRESS:0.0.0.0}
 
 --- # 监控中心配置
 spring.boot.admin.client:

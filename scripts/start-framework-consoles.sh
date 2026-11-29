@@ -17,7 +17,7 @@
 # 测试人员：JY（测试责任人）
 # 测试状态：Shell 静态检查通过；实际 XLSX 解析服务冒烟通过；启动脚本完整流程未在本工作区运行
 # 测试范围与记录位置：本轮运行验证与限制见当前交付说明；本工作区缺少 .env，未启动升级分支服务
-# 启动框架管理控制台；HTTP 管理端绑定回环地址，RPC 端口由上游组件监听。
+# 启动框架管理控制台；SnailAI HTTP 绑定地址由 SNAILAI_BIND_ADDRESS 配置，开发环境默认 0.0.0.0。
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -113,4 +113,4 @@ start_service "SnailAI" 8900 \
   "$PROJECT_ROOT/logs/ruoyi-snailai-server.log"
 
 echo "SnailJob 控制台：http://127.0.0.1:8800/snail-job/（调度 RPC：17888）"
-echo "SnailAI 控制台：http://127.0.0.1:8900/snail-ai/（gRPC：18888）"
+echo "SnailAI 控制台：http://127.0.0.1:8900/snail-ai/（HTTP 绑定：${SNAILAI_BIND_ADDRESS:-0.0.0.0}；gRPC：18888）"
