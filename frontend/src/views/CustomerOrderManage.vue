@@ -20,7 +20,7 @@ AI辅助工具：Codex（智能体）
 -->
 <script setup lang="ts">
 import { sumDecimal } from "../utils/decimalDisplay"
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onMounted, ref, watch } from 'vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import DatePicker from 'ant-design-vue/es/date-picker'
@@ -373,6 +373,38 @@ async function load() {
   })
 }
 onMounted(()=>run(async()=>{ await load(); const id=String(route.query.orderId || ''); if (/^\d+$/.test(id)) await open({id}) }))
+let orderActivated = false
+/** 返回订单标签时刷新显示名称；只替换名称，不覆盖正在编辑的订单内容。 */
+onActivated(() => {
+  if (!orderActivated) { orderActivated = true; return }
+  void (async () => {
+    try {
+      await load()
+      if (!form.value) return
+      const currentForm = form.value
+      const [latestOptions, latestOrder] = await Promise.all([
+        call('get', '/options'),
+        currentForm.id ? call('get', '/' + currentForm.id) : Promise.resolve(null),
+      ])
+      if (form.value !== currentForm) return
+      options.value = latestOptions
+      const names = new Map<string, string>((latestOptions.styles || []).map((style:any) => [String(style.id), `${style.styleCode} · ${style.name}`]))
+      // 已保存明细包括选项中不再列出的款式，以详情返回的最新名称补充。
+      for (const po of latestOrder?.document?.pos || []) for (const line of po.lines || []) {
+        if (line.styleId && line.styleName) names.set(String(line.styleId), line.styleName)
+        for (const child of line.configuration || []) if (child.childId && child.childLabel) names.set(String(child.childId), child.childLabel)
+      }
+      for (const po of currentForm.pos || []) for (const line of po.lines || []) {
+        const name = names.get(String(line.styleId))
+        if (name) line.styleName = name
+        for (const child of line.configuration || []) {
+          const childName = names.get(String(child.childId))
+          if (childName) child.childLabel = childName
+        }
+      }
+    } catch (error:any) { message.error(error.message || '刷新订单名称失败') }
+  })()
+})
 
 // 从服务端回填版本，保存后仍留在录单页。
 function hydrate(row:any) {

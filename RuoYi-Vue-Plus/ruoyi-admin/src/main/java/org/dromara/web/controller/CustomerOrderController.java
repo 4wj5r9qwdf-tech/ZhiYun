@@ -154,10 +154,14 @@ public class CustomerOrderController {
         Long user = LoginHelper.getUserId();
         String filter = """
             WHERE (created_by=? OR sales_id=? OR follower_id=? OR ?)
-              AND (?='' OR status=?) AND (order_no ILIKE ? OR document::text ILIKE ?)
+              AND (?='' OR status=?) AND (order_no ILIKE ? OR document::text ILIKE ? OR EXISTS (
+                SELECT 1 FROM rd_style s
+                WHERE (s.style_name ILIKE ? OR s.internal_code ILIKE ?)
+                  AND jsonb_path_exists(document, '$.pos[*].lines[*] ? (@.styleId == $sid || @.styleId == $nid || @.configuration[*].childId == $sid || @.configuration[*].childId == $nid)', jsonb_build_object('sid', s.style_id::text, 'nid', s.style_id))
+              ))
             """;
         String pattern = "%" + keyword + "%";
-        Object[] args = {user, user, user, reviewer(), status, status, pattern, pattern};
+        Object[] args = {user, user, user, reviewer(), status, status, pattern, pattern, pattern, pattern};
         // 总数和当前页复用筛选及人员范围，避免分页器统计不可见订单。
         // Apply identical filters and employee scope to totals and rows so pagination reveals no hidden orders.
         // Apply the same filters and employee scope to the total and the page.
@@ -196,7 +200,10 @@ public class CustomerOrderController {
 
     @GetMapping("/{id}")
     public R<Map<String,Object>> detail(@PathVariable Long id) {
-        return load(id,false);
+        var result = load(id,false);
+        // 详情仅调整返回给页面的名称，订单持久化快照和业务版本保持原样。
+        enrichListDisplayNames(List.of(result.getData()));
+        return result;
     }
     /** 判断当前登录人是否有订单审核权限，以确定订单查询范围。 / Determine whether the current user may review orders and view the full order set. */
 
@@ -218,7 +225,7 @@ public class CustomerOrderController {
         return row;
     }
 
-    /** 批量补齐列表悬浮详情使用的档案名称，兼容早期订单 JSON 未保存名称快照。 / Batch-hydrate labels for list popovers, including legacy orders without saved name snapshots. */
+    /** 批量解析订单显示名称；款式名称取当前档案，其余历史规格名称仅在快照缺失时补齐。 */
     private void enrichListDisplayNames(List<Map<String,Object>> rows) {
         var colorIds=new LinkedHashSet<Long>();
         var sizeIds=new LinkedHashSet<Long>();
@@ -242,6 +249,7 @@ public class CustomerOrderController {
                 for (Object lineValue : lines) {
                     var line=mutableMap(lineValue);
                     if (line==null) continue;
+                    replaceStyleDisplayLabel(line,"styleName",childStyles,line.get("styleId"));
                     fillDisplayLabel(line,"colorName",colorNames,line.get("colorId"));
                     fillDisplayLabel(line,"sizeName",sizeNames,line.get("sizeId"));
                     var setSpec=setSpecs.get(textId(line.get("setSpecId")));
@@ -252,7 +260,7 @@ public class CustomerOrderController {
                     if (line.get("configuration") instanceof List<?> configuration) for (Object childValue : configuration) {
                         var child=mutableMap(childValue);
                         if (child==null) continue;
-                        fillDisplayLabel(child,"childLabel",childStyles,child.get("childId"));
+                        replaceStyleDisplayLabel(child,"childLabel",childStyles,child.get("childId"));
                         fillDisplayLabel(child,"colorName",colorNames,child.get("colorId"));
                         fillDisplayLabel(child,"sizeName",sizeNames,child.get("sizeId"));
                     }
@@ -271,6 +279,7 @@ public class CustomerOrderController {
             for (Object lineValue : lines) {
                 var line=mutableMap(lineValue);
                 if (line==null) continue;
+                addDisplayId(childStyleIds,line.get("styleId"));
                 addDisplayId(colorIds,line.get("colorId"));
                 addDisplayId(sizeIds,line.get("sizeId"));
                 addDisplayId(setSpecIds,line.get("setSpecId"));
@@ -319,6 +328,12 @@ public class CustomerOrderController {
 
     /** 将数值主键安全规范化为查询映射键。 / Normalize numeric identifiers for label-map lookup. */
     private String textId(Object value) { return value==null ? "" : value.toString(); }
+
+    /** 关联款式存在时显示实时名称；档案缺失时保留订单中已有名称以便识别。 */
+    static void replaceStyleDisplayLabel(Map<String,Object> target, String field, Map<String,String> labels, Object id) {
+        String label = labels.get(id == null ? "" : id.toString());
+        if (label != null && !label.isBlank()) target.put(field, label);
+    }
 
     /** 收集有效的数值主键，忽略历史异常值而不影响订单列表。 / Collect valid numeric IDs while tolerating malformed legacy references. */
     private void addDisplayId(Set<Long> ids,Object value) {

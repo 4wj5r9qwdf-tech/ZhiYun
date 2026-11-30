@@ -325,6 +325,8 @@ public class CustomerOrderApprovalController {
             if (!(po instanceof Map<?,?> p) || !(p.get("lines") instanceof List<?> lines)) continue;
             for (Object item:lines) if (item instanceof Map<?,?> raw) {
                 @SuppressWarnings("unchecked") Map<String,Object> line=(Map<String,Object>) raw;
+                // 审批详情与订单详情保持一致，款式改名后展示当前档案名称。
+                if (line.get("styleId") != null) { var names=jdbc.queryForList("SELECT internal_code || ' · ' || style_name FROM rd_style WHERE style_id::text=?",String.class,line.get("styleId").toString()); if(!names.isEmpty()) line.put("styleName",names.getFirst()); }
                 populateSpecNames(line);
                 if (line.get("configuration") instanceof List<?> configs) for (Object c:configs) if (c instanceof Map<?,?> child) {
                     @SuppressWarnings("unchecked") Map<String,Object> part=(Map<String,Object>) child;

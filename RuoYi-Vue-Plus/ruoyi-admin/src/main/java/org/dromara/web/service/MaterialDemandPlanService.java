@@ -11,17 +11,17 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-精度审查；注明展示比率精度与采购参考量舍入边界
+ * 最近修改时间：2026-11-27
+ * 修改标记：ZY-ERP-20261127-需求计划主表行锁修复；对左连接查询只锁定计划表
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
  *   测试人员：本次整理未执行
  *   测试状态：待功能回归；历史测试记录待追溯
  *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
- * 最近测试时间：2026-11-21
+ * 最近测试时间：2026-11-27
  * 测试人员：Codex（智能体）
- * 测试状态：本次只补充注释，未改变需求计划计算行为；本类业务行为未单独回归
- * 测试范围与记录位置：精度审查记录见 Docs/功能任务/ZY-ERP-20261121-注释与数值精度审查.md
+ * 测试状态：PostgreSQL 左连接锁定及临时计划取消状态回滚验证通过；Controller 目标测试3项通过
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261113-订单与跟单.md；认证页面取消尚未实测
  */
 package org.dromara.web.service;
 
@@ -189,7 +189,8 @@ public class MaterialDemandPlanService {
 
     /** 查询需求计划和其结构化明细，统一回传汇总及调整历史。 / Load a plan with structured lines, grouped totals and quantity adjustment history. */
     public Map<String,Object> detail(Long planId, boolean lock) {
-        String lockClause = lock ? " FOR UPDATE" : "";
+        // 只锁定计划主表；创建人与修改人通过左连接读取，不能锁定可能为空的关联行。
+        String lockClause = lock ? " FOR UPDATE OF p" : "";
         var plans = jdbc.queryForList("""
             SELECT p.id::text AS id,p.plan_no AS "planNo",p.order_id::text AS "orderId",p.order_revision AS "orderRevision",
                    p.source_order_no AS "sourceOrderNo",p.customer_id::text AS "customerId",p.status,
