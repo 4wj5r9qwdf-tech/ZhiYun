@@ -73,7 +73,7 @@ function categoryNodes(rows: CustomerCategory[], forForm = false): CategoryNode[
 }
 const categoryTree = computed(() => [
   { title: '全部客户', key: 'all' },
-  ...(!categoryScopeRestricted.value ? [{ title: '未分类', key: '0' }] : []),
+  // 分类节点只使用分类管理返回的数据；“全部客户”作为列表筛选入口。
   ...categoryNodes(categoryRows.value.filter(row => {
     const activeScheme = defaultScheme.value || schemeFilter.value
     return !activeScheme || row.schemeId === activeScheme
