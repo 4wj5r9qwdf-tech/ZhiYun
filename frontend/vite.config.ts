@@ -66,6 +66,8 @@ export default defineConfig({
     }),
   ],
   server: {
+    // 允许局域网设备访问开发服务；API 和文件仍通过同源代理转发。
+    host: '0.0.0.0',
     port: 5273,
     strictPort: true, // 端口被占直接报错，不自动跳端口（固定 5273）
     // 放行花生壳等公网域名（Host 校验白名单），开发期全放行
