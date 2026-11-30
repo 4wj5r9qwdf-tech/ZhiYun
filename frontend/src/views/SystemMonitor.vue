@@ -211,6 +211,32 @@ const sizeGroupCodeRule = ref({ enabled: true, prefix: 'SG', digits: 4 })
 const savedSizeGroupCodeRule = ref({ enabled: true, prefix: 'SG', digits: 4 })
 const sizeGroupCodeEditing = ref(false)
 const sizeGroupCodeSaving = ref(false)
+const pieceCodeRule = ref({ enabled: true, prefix: '', digits: 4, start: 1 })
+const savedPieceCodeRule = ref({ ...pieceCodeRule.value })
+const pieceCodeEditing = ref(false)
+const pieceCodeSaving = ref(false)
+const componentCodeRule = ref({ enabled: true, prefix: '', digits: 4, start: 1 })
+const savedComponentCodeRule = ref({ ...componentCodeRule.value })
+const componentCodeEditing = ref(false)
+const componentCodeSaving = ref(false)
+const componentCodeLoaded = ref(false)
+/** 保存部件规则；与裁片规则保持一致的长度和数值校验。 */
+async function saveComponentCodeRule() {
+  const r = componentCodeRule.value
+  if (!/^[A-Za-z0-9_.-]{0,10}$/.test(r.prefix) || !Number.isInteger(r.digits) || r.digits < 1 || r.digits > 10 || !Number.isInteger(r.start) || r.start < 1 || r.start > 9999999999) { message.warning('请检查前缀、序号位数和起始号'); return }
+  componentCodeSaving.value = true
+  try { const res:any = await api.post('/rd/style-cut/component-code-rule', r); if (res.code !== 200) throw new Error(res.msg || '保存失败'); savedComponentCodeRule.value = { ...r }; componentCodeEditing.value = false; message.success('部件编码规则已保存'); await load() }
+  catch (error:any) { message.error(error?.response?.data?.msg || error.message || '保存失败') }
+  finally { componentCodeSaving.value = false }
+}
+async function savePieceCodeRule() {
+  const r = pieceCodeRule.value
+  if (!/^[A-Za-z0-9_.-]{0,10}$/.test(r.prefix) || !Number.isInteger(r.digits) || r.digits < 1 || r.digits > 10 || !Number.isInteger(r.start) || r.start < 1 || r.start > 9999999999) { message.warning('请检查前缀、序号位数和起始号'); return }
+  pieceCodeSaving.value = true
+  try { const res:any = await api.post('/rd/style-cut/piece-code-rule', r); if (res.code !== 200) throw new Error(res.msg || '保存失败'); savedPieceCodeRule.value = { ...r }; pieceCodeEditing.value = false; message.success('裁片编码规则已保存'); await load() }
+  catch (error:any) { message.error(error?.response?.data?.msg || error.message || '保存失败') }
+  finally { pieceCodeSaving.value = false }
+}
 const colorCodeRule = ref({ enabled: true, prefix: 'CLR', digits: 4 })
 const savedColorCodeRule = ref({ ...colorCodeRule.value })
 const colorCodeEditing = ref(false)
@@ -304,6 +330,11 @@ function syncCodeRules(configs: Record<string, any>[]) {
   if (!sizeGroupCodeEditing.value) {
     sizeGroupCodeRule.value = readCodeRule(groupRow, { enabled: true, prefix: 'SG', digits: 4 })
     savedSizeGroupCodeRule.value = { ...sizeGroupCodeRule.value }
+  }
+  if (!pieceCodeEditing.value) {
+    const row = configs.find(item => item.configKey === 'rd.piece.codeRule')
+    try { if (row?.configValue) pieceCodeRule.value = JSON.parse(String(row.configValue)) } catch { /* 后端校验错误配置 */ }
+    savedPieceCodeRule.value = { ...pieceCodeRule.value }
   }
   if (!colorCodeEditing.value) {
     colorCodeRule.value = readCodeRule(configs.find(row => row.configKey === 'base.color.codeRule'), { enabled: true, prefix: 'CLR', digits: 4 })
@@ -701,6 +732,19 @@ async function load() {
       : Array.isArray(data) ? data : data.rows || []
     if (currentKind === 'parameters' && (!recordKeyword.value.trim() || parameterView.value === 'business')) {
       syncCodeRules(records as Record<string, any>[])
+      // 业务参数列表可能分页，独立读取规则以免误显示默认值并覆盖已保存的配置。
+      if (parameterView.value === 'business' && !componentCodeEditing.value) {
+        componentCodeLoaded.value = false
+        try {
+          const ruleRes: any = await api.get('/rd/style-cut/component-code-rule')
+          if (ruleRes.code !== 200) throw new Error(ruleRes.msg || '读取部件编码规则失败')
+          if (currentRequest === requestId && !componentCodeEditing.value) {
+            componentCodeRule.value = { ...ruleRes.data }
+            savedComponentCodeRule.value = { ...ruleRes.data }
+            componentCodeLoaded.value = true
+          }
+        } catch (error: any) { if (currentRequest === requestId) message.error(error?.response?.data?.msg || error.message || '读取部件编码规则失败') }
+      }
       try {
         const categoryRes: any = await api.get('/inventory/material/category-options')
         if (categoryRes.code === 200) {
@@ -1099,6 +1143,7 @@ watch(kind, () => { rows.value = []; total.value = 0; selected.value = undefined
       <a-button v-else type="primary" :loading="loading" @click="load">刷新</a-button>
     </template>
     <section v-if="kind === 'parameters' && parameterView === 'business'" class="settings-page" :aria-busy="loading">
+      <a-alert type="info" show-icon message="基础资料自动编码说明" description="按资料类别和前缀分别递增，已使用的序号不因删除或修改而回收。新前缀从起始号开始，切回旧前缀接续历史流水；手工填写的编码也计入历史。序号位数用于补零，超过位数后自然增长。分类和仓库布局按上级范围分别计数。" />
       <div class="settings-section-title">业务规则</div>
       <a-card class="setting-card" :bordered="false">
         <div class="setting-heading"><div><h3>数字显示精度</h3><p>数量跟随计量单位。下列位数控制只读显示，编辑与结算使用原值。</p></div></div>
@@ -1134,6 +1179,30 @@ watch(kind, () => { rows.value = []; total.value = 0; selected.value = undefined
             <div class="setting-footer"><span>关闭后，新增尺码需手动填写编码。</span><a-space v-if="can('system:config:edit')"><a-button v-if="autoCodeEditing" @click="cancelAutoCodeEdit">取消</a-button><a-button v-if="autoCodeEditing" type="primary" :loading="autoCodeSaving" @click="saveAutoCode">保存规则</a-button><a-button v-else type="primary" @click="openAutoCode">修改规则</a-button></a-space></div>
           </template>
         </a-spin>
+      </a-card>
+
+      <a-card class="setting-card" :bordered="false">
+        <div class="setting-heading"><div><h3>部件自动编码</h3><p>设置新部件的自动编码规则，已有编码保持原值。</p></div><a-tag color="blue">系统内置</a-tag></div>
+        <div class="setting-controls">
+          <div class="setting-control"><span>自动生成</span><a-switch v-model:checked="componentCodeRule.enabled" :disabled="!componentCodeEditing" checked-children="开启" un-checked-children="关闭" /></div>
+          <a-form-item label="编码前缀"><a-input v-model:value="componentCodeRule.prefix" :disabled="!componentCodeEditing" :maxlength="10" placeholder="留空为纯数字" /></a-form-item>
+          <a-form-item label="序号位数"><a-input-number v-model:value="componentCodeRule.digits" :disabled="!componentCodeEditing" :min="1" :max="10" :precision="0" /></a-form-item>
+          <a-form-item label="起始号"><a-input-number v-model:value="componentCodeRule.start" :disabled="!componentCodeEditing" :min="1" :max="9999999999" :precision="0" /></a-form-item>
+          <div class="setting-example">规则示例：<strong>{{ componentCodeRule.prefix }}{{ String(componentCodeRule.start).padStart(componentCodeRule.digits, '0') }}</strong></div>
+        </div>
+        <div class="setting-footer"><span>{{ componentCodeLoaded ? '示例不代表下一个可用编号；关闭后须手动输入。' : '部件编码规则尚未读取成功，请刷新设置。' }}</span><a-space v-if="can('system:config:edit')"><a-button v-if="componentCodeEditing" @click="componentCodeRule={...savedComponentCodeRule};componentCodeEditing=false">取消</a-button><a-button v-if="componentCodeEditing" type="primary" :loading="componentCodeSaving" @click="saveComponentCodeRule">保存规则</a-button><a-button v-else type="primary" :disabled="!componentCodeLoaded" @click="componentCodeEditing=true">修改规则</a-button></a-space></div>
+      </a-card>
+
+      <a-card class="setting-card" :bordered="false">
+        <div class="setting-heading"><div><h3>裁片自动编码</h3><p>设置新裁片的自动编码规则，已有编码保持原值。</p></div><a-tag color="blue">系统内置</a-tag></div>
+        <div class="setting-controls">
+          <div class="setting-control"><span>自动生成</span><a-switch v-model:checked="pieceCodeRule.enabled" :disabled="!pieceCodeEditing" checked-children="开启" un-checked-children="关闭" /></div>
+          <a-form-item label="编码前缀"><a-input v-model:value="pieceCodeRule.prefix" :disabled="!pieceCodeEditing" :maxlength="10" placeholder="留空为纯数字" /></a-form-item>
+          <a-form-item label="序号位数"><a-input-number v-model:value="pieceCodeRule.digits" :disabled="!pieceCodeEditing" :min="1" :max="10" :precision="0" /></a-form-item>
+          <a-form-item label="起始号"><a-input-number v-model:value="pieceCodeRule.start" :disabled="!pieceCodeEditing" :min="1" :max="9999999999" :precision="0" /></a-form-item>
+          <div class="setting-example">规则示例：<strong>{{ pieceCodeRule.prefix }}{{ String(pieceCodeRule.start).padStart(pieceCodeRule.digits, '0') }}</strong></div>
+        </div>
+        <div class="setting-footer"><span>示例不代表下一个可用编号；关闭后须手动输入。</span><a-space v-if="can('system:config:edit')"><a-button v-if="pieceCodeEditing" @click="pieceCodeRule={...savedPieceCodeRule};pieceCodeEditing=false">取消</a-button><a-button v-if="pieceCodeEditing" type="primary" :loading="pieceCodeSaving" @click="savePieceCodeRule">保存规则</a-button><a-button v-else type="primary" @click="pieceCodeEditing=true">修改规则</a-button></a-space></div>
       </a-card>
 
       <a-card class="setting-card" :bordered="false">

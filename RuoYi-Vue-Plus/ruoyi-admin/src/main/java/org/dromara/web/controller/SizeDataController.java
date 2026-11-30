@@ -194,21 +194,18 @@ public class SizeDataController {
   }
   Long user=LoginHelper.getUserId();
   if(id==null) {
-   // 尺码编码从当前占用集合分配；串行化新增，避免并发请求选中同一个空号。
+   // 尺码按历史最大序号分配；串行化新增，避免并发请求分配相同号码。
    jdbc.execute(kind.equals("size") ? "SELECT pg_advisory_xact_lock(2026110404)" : "SELECT pg_advisory_xact_lock(2026110405)");
+   org.dromara.web.service.FoundationCodeHistory.lock(jdbc,kind);
    String code=Objects.toString(b.get("code"),"").trim();
    SizeCodeRule rule=kind.equals("size")?sizeCodeRule():sizeGroupCodeRule();
    if(code.isEmpty() && !rule.enabled()) return R.fail(kind.equals("size")?"自动编码已关闭，请手动填写尺码编码":"尺码组自动编码已关闭，请手动填写编号");
    if(!code.isEmpty() && code.length()>40) return R.fail("编码不能超过40个字符");
    if(!code.isEmpty() && jdbc.queryForObject("SELECT count(*) FROM "+t+" WHERE lower(code)=lower(?)",Long.class,code)>0) return R.fail("编码已存在");
-   id=code.isEmpty()
-       ?jdbc.queryForObject("INSERT INTO "+t+"(name,name_en,sort_order,remark,create_by) VALUES(?,?,?,?,?) RETURNING id",Long.class,name,en,sort,remark,user)
-       :jdbc.queryForObject("INSERT INTO "+t+"(code,name,name_en,sort_order,remark,create_by) VALUES(?,?,?,?,?,?) RETURNING id",Long.class,code,name,en,sort,remark,user);
    if(code.isEmpty()) {
-    String generated=nextAvailableCode(t,rule.prefix(),rule.digits());
-    if(generated.length()>40) return R.fail("生成编码超过40个字符，请调整编码规则");
-    jdbc.update("UPDATE "+t+" SET code=? WHERE id=?",generated,id);
+    code=nextAvailableCode(t,rule.prefix(),rule.digits());
    }
+   id=jdbc.queryForObject("INSERT INTO "+t+"(code,name,name_en,sort_order,remark,create_by) VALUES(?,?,?,?,?,?) RETURNING id",Long.class,code,name,en,sort,remark,user);
   } else {
    String code=Objects.toString(b.get("code"),"").trim();
    if(code.isEmpty() || code.length()>40) return R.fail("编码不能为空且不能超过40个字符");
@@ -228,19 +225,13 @@ public class SizeDataController {
   String value=Long.toString(number);
   return prefix+"0".repeat(Math.max(0,digits-value.length()))+value;
  }
- /** 按当前有效编码找最小空号；删除记录释放该编码，尺码表清空后从 1 重新分配。 */
+ /** 按资料范围和前缀接续历史最大序号。 */
  private String nextAvailableSizeCode(String prefix,int digits) {
   return nextAvailableCode("sys_size",prefix,digits);
  }
  private String nextAvailableCode(String table,String prefix,int digits) {
   if(!Set.of("sys_size","sys_size_group").contains(table)) throw new IllegalArgumentException("未知编码表");
-  Set<String> used=new HashSet<>(jdbc.queryForList("SELECT lower(code) FROM "+table,String.class));
-  for(long number=1;number<Long.MAX_VALUE;number++) {
-   String candidate=formatCode(prefix,digits,number);
-   if(candidate.length()>40) throw new IllegalStateException("生成编码超过40个字符，请调整编码规则");
-   if(!used.contains(candidate.toLowerCase(Locale.ROOT))) return candidate;
-  }
-  throw new IllegalStateException("没有可用的尺码编码序号");
+  return org.dromara.web.service.FoundationCodeHistory.next(jdbc,table.equals("sys_size")?"size":"size-group",prefix,digits,40);
  }
  private record SizeCodeRule(boolean enabled,String prefix,int digits) {}
  private SizeCodeRule sizeCodeRule() {
