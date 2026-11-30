@@ -21,6 +21,7 @@ AI辅助工具：Codex（智能体）
 <script setup lang="ts">
 import { computed, ref, onMounted, watch, nextTick } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
+import { useTabsStore } from '../store/tabs'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
@@ -459,7 +460,13 @@ async function closeEditor() {
     await query()
   }
 }
-onBeforeRouteLeave(async () => !saving.value && await confirmLeave())
+onBeforeRouteLeave(async (to) => {
+  if (saving.value) return false
+  // 标签仍打开且目标属于系统布局时，草稿由标签缓存保留；关标签或离开系统时继续确认。
+  const staysOpen = useTabsStore().tabs.some(tab => tab.name === 'StyleBomManage')
+  const inSystem = /^\/(system|approve|order|stock|rd|welfare|person|property|workbench)(\/|$)/.test(to.path)
+  return staysOpen && inSystem ? true : await confirmLeave()
+})
 const previewOpen = ref(false)
 watch(previewOpen, value => {
   if (!value && previewSelection) {

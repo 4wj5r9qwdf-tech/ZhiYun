@@ -20,11 +20,10 @@ AI辅助工具：Codex（智能体）
 -->
 <script setup lang="ts">
 /**
- * 系统模块布局壳（/system）：左侧竖排模块导航 + 顶栏(TopBar) + 内容区(<router-view>)
- * 内容区按子路由渲染：'' → SystemIndex(功能卡片)，'company' → Company(公司档案)
- * 左侧导航和顶栏常驻，子页面切换不丢导航。
+ * 系统模块布局壳：左侧模块导航、顶栏和多标签内容区。
+ * 功能页按标签独立缓存，标签关闭时释放实例；不同路由复用组件时仍隔离各自状态。
  */
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, defineComponent, ref, watch, onMounted, onBeforeUnmount, type PropType, type VNode } from 'vue'
 import { approvalTodoCount } from '../utils/approvalTodo'
 import { useRouter, useRoute } from 'vue-router'
 import message from 'ant-design-vue/es/message'
@@ -36,6 +35,25 @@ import { useTabsStore } from '../store/tabs'
 const router = useRouter()
 const route = useRoute()
 const tabsStore = useTabsStore()
+// 同一个组件可能对应多个功能路由；为每个标签建立独立的具名缓存入口。
+const tabWrappers = new Map<string, ReturnType<typeof defineComponent>>()
+function tabComponent(name: string) {
+  let wrapper = tabWrappers.get(name)
+  if (!wrapper) {
+    wrapper = defineComponent({
+      name: `TabCache_${name}`,
+      props: { page: { type: Object as PropType<VNode>, required: true } },
+      setup(props) { return () => props.page },
+    })
+    tabWrappers.set(name, wrapper)
+  }
+  return wrapper
+}
+const cachedTabNames = computed(() => tabsStore.tabs.map(tab => `TabCache_${tab.name}`))
+// 关闭任何标签后同步删除缓存入口；KeepAlive 的 include 负责卸载对应页面。
+watch(() => tabsStore.tabs.map(tab => tab.name), names => {
+  for (const name of tabWrappers.keys()) if (!names.includes(name)) tabWrappers.delete(name)
+})
 const approvalCount = ref(0)
 let approvalTimer: ReturnType<typeof setInterval> | undefined
 async function refreshApprovalCount() { try { approvalCount.value = await approvalTodoCount() } catch { /* 保留上次结果。 */ } }
@@ -187,7 +205,12 @@ function menuAction(action: string) {
       </Teleport>
 
       <div class="content">
-        <router-view />
+        <router-view v-slot="{ Component, route: childRoute }">
+          <keep-alive :include="cachedTabNames">
+            <component v-if="Component && childRoute.meta.tab" :is="tabComponent(String(childRoute.name))" :key="String(childRoute.name)" :page="Component" />
+          </keep-alive>
+          <component :is="Component" v-if="Component && !childRoute.meta.tab" />
+        </router-view>
       </div>
     </div>
   </div>
