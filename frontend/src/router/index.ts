@@ -8,14 +8,16 @@
 // 初始开发人员：JY（织云项目自研内容）
 // 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 // 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-// 最近修改人员：JY
+// 既有修改记录：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为。
+// 最近修改人员：Codex（智能体）
 // AI辅助工具：Codex（智能体）
-// 最近修改时间：2026-11-20
-// 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-// 最近测试时间：本次整理未执行功能测试
-// 测试人员：本次整理未执行
-// 测试状态：待功能回归；历史测试记录待追溯
-// 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+// 最近修改时间：2026-11-25
+// 修改标记：ZY-ERP-20261125-款式部件裁片基础资料；款式部件与裁剪树合并为单一画布配置路由
+// 既有测试记录（2026-11-20）：注释整理时未执行功能测试；历史测试记录待追溯。
+// 最近测试时间：2026-11-25
+// 测试人员：Codex（开发自测）
+// 测试状态：前端 TypeScript 检查与 Vite 生产构建通过；登录后的路由和菜单访问待 JY 验收
+// 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
 import { canOpenFunction } from '../config/modules'
 import { ensurePerms } from '../utils/perms'
 import { createRouter, createWebHistory } from 'vue-router'
@@ -89,6 +91,10 @@ const router = createRouter({
       { path: '', name: 'RAndDIndex', component: () => import('../views/RAndDIndex.vue'), meta: { title: '研发' } },
       { path: 'styles', name: 'StyleManage', component: () => import('../views/StyleManage.vue'), meta: { title: '款式档案', tab: true } },
       { path: 'style-boms', name: 'StyleBomManage', component: () => import('../views/StyleBomManage.vue'), meta: { title: '款式 BOM', tab: true } },
+      { path: 'components', name: 'ComponentCatalogManage', component: () => import('../views/StyleCutCatalogManage.vue'), props: { kind: 'part' }, meta: { title: '部件资料', tab: true } },
+      { path: 'cut-types', name: 'CutTypeCatalogManage', component: () => import('../views/StyleCutCatalogManage.vue'), props: { kind: 'cutType' }, meta: { title: '裁剪类型', tab: true } },
+      { path: 'pattern-pieces', name: 'PatternPieceCatalogManage', component: () => import('../views/StyleCutCatalogManage.vue'), props: { kind: 'piece' }, meta: { title: '裁片资料', tab: true } },
+      { path: 'style-cut-compositions', name: 'StyleCutCompositionManage', component: () => import('../views/StyleCutStructureManage.vue'), meta: { title: '款式部件裁剪构成', tab: true } },
     ] },
     { path: '/welfare', component: () => import('../views/Home.vue'), children: [
       { path: '', name: 'WelfareIndex', component: () => import('../views/WelfareIndex.vue'), meta: { title: '后勤' } },
@@ -147,12 +153,16 @@ const ROUTE_PERMS: Record<string, string> = {
   CustomerOrderManage: 'order:customer-order:list',
   MaterialDemandPlanManage: 'order:material-demand-plan:list',
   StyleBomManage: 'rd:bom:list',
+  ComponentCatalogManage: 'rd:component:list',
+  CutTypeCatalogManage: 'rd:cut-type:list',
+  PatternPieceCatalogManage: 'rd:pattern-piece:list',
+  StyleCutCompositionManage: 'rd:style-cut-composition:list',
   WarehouseManage: 'inventory:warehouse:list', WarehouseLayoutManage: 'inventory:location:list', MaterialManage: 'inventory:material:list',
   SizeManage: 'system:size:list', SizeGroupManage: 'system:size-group:list', ColorManage: 'system:color:list',
   UnitManage: 'system:unit:list', CategoryManage: 'system:category:list',
   Company: 'system:company:list', CustomerManage: 'system:customer:list', CountryRegionManage: 'system:country:list',
 }
-const needAuth = ['NoticeManage', 'LoginLogs', 'CodeGeneratorManage', 'FrameworkAdminConsole', 'FrameworkSnailJobConsole', 'FrameworkSnailAiConsole', 'FrameworkApiDocs', 'ApprovalIndex', 'ApprovalCategories', 'ApprovalDefinitions', 'ApprovalInstances', 'ApprovalTaskMonitor', 'WorkflowSpelManage', 'WorkflowLeaveDemo', 'ApprovalWaiting', 'ApprovalCopies', 'ApprovalInitiated', 'ApprovalFinished', 'ApprovalBindingManage', 'UnitManage', 'CategoryManage', 'ClientDirectory', 'StorageDirectory', 'FileDirectory', 'ParameterDirectory', 'DictionaryDirectory', 'CacheOverview', 'MenuDirectory', 'OperationLogs', 'OnlineUsers', 'SizeManage', 'SizeGroupManage', 'ColorManage', 'OrderIndex', 'CustomerOrderManage', 'MaterialDemandPlanManage', 'CustomerManage', 'Workbench', 'SystemIndex', 'Company', 'RoleManage', 'SystemTemplate', 'TagManage', 'CountryRegionManage', 'PersonIndex', 'Person', 'OrgManage', 'PostManage', 'PropertyIndex', 'BuildingManage', 'StockIndex', 'WarehouseManage', 'WarehouseLayoutManage', 'MaterialManage', 'RAndDIndex', 'StyleManage', 'StyleBomManage', 'WelfareIndex']
+const needAuth = ['NoticeManage', 'LoginLogs', 'CodeGeneratorManage', 'FrameworkAdminConsole', 'FrameworkSnailJobConsole', 'FrameworkSnailAiConsole', 'FrameworkApiDocs', 'ApprovalIndex', 'ApprovalCategories', 'ApprovalDefinitions', 'ApprovalInstances', 'ApprovalTaskMonitor', 'WorkflowSpelManage', 'WorkflowLeaveDemo', 'ApprovalWaiting', 'ApprovalCopies', 'ApprovalInitiated', 'ApprovalFinished', 'ApprovalBindingManage', 'UnitManage', 'CategoryManage', 'ClientDirectory', 'StorageDirectory', 'FileDirectory', 'ParameterDirectory', 'DictionaryDirectory', 'CacheOverview', 'MenuDirectory', 'OperationLogs', 'OnlineUsers', 'SizeManage', 'SizeGroupManage', 'ColorManage', 'OrderIndex', 'CustomerOrderManage', 'MaterialDemandPlanManage', 'CustomerManage', 'Workbench', 'SystemIndex', 'Company', 'RoleManage', 'SystemTemplate', 'TagManage', 'CountryRegionManage', 'PersonIndex', 'Person', 'OrgManage', 'PostManage', 'PropertyIndex', 'BuildingManage', 'StockIndex', 'WarehouseManage', 'WarehouseLayoutManage', 'MaterialManage', 'RAndDIndex', 'StyleManage', 'StyleBomManage', 'ComponentCatalogManage', 'CutTypeCatalogManage', 'PatternPieceCatalogManage', 'StyleCutCompositionManage', 'WelfareIndex']
 router.beforeEach(async (to) => {
   const token = sessionStorage.getItem('token')
   if (to.name === 'SnailAiTraces' && !token) return { name: 'Login' }

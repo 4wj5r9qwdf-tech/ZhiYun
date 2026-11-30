@@ -8,14 +8,16 @@
 // 初始开发人员：JY（织云项目自研内容）
 // 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 // 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-// 最近修改人员：JY
+// 既有修改记录：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为。
+// 最近修改人员：Codex（智能体）
 // AI辅助工具：Codex（智能体）
-// 最近修改时间：2026-11-20
-// 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-// 最近测试时间：本次整理未执行功能测试
-// 测试人员：本次整理未执行
-// 测试状态：待功能回归；历史测试记录待追溯
-// 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+// 最近修改时间：2026-11-25
+// 修改标记：ZY-ERP-20261125-款式部件裁片基础资料；增加两个独立款式关系功能导航
+// 既有测试记录（2026-11-20）：注释整理时未执行功能测试；历史测试记录待追溯。
+// 最近测试时间：2026-11-25
+// 测试人员：Codex（开发自测）
+// 测试状态：前端 TypeScript 检查与 Vite 生产构建通过；实际登录菜单权限待 JY 验收
+// 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
 import { canEnter } from '../utils/perms'
 /**
  * 全站目录配置（系统级，集中维护）：
@@ -96,6 +98,10 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'property_building', title: '建筑档案', desc: '厂房/行政楼/宿舍楼', icon: 'ShopOutlined', route: 'BuildingManage', module: 'property' , perm: 'system:building:list' },
   { key: 'rd_style', title: '款式档案', desc: '维护研发、样衣与订单共用款式', icon: 'TagsOutlined', route: 'StyleManage', module: 'rd', perm: 'rd:style:list' },
   { key: 'rd_bom', title: '款式 BOM', desc: '维护款式用料、核对颜色尺码并试算需求', icon: 'FileTextOutlined', route: 'StyleBomManage', module: 'rd', perm: 'rd:bom:list' },
+  { key: 'rd_components', title: '部件资料', desc: '维护可复用的服装部件名称与编码', icon: 'AppstoreOutlined', route: 'ComponentCatalogManage', module: 'rd', perm: 'rd:component:list' },
+  { key: 'rd_cut_types', title: '裁剪类型', desc: '维护面布、里布等企业裁剪类型', icon: 'TagsOutlined', route: 'CutTypeCatalogManage', module: 'rd', perm: 'rd:cut-type:list' },
+  { key: 'rd_pattern_pieces', title: '裁片资料', desc: '维护可复用裁片名称与编码', icon: 'BuildOutlined', route: 'PatternPieceCatalogManage', module: 'rd', perm: 'rd:pattern-piece:list' },
+  { key: 'rd_style_cut_compositions', title: '款式部件裁剪构成', desc: '用同一画布维护款式部件、裁剪类型、裁片用量与分包组合', icon: 'ScissorOutlined', route: 'StyleCutCompositionManage', module: 'rd', perm: 'rd:style-cut-composition:list' },
   // 库存模块
   { key: 'inventory_warehouse', title: '仓库管理', desc: '维护仓库档案、类型标签与负责人', icon: 'DatabaseOutlined', route: 'WarehouseManage', module: 'stock', perm: 'inventory:warehouse:list' },
   { key: 'inventory_location', title: '仓库布局', desc: '维护库区、货架、货位及所属关系', icon: 'EnvironmentOutlined', route: 'WarehouseLayoutManage', module: 'stock', perm: 'inventory:location:list' },

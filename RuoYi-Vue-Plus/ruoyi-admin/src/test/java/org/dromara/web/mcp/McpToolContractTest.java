@@ -9,14 +9,14 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-MCP调用前置契约；校验全部写工具展示确认及关键业务差异
- * 最近测试时间：2026-11-21
- * 测试人员：Codex（智能体）
- * 测试状态：通过（9 项 MCP 工具契约测试）
- * 测试范围与记录位置：全部写工具确认描述、款式/审批/分类契约和工具注册；Maven Surefire 报告
+ * 最近修改时间：2026-11-29
+ * 修改标记：ZY-ERP-20261121-MCP调用前置契约；ZY-ERP-20261127-登记部件资料工具并校验数量与写确认契约；ZY-ERP-20261129-登记裁片资料工具
+ * 最近测试时间：2026-11-29
+ * 测试人员：Codex（开发自测）
+ * 测试状态：MCP 工具契约测试通过，共10项；仅验证静态注解契约，不代表运行服务中的认证工具发现或业务读写
+ * 测试范围与记录位置：全部写工具确认描述、款式/审批/分类契约、部件及裁片资料工具注册；Maven Surefire 报告
  */
 package org.dromara.web.mcp;
 
@@ -56,6 +56,8 @@ class McpToolContractTest {
         StyleBomMcpTools.class,
         StyleMcpTools.class,
         WarehouseMcpTools.class,
+        StyleCutCatalogMcpTools.class,
+        StyleCutPieceMcpTools.class,
         McpDemoServerTool.class
     );
     private static final List<String> OPTIONAL_WORDS = List.of("可选", "默认", "省略", "不传", "留空");
@@ -95,6 +97,24 @@ class McpToolContractTest {
         assertEquals(List.of(), violations, "MCP optional-parameter metadata is inconsistent");
     }
 
+    /** Optional string parameters use a non-null MCP schema; their descriptions must not promise that JSON null is accepted. */
+    @Test
+    void styleCatalogOptionalStringsMustNotAdvertiseJsonNullAsAnAcceptedValue() {
+        for (Class<?> toolClass : List.of(StyleCutCatalogMcpTools.class, StyleCutPieceMcpTools.class)) {
+            for (Method method : toolClass.getDeclaredMethods()) {
+                if (method.getAnnotation(McpTool.class) == null) continue;
+                for (Parameter parameter : method.getParameters()) {
+                    McpToolParam metadata = parameter.getAnnotation(McpToolParam.class);
+                    if (metadata.required() || parameter.getType() != String.class) continue;
+                    String description = metadata.description();
+                    assertFalse(description.contains("null或") || description.contains("null、") || description.contains("null表示"),
+                        toolClass.getSimpleName() + "." + method.getName() + "." + parameter.getName()
+                            + " must not advertise JSON null as an accepted MCP argument");
+                }
+            }
+        }
+    }
+
     /** MCP 工具名必须唯一，避免 Skill 指向含义不确定的工具。 / MCP names must be unique so Skills resolve to one tool. */
     @Test
     void toolNamesMustBeUnique() {
@@ -111,7 +131,7 @@ class McpToolContractTest {
                 assertEquals(true, names.add(tool.name()), "Duplicate MCP tool name: " + tool.name());
             }
         }
-        assertEquals(159, annotatedMethods, "Update the expected tool total when MCP registration intentionally changes");
+        assertEquals(173, annotatedMethods, "Update the expected tool total when MCP registration intentionally changes");
     }
 
     /** 款式写工具须声明调用前展示实际目标和影响并取得本次确认。 / Style write tools must require a pre-call review and one-time employee confirmation. */
@@ -183,7 +203,13 @@ class McpToolContractTest {
     void materialPersonnelAndCategoryWriteToolsAreRegistered() {
         for (String name : List.of("material_create", "material_update", "material_set_status", "material_delete",
             "person_create", "person_update", "person_delete", "person_restore",
-            "category_create", "category_update", "category_delete")) {
+            "category_create", "category_update", "category_delete",
+            "component_catalog_list", "component_catalog_create", "component_catalog_update",
+            "component_catalog_set_status", "component_catalog_delete", "component_code_rule_get", "component_code_rule_set")) {
+            assertNotNull(findTool(name), "Expected backend MCP registration for " + name);
+        }
+        for (String name : List.of("pattern_piece_catalog_list", "pattern_piece_catalog_create", "pattern_piece_catalog_update",
+            "pattern_piece_catalog_set_status", "pattern_piece_catalog_delete", "pattern_piece_code_rule_get", "pattern_piece_code_rule_set")) {
             assertNotNull(findTool(name), "Expected backend MCP registration for " + name);
         }
     }
