@@ -11,11 +11,11 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：JY
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-款式写入字段契约；拒绝非单款模式中被静默忽略的单款规格集合
+ * 最近修改时间：2026-11-27
+ * 修改标记：ZY-ERP-20261127-款号可编辑；修改保持款式 ID 并使用唯一约束及审计
  * 最近测试时间：2026-11-21
  * 测试人员：Codex（智能体）
- * 测试状态：通过（款式控制器模式契约 2 项测试）
+ * 测试状态：款式控制器模式契约 2 项及 MCP 输入/工具契约测试通过；款号修改实际登录流程待验证
  * 测试范围与记录位置：单款与套装规格输入边界；Maven Surefire 报告
  */
 package org.dromara.web.controller;
@@ -337,7 +337,6 @@ public class StyleController {
         String code = field(input.styleCode(), 60, "款号");
         String name = field(input.name(), 120, "款式名称");
         if (code.isEmpty() || name.isEmpty()) return R.fail("款号和款式名称必填");
-        if (styleId != null && !code.equals(before.get("styleCode"))) return R.fail("款号创建后固定");
         Long categoryId = input.categoryId();
         if (categoryId == null || !categories.categoryAllowed(categoryId)
             || (!Objects.equals(categoryId, id(before.get("categoryId"))) && !categories.categoryIsActive(categoryId))) {
@@ -388,9 +387,11 @@ public class StyleController {
                     VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING style_id
                     """, Long.class, args.toArray());
             } else {
+                // 修改款号保留原款式 ID；唯一索引约束并发重复，审计快照记录修改前后的款号。
+                args.addFirst(code);
                 args.add(styleId);
                 jdbc.update("""
-                    UPDATE rd_style SET style_name=?,customer_id=?,category_id=?,season=?,description=?,
+                    UPDATE rd_style SET internal_code=?,style_name=?,customer_id=?,category_id=?,season=?,description=?,
                                         cover_oss_id=?,remark=?,production_mode=?,same_hanger=?,update_by=?,update_time=now() WHERE style_id=?
                     """, args.toArray());
                 savedId = styleId;

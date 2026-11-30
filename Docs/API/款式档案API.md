@@ -27,7 +27,7 @@
 
 ## 写入字段
 
-`styleCode` 是必填唯一款号，创建后固定；`name`、`categoryId` 必填。客户 `customerId`、季节 `season`、说明 `description` 和 `remark` 可选。季节使用春、夏、秋、冬、春夏、秋冬、四季，历史值可保留。标签 ID 用 `tagIds`。
+`styleCode` 是必填唯一款号，新增和编辑时均可填写；`name`、`categoryId` 必填。款号全局不区分大小写唯一，修改保留款式 ID 并记审计。客户 `customerId`、季节 `season`、说明 `description` 和 `remark` 可选。季节使用春、夏、秋、冬、春夏、秋冬、四季，历史值可保留。标签 ID 用 `tagIds`。
 
 `productionMode` 为 `single`（单款）、`combined`（合并生产套装）或 `separate`（分开生产套装）。`sameHanger` 仅适用于合并生产。套装的 `members` 包含 `childId`、`roleName` 和每套正整数 `quantity`；单款以 `colorIds`、`sizeIds` 和 `excludedPairs`（每项含 `colorId`、`sizeId`）记录规格。详情读取后应保留已有项目，按最终集合提交。
 
@@ -45,12 +45,12 @@
 
 ### style_create.arguments.body 与 style_update.arguments.body 标量字段
 
-更新是“完整标量对象 + 可选关联集合”：更新时下表标为“更新必填”的每个标量键都必须出现，不能只提交变化字段；创建时只要求款号、名称、分类。创建和更新均拒绝未列出的键。styleCode 创建后固定；更新时须原样提交查询所得款号。
+更新是“完整标量对象 + 可选关联集合”：更新时下表标为“更新必填”的每个标量键都必须出现，不能只提交变化字段；创建时只要求款号、名称、分类。创建和更新均拒绝未列出的键。更新时提交最终款号，修改后仍须符合唯一性校验。
 
 | 字段路径 | JSON 类型/格式/示例值 | 必填条件与省略结果 | null / 空白 / 空集合结果 | 用途、来源、默认、校验与副作用 |
 |---|---|---|---|---|
 | arguments.body | object；{"styleCode":"ST001","name":"示例衬衣","categoryId":"10001"} | 创建、更新均必填 | null 拒绝；{} 因缺少必填字段拒绝 | 只接受本表和下表列出的款式字段；未知键拒绝 |
-| arguments.body.styleCode | string；"ST001" | 创建必填；更新必填并复制现值 | null、空白拒绝 | 唯一款号，最长 60 字；创建后不可改 |
+| arguments.body.styleCode | string；"ST001" | 创建、更新必填 | null、空白拒绝 | 唯一款号，最长 60 字；允许修改，全局不区分大小写唯一 |
 | arguments.body.name | string；"示例衬衣" | 创建和更新均必填 | null、空白拒绝 | 款式名称，最长 120 字；更新提交最终名称 |
 | arguments.body.customerId | string 或 null；"50001" | 创建可省略（不关联客户）；更新必填 | null 清除客户关联；空白字符串、数字拒绝 | 客户 ID 从有效客户选项复制；服务端拒绝不存在或停用的客户 |
 | arguments.body.categoryId | string；"10001" | 创建和更新均必填 | null、空白、数字拒绝 | 款式分类 ID；必须属于当前人员可维护范围，新增/改分类还须有效 |

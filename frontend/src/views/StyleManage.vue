@@ -945,7 +945,7 @@ onBeforeUnmount(() => {
       <section id="style-form-basic" class="form-section">
       <div class="section-heading"><div><strong>基础资料</strong><p>{{ setDraft ? '填写这个子款自己的分类、标签及其他资料。' : '填写当前款式的基本信息。' }}</p></div></div>
       <div class="style-fields">
-        <a-form-item label="款号" required><a-input v-model:value="form.styleCode" :disabled="!!editId" :maxlength="60" placeholder="创建后固定" /></a-form-item>
+        <a-form-item label="款号" required><a-input v-model:value="form.styleCode" :maxlength="60" placeholder="请输入款号" /></a-form-item>
         <a-form-item label="款式名称" required><a-input v-model:value="form.name" :maxlength="120" /></a-form-item>
         <a-form-item label="客户"><a-select v-model:value="form.customerId" :options="customerOptions" show-search option-filter-prop="label" allow-clear placeholder="自主研发可留空" /></a-form-item>
         <a-form-item label="分类类型">
