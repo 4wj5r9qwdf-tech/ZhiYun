@@ -9,17 +9,18 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY（Codex 协助）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-24
-修改标记：ZY-ERP-20261124-登录回车提交；A/B 模式下页面任意位置回车均提交
-最近测试时间：2026-11-24
-测试人员：Codex（智能体）
-测试状态：TypeScript 检查、Vite 生产构建、开发转换与键盘处理静态断言通过；共享浏览器不可用，实际按键未实测
-测试范围与记录位置：vue-tsc -b、vite build、Vite Login.vue 开发转换、页面级回车/自动填充值同步/监听清理静态断言、git diff --check
+最近修改时间：2026-11-26
+修改标记：ZY-ERP-20261126-登录加密请求；发送后端要求的 AES/RSA 请求密文
+最近测试时间：2026-11-26
+测试人员：JY（Codex 辅助执行）
+测试状态：TypeScript 检查和 Vite 生产构建通过；加密请求已通过本地后端 AES/RSA 解密并到达账号校验，真实账号登录待用户复验
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261126-登录请求加密修复.md；`pnpm build`；虚构测试账号验证本地 `/auth/login` 已进入账号校验
 -->
 <script setup lang="ts">
 import { ensurePerms, resetPerms } from '../utils/perms'
+import { encryptApiRequest } from '../utils/apiCrypto'
 /**
  * 登录页：左侧品牌区（背景图 A/B 模式、logo、公司名、宣传语）不变
  * 右侧表单改用 ant-design-vue（a-form + a-input + a-button + a-alert）
@@ -114,12 +115,19 @@ async function handleLogin() {
   loading.value = true
   successMsg.value = ''
   try {
-    // RuoYi-Vue-Plus 6.x 登录：clientId 取 sys_client 表 pc 客户端
-    const res: any = await api.post('/auth/login', {
+    // 服务端 AuthController.login 标记了 @ApiEncrypt；将 JSON 按 api-decrypt 的 AES/RSA 协议加密，
+    // 否则 CryptoFilter 会在校验账号密码前返回 403“没有访问权限”。
+    const encrypted = encryptApiRequest({
       clientId: CLIENT_ID,
       grantType: 'password',
       username: loginForm.value.username.trim(),
       password: loginForm.value.password,
+    })
+    const res: any = await api.post('/auth/login', encrypted.encryptedBody, {
+      headers: {
+        'Content-Type': 'text/plain;charset=UTF-8',
+        'encrypt-key': encrypted.encryptedKey,
+      },
     })
     if (res.code === 200 && res.data?.access_token) {
       sessionStorage.setItem('token', res.data.access_token)
