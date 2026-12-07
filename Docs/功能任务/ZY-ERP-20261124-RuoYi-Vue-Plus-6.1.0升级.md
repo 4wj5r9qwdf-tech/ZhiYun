@@ -10,8 +10,8 @@
 任务负责人：Codex（智能体）
 最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-24
-修改标记：ZY-ERP-20261124-RuoYi6.1.0；完成上游源码与依赖升级、工作流兼容、PostgreSQL 迁移及构建验证
+最近修改时间：2026-12-07
+修改标记：ZY-ERP-20261207-整理工作区引用，保留原升级记录
 最近测试时间：2026-11-24
 测试人员：Codex（智能体；Maven 全量测试、前端生产构建、临时 PostgreSQL 16 迁移验证）
 测试状态：代码升级与自动化验证完成；真实账号/服务联调及 JY 验收待完成
@@ -35,7 +35,7 @@ AI辅助工具：Codex（智能体）
 - 目标用户/角色：ERP 开发维护人员及拥有相应菜单和数据范围权限的员工。
 - 本次包含：将 `RuoYi-Vue-Plus/` 上游源码基线升级至 `v6.1.0`；同步该版本管理的 Maven 依赖及生成的 flattened POM；移植织云 ERP 定制；评估根目录独立前端依赖并完成冻结锁文件构建；核实 Warm-Flow 数据迁移及用户组织数据范围；完成后端测试、前端构建和隔离数据库迁移验证。
 - 本次不包含：更换 SnailAI 主版本、切换 Agent 框架、升级生产环境、执行生产数据库迁移、无证据地批量升级未被上游或织云使用的依赖。
-- 前置条件与依赖：已建立本地检查点 `45b7b3a`，保存此前工作区改动；升级在 `codex/ruoyi-6-1-upgrade` 分支进行。当前主工作区 `/home/it/ZhiYun` 保留原有未提交副本。
+- 前置条件与依赖：已建立本地检查点 `45b7b3a`。升级在 `codex/ruoyi-6-1-upgrade` 分支进行，当时的主工作区保留原有未提交改动。
 - 已确认的规则及来源：逐项对照官方 `v6.1.0` 标签下全部 Maven POM；父 POM 的版本属性和模块依赖声明均已同步，没有发现漏掉的上游版本或依赖坐标。相较本仓库升级前实际 POM，本次改动的版本包括 Spring Boot 4.1.1→4.1.2、Spring Boot Admin 4.1.2→4.1.4、Spring AI 2.0.1→2.0.2、MyBatis-Plus 3.5.17→3.5.18、dynamic-datasource 4.5.0→4.6.0、Anyline 8.7.3-20260306→17.7.6-20261020、Redisson 4.7.0→4.8.0、Fesod 2.0.2-incubating→2.1.0-incubating、Fory 1.7.4→1.7.7、Warm-Flow 1.8.9→2.1.1、LiteFlow 2.16.2.1→2.16.3.1。升级前已与目标值一致的属性也保留在目标版本，包括 Sa-Token 1.46.0、JustAuth 3.0.1、BouncyCastle 1.86、MapStruct Plus 1.5.3、Lombok 1.18.48、AWS SDK 2.55.4、Mica MQTT 2.6.12、Springdoc 3.1.1 及 Maven Compiler/Surefire/Flatten 插件版本。SnailAI 仍为 1.1.1；SnailAI 模块新增的 Elasticsearch 9.4.2 客户端也按上游同步。Warm-Flow 新坐标为 `io.github.sgs98`，并切换到 Spring Boot 4 starter。项目定制差异为 PostgreSQL 驱动、SpringDoc UI 显式版本和 ERP AI JDBC 依赖。根目录 `frontend/` 是独立 ERP 前端，本次依赖锁文件未改变，类型检查和生产构建通过。Warm-Flow 存量库需执行 PostgreSQL 专用迁移；只在隔离数据库验证。
 - 待业务负责人决定的事项、影响和推荐方案：未发现需要改变既定 ERP 业务规则的事项；如验证发现上游迁移要求改变审批状态含义、现有组织数据范围或业务单据行为，将暂停该部分并提交影响说明。
 

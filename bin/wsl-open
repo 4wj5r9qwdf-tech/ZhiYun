@@ -12,14 +12,14 @@
 # 当前责任人：JY（项目维护责任）
 # 最近修改人员：JY（Codex辅助）
 # AI辅助工具：Codex（智能体）
-# 最近修改时间：2026-11-25
-# 修改标记：ZY-ERP-20261125-文件头补齐；按当前开发规范补全元信息字段，仅调整注释。
+# 最近修改时间：2026-12-07
+# 修改标记：ZY-ERP-20261207-从 Windows 环境定位浏览器，支持本机路径覆盖
 # 测试时间：2026-11-20T18:02:03+08:00
 # 测试人员：Codex（文件头元信息核对）
 # 测试状态：头部字段核对通过；本次未重跑业务功能测试，既有结果见对应功能验收记录。
-# 最近测试时间：2026-11-25
-# 最近测试人员：JY（测试责任人）；AI辅助工具：Codex（静态核对）
-# 最近测试状态：通过；检查文件头注释闭合、Git 差异检查通过且正文逐字节不变；未执行构建或业务运行测试。
+# 最近测试时间：2026-12-07
+# 最近测试人员：Codex（智能体）
+# 最近测试范围：用模拟 Windows 命令验证浏览器选择、安装目录定位及 URL 传递。
 # 说明：织云 ERP 项目文件：bin/wsl-open
 
 # wsl-open <url>  —  从 WSL 直接调用 Windows 侧浏览器
@@ -32,10 +32,10 @@ set -euo pipefail
 BROWSER="${WSL_BROWSER:-chrome}"
 URL="${1:-}"
 
-if [[ "${1:-}" == "-c" || "${1:-}" == "-e" ]]; then
-  BROWSER="$1"
-  URL="${2:-}"
-fi
+case "${1:-}" in
+  -c) BROWSER=chrome; URL="${2:-}" ;;
+  -e) BROWSER=edge; URL="${2:-}" ;;
+esac
 
 if [[ -z "$URL" ]]; then
   echo "用法: wsl-open [-c|-e] <url>" >&2
@@ -46,10 +46,14 @@ fi
 
 case "$BROWSER" in
   chrome)
-    "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" "$URL" &
+    browser_exe=chrome.exe
+    install_suffix="Google/Chrome/Application/$browser_exe"
+    override_var=WSL_CHROME_EXE
     ;;
   edge)
-    "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe" "$URL" &
+    browser_exe=msedge.exe
+    install_suffix="Microsoft/Edge/Application/$browser_exe"
+    override_var=WSL_EDGE_EXE
     ;;
   *)
     echo "未知浏览器: $BROWSER (可用: chrome, edge)" >&2
@@ -57,4 +61,29 @@ case "$BROWSER" in
     ;;
 esac
 
-echo "已在 Windows 侧用 $BROWSER 打开: $URL"
+# 非标准安装可以显式配置 WSL 可访问的可执行文件路径。其余情况先查 PATH。
+browser_path="${!override_var:-}"
+if [[ -z "$browser_path" ]]; then
+  browser_path="$(type -P "$browser_exe" || true)"
+fi
+
+# 通过 Windows 环境变量定位系统级或用户级安装。URL 只作为浏览器进程的单个参数传递。
+if [[ -z "$browser_path" ]] && command -v cmd.exe >/dev/null && command -v wslpath >/dev/null; then
+  for windows_env in ProgramFiles 'ProgramFiles(x86)' LOCALAPPDATA; do
+    windows_dir="$(cmd.exe /d /c "echo %$windows_env%" 2>/dev/null)" || continue
+    windows_dir="${windows_dir%$'\r'}"
+    linux_dir="$(wslpath -u "$windows_dir" 2>/dev/null)" || continue
+    if [[ -x "$linux_dir/$install_suffix" ]]; then
+      browser_path="$linux_dir/$install_suffix"
+      break
+    fi
+  done
+fi
+
+if [[ ! -x "$browser_path" ]]; then
+  printf '找不到 %s，请将 %s 设为该浏览器在 WSL 中可访问的可执行文件路径。\n' "$browser_exe" "$override_var" >&2
+  exit 1
+fi
+
+"$browser_path" "$URL" &
+printf '已调用 Windows 浏览器 %s\n' "$BROWSER"
