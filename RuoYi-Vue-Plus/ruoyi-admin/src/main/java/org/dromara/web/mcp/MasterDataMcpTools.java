@@ -369,11 +369,20 @@ public class MasterDataMcpTools {
     @McpTool(name = "building_list", description = "按关键词、用途和状态查询建筑档案，需要 system:building:list")
     public R<?> buildingList(
         @McpToolParam(description = "可选，建筑编码、名称或地址关键词；省略或空白表示不筛选", required = false) String keyword,
-        @McpToolParam(description = "可选，建筑用途类别；省略表示全部用途", required = false) String buildingType,
-        @McpToolParam(description = "可选建筑状态：0在用、1闲置、2维修；省略/空白表示全部状态", required = false) String status) {
+        @McpToolParam(description = "可选，兼容旧调用的用途名称；省略不筛选，优先传categoryId", required = false) String buildingType,
+        @McpToolParam(description = "可选建筑状态：0在用、1闲置、2维修；省略/空白表示全部状态", required = false) String status,
+        @McpToolParam(description = "可选，建筑用途分类节点ID，从building_category_options获取，使用十进制字符串", required = false) String categoryId) {
         StpUtil.checkPermission("system:building:list");
         String statusFilter = optionalBuildingStatus(status);
-        return buildingController.list(blank(keyword), blank(buildingType), blank(statusFilter));
+        return buildingController.list(blank(keyword), blank(buildingType), blank(statusFilter),
+            categoryId == null || categoryId.isBlank() ? null : requiredId(categoryId, "建筑用途分类ID"), null);
+    }
+
+    /** 返回建筑用途分类与可选状态，遵守建筑查看权限和人员分类授权。 */
+    @McpTool(name = "building_category_options", description = "查询建筑用途分类节点及可选状态，需要 system:building:list")
+    public R<?> buildingCategoryOptions() {
+        StpUtil.checkPermission("system:building:list");
+        return buildingController.categoryOptions();
     }
 
     /** 查询单个建筑档案详情。 / Read one building record by identifier. */
@@ -385,14 +394,14 @@ public class MasterDataMcpTools {
 
     /** 新增建筑档案；编码、面积和用途校验由建筑控制器执行。 / Create a building with controller-enforced code, area, and usage validation. */
     @McpTool(name = "building_create", description = "新增建筑档案；执行前展示建筑用途、编码、名称和面积信息并取得确认，需要 system:building:add")
-    public R<?> buildingCreate(@McpToolParam(description = "新增建筑对象只接受buildingType/plantCode/plantName/floorInfo/landArea/buildingArea/address/builtYear/status/remark；plantName必填，不接受plantId；状态为0在用、1闲置、2维修。详细空值见建筑API矩阵") Map<String, Object> body) {
+    public R<?> buildingCreate(@McpToolParam(description = "新增建筑对象接受categoryId（从building_category_options取字符串ID）、兼容字段buildingType，以及plantCode/plantName/floorInfo/landArea/buildingArea/address/builtYear/status/remark；plantName必填，不接受plantId；状态为0在用、1闲置、2维修。详细空值见建筑API矩阵") Map<String, Object> body) {
         StpUtil.checkPermission("system:building:add");
         return buildingController.add(buildingBody(body, false));
     }
 
     /** 修改建筑档案并复用已有更新校验及业务日志。 / Update a building through the existing validation and audit path. */
     @McpTool(name = "building_update", description = "修改建筑档案；执行前展示完整变化并取得确认，需要 system:building:edit")
-    public R<?> buildingUpdate(@McpToolParam(description = "完整替换对象，必须提交plantId、buildingType、plantCode、plantName、floorInfo、landArea、buildingArea、address、builtYear、status、remark；plantId以字符串传入，状态为0/1/2。详细约束见建筑API矩阵") Map<String, Object> body) {
+    public R<?> buildingUpdate(@McpToolParam(description = "完整替换对象，提交plantId、categoryId（或兼容的buildingType）、plantCode、plantName、floorInfo、landArea、buildingArea、address、builtYear、status、remark；plantId以字符串传入，状态为0/1/2。详细约束见建筑API矩阵") Map<String, Object> body) {
         StpUtil.checkPermission("system:building:edit");
         return buildingController.edit(buildingBody(body, true));
     }
@@ -619,16 +628,25 @@ public class MasterDataMcpTools {
     /** 把字符串ID适配回当前建筑控制器要求的Number，同时校验字段白名单、JSON类型和完整更新对象。 / Adapt string IDs and validate building Map shapes. */
     Map<String, Object> buildingBody(Map<String, Object> body, boolean updating) {
         if (body == null) throw new ServiceException("建筑字段对象不能为空");
-        Set<String> fields = updating
-            ? Set.of("plantId", "buildingType", "plantCode", "plantName", "floorInfo", "landArea", "buildingArea", "address", "builtYear", "status", "remark")
-            : Set.of("buildingType", "plantCode", "plantName", "floorInfo", "landArea", "buildingArea", "address", "builtYear", "status", "remark");
+        // 类别使用稳定ID，保留同体系用途名称的兼容输入。更新仍要求提交其它字段。
+        Set<String> fields = Set.of("plantId", "categoryId", "buildingType", "plantCode", "plantName",
+            "floorInfo", "landArea", "buildingArea", "address", "builtYear", "status", "remark");
         for (String key : body.keySet()) {
-            if (!fields.contains(key)) throw new ServiceException("不支持的建筑字段：" + key);
+            if (!fields.contains(key) || (!updating && "plantId".equals(key))) {
+                throw new ServiceException("不支持的建筑字段：" + key);
+            }
         }
-        if (updating && !body.keySet().containsAll(fields)) throw new ServiceException("修改建筑必须提交完整字段");
+        if (updating && fields.stream().filter(key -> !"categoryId".equals(key) && !"buildingType".equals(key))
+            .anyMatch(key -> !body.containsKey(key))) throw new ServiceException("修改建筑必须提交完整字段");
+        if (!body.containsKey("categoryId") && !body.containsKey("buildingType")) {
+            throw new ServiceException("请选择建筑用途分类");
+        }
         if (!(body.get("plantName") instanceof String name) || name.isBlank()) throw new ServiceException("plantName必须是非空字符串");
         Map<String, Object> normalized = new HashMap<>(body);
         if (updating) normalized.put("plantId", McpInputValidator.requirePositiveId(body.get("plantId"), "建筑ID"));
+        if (body.containsKey("categoryId")) {
+            normalized.put("categoryId", McpInputValidator.requirePositiveId(body.get("categoryId"), "建筑用途分类ID"));
+        }
         for (String key : Set.of("buildingType", "plantCode", "floorInfo", "address", "remark")) {
             if (body.containsKey(key) && body.get(key) != null && !(body.get(key) instanceof String)) {
                 throw new ServiceException(key + "必须是字符串");

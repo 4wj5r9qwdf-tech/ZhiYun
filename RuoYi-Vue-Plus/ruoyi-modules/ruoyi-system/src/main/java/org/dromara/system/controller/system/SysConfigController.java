@@ -9,14 +9,14 @@
  * 初始开发人员：上游原作者/许可证：保留源文件既有声明；本项目改造责任人：JY
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
- * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近修改时间：2026-12-07
+ * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
+ * 最近测试时间：2026-12-07
+ * 测试人员：Codex（智能体）
+ * 测试状态：后端定向测试及打包通过
+ * 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
  */
 package org.dromara.system.controller.system;
 
@@ -35,6 +35,7 @@ import org.dromara.common.redis.annotation.RepeatSubmit;
 import org.dromara.common.web.core.BaseController;
 import org.dromara.system.domain.bo.SysConfigBo;
 import org.dromara.system.domain.vo.SysConfigVo;
+import org.dromara.system.domain.DefaultCategoryScheme;
 import org.dromara.system.domain.SysConfig;
 import org.dromara.system.mapper.SysConfigMapper;
 import org.dromara.system.service.ISysConfigService;
@@ -389,17 +390,15 @@ public class SysConfigController extends BaseController {
     /** 将规则转成可读审计字段。 / Convert a persisted rule to readable audit values. */
     private Map<String,Object> materialCodeRuleAudit(String value){Map<String,Object> rule=JsonUtils.parseMap(value);Map<String,Object> audit=new LinkedHashMap<>();audit.put("参数名称","物料自动编码规则");audit.put("自动生成",Boolean.TRUE.equals(rule.get("enabled"))?"开启":"关闭");audit.put("编码前缀",rule.get("prefix"));audit.put("序号位数",rule.get("digits"));return audit;}
 
-    /** 配置物料页面默认定位的分类类型；空值代表展示员工全部授权分类，不是权限白名单。 / Configure a display default, never a category allowlist. */
+    /** 设置物料档案的默认分类类型，由业务参数页和首次配置弹窗共用。 */
     @SaCheckPermission("system:config:edit")
-    @Log(title="物料默认分类类型",businessType=BusinessType.UPDATE)
-    @Transactional(rollbackFor=Exception.class)
+    @Log(title = "物料默认分类类型", businessType = BusinessType.UPDATE)
+    @Transactional(rollbackFor = Exception.class)
     @PostMapping("/material-default-category")
-    public R<Void> updateMaterialDefaultCategory(@RequestBody Map<String,Object> body){
-        String raw=Objects.toString(body.get("schemeId"),"").trim();Long schemeId=null;
-        if(!raw.isEmpty()){try{schemeId=Long.valueOf(raw);}catch(Exception e){return R.fail("分类类型编号无效");}if(jdbcTemplate.queryForList("SELECT scheme_id FROM base_category_scheme WHERE scheme_id=? AND status='0' AND del_flag='0'",schemeId).isEmpty())return R.fail("所选分类类型已停用或不存在");}
-        String key="inventory.material.defaultCategoryScheme";String value=schemeId==null?"":schemeId.toString();
-        try{SysConfig previous=configMapper.selectOne(new LambdaQueryWrapper<SysConfig>().eq(SysConfig::getConfigKey,key));String previousValue=previous==null?"":previous.getConfigValue();if(previous==null||!Objects.equals(previousValue,value)){if(previous==null){SysConfig config=new SysConfig();config.setConfigName("物料默认分类类型");config.setConfigKey(key);config.setConfigValue(value);config.setConfigType("Y");config.setRemark("物料档案页面的默认分类类型；留空时展示当前员工全部分类授权范围");configMapper.insert(config);}else configMapper.lambdaUpdate().set(SysConfig::getConfigValue,value).eq(SysConfig::getConfigKey,key).update();String oldName=schemeName(previousValue),newName=schemeName(value);BusinessAudit.record(previous==null?"设置物料默认分类类型":"修改物料默认分类类型",key,"业务参数",Map.of("分类类型",oldName),Map.of("分类类型",newName));CacheUtils.evict(CacheNames.SYS_CONFIG,key);}return R.ok();}catch(Exception e){return R.fail("保存物料默认分类类型失败");}
+    public R<Void> updateMaterialDefaultCategory(@RequestBody Map<String, Object> body) {
+        return saveDefaultCategory(body, "inventory.material.defaultCategoryScheme", "物料默认分类类型");
     }
+
     /** 设置下线日期相对默认交期的自然日提前量；既有订单日期保持不变。 / Set the calendar-day lead time before default due dates without changing existing orders. */
     @SaCheckPermission("system:config:edit")
     @Log(title="订单默认下线日期",businessType=BusinessType.UPDATE)
@@ -450,70 +449,77 @@ public class SysConfigController extends BaseController {
         return R.ok();
     }
 
-    /** 设置款式页面的默认分类类型；该展示默认值不会扩大人员分类权限。 / Set the default style category type for display without widening employee category access. */
+    /** 设置款式档案的默认分类类型，由业务参数页和首次配置弹窗共用。 */
     @SaCheckPermission("system:config:edit")
-    @Log(title="款式默认分类类型",businessType=BusinessType.UPDATE)
-    @Transactional(rollbackFor=Exception.class)
+    @Log(title = "款式默认分类类型", businessType = BusinessType.UPDATE)
+    @Transactional(rollbackFor = Exception.class)
     @PostMapping("/style-default-category")
-    public R<Void> updateStyleDefaultCategory(@RequestBody Map<String,Object> body) {
-        String raw=Objects.toString(body.get("schemeId"),"").trim();
-        Long schemeId=null;
-        if (!raw.isEmpty()) {
-            try { schemeId=Long.valueOf(raw); } catch (NumberFormatException e) { return R.fail("分类类型编号无效"); }
-            if (jdbcTemplate.queryForList("SELECT scheme_id FROM base_category_scheme WHERE scheme_id=? AND status='0' AND del_flag='0'",schemeId).isEmpty()) return R.fail("所选分类类型已停用或不存在");
-        }
-        String key="rd.style.defaultCategoryScheme", value=schemeId==null ? "" : schemeId.toString();
-        SysConfig previous=configMapper.selectOne(new LambdaQueryWrapper<SysConfig>().eq(SysConfig::getConfigKey,key));
-        String previousValue=previous==null ? "" : previous.getConfigValue();
-        if (!Objects.equals(previousValue,value)) {
-            if (previous==null) {
-                SysConfig config=new SysConfig();
-                config.setConfigName("款式默认分类类型"); config.setConfigKey(key); config.setConfigValue(value);
-                config.setConfigType("Y"); config.setRemark("款式档案初始展示分类类型，留空时显示全部授权分类");
-                configMapper.insert(config);
-            } else {
-                configMapper.lambdaUpdate().set(SysConfig::getConfigValue,value).eq(SysConfig::getConfigKey,key).update();
-            }
-            BusinessAudit.record(previous==null ? "设置款式默认分类类型" : "修改款式默认分类类型",key,"业务参数",
-                Map.of("分类类型",schemeName(previousValue)),Map.of("分类类型",schemeName(value)));
-            CacheUtils.evict(CacheNames.SYS_CONFIG,key);
-        }
-        return R.ok();
+    public R<Void> updateStyleDefaultCategory(@RequestBody Map<String, Object> body) {
+        return saveDefaultCategory(body, "rd.style.defaultCategoryScheme", "款式默认分类类型");
     }
 
-    /** 设置客户页面的默认分类类型；该展示默认值不会扩大人员分类权限。 / Set the default customer category type for display without widening employee category access. */
+    /** 设置客户档案的默认分类类型，由业务参数页和首次配置弹窗共用。 */
     @SaCheckPermission("system:config:edit")
-    @Log(title="客户默认分类类型",businessType=BusinessType.UPDATE)
-    @Transactional(rollbackFor=Exception.class)
+    @Log(title = "客户默认分类类型", businessType = BusinessType.UPDATE)
+    @Transactional(rollbackFor = Exception.class)
     @PostMapping("/customer-default-category")
-    public R<Void> updateCustomerDefaultCategory(@RequestBody Map<String,Object> body) {
-        String raw=Objects.toString(body.get("schemeId"),"").trim();
-        Long schemeId=null;
+    public R<Void> updateCustomerDefaultCategory(@RequestBody Map<String, Object> body) {
+        return saveDefaultCategory(body, "sales.customer.defaultCategoryScheme", "客户默认分类类型");
+    }
+
+    private R<Void> saveDefaultCategory(Map<String, Object> body, String key, String name) {
+        if (body.get("schemeId") == null) return R.fail("请选择分类类型，或明确选择全部授权分类");
+        String raw = body.get("schemeId").toString().trim();
+        // 两个管理员可能同时打开首次设置。参数键的事务锁覆盖尚未建行的状态。
+        jdbcTemplate.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, key);
+        SysConfig previous = configMapper.selectOne(new LambdaQueryWrapper<SysConfig>().eq(SysConfig::getConfigKey, key));
+        String previousValue = previous == null ? "" : previous.getConfigValue();
+        if (Boolean.TRUE.equals(body.get("initialOnly")) && DefaultCategoryScheme.from(previousValue).configured()) {
+            return R.fail(409, "默认分类类型已设置，已加载当前配置");
+        }
         if (!raw.isEmpty()) {
-            try { schemeId=Long.valueOf(raw); } catch (NumberFormatException e) { return R.fail("分类类型编号无效"); }
-            if (jdbcTemplate.queryForList("SELECT scheme_id FROM base_category_scheme WHERE scheme_id=? AND status='0' AND del_flag='0'",schemeId).isEmpty()) return R.fail("所选分类类型已停用或不存在");
-        }
-        String key="sales.customer.defaultCategoryScheme", value=schemeId==null ? "" : schemeId.toString();
-        SysConfig previous=configMapper.selectOne(new LambdaQueryWrapper<SysConfig>().eq(SysConfig::getConfigKey,key));
-        String previousValue=previous==null ? "" : previous.getConfigValue();
-        if (!Objects.equals(previousValue,value)) {
-            if (previous==null) {
-                SysConfig config=new SysConfig();
-                config.setConfigName("客户默认分类类型"); config.setConfigKey(key); config.setConfigValue(value);
-                config.setConfigType("Y"); config.setRemark("客户档案初始展示分类类型，留空时显示全部授权分类");
-                configMapper.insert(config);
-            } else {
-                configMapper.lambdaUpdate().set(SysConfig::getConfigValue,value).eq(SysConfig::getConfigKey,key).update();
+            long schemeId;
+            try { schemeId = Long.parseLong(raw); }
+            catch (NumberFormatException e) { return R.fail("分类类型编号无效"); }
+            if (schemeId <= 0) return R.fail("分类类型编号无效");
+            if (jdbcTemplate.queryForList("SELECT scheme_id FROM base_category_scheme WHERE scheme_id=? AND status='0' AND del_flag='0' FOR SHARE", schemeId).isEmpty()) {
+                return R.fail("所选分类类型已停用或不存在");
             }
-            BusinessAudit.record(previous==null ? "设置客户默认分类类型" : "修改客户默认分类类型",key,"业务参数",
-                Map.of("分类类型",schemeName(previousValue)),Map.of("分类类型",schemeName(value)));
-            CacheUtils.evict(CacheNames.SYS_CONFIG,key);
+            raw = Long.toString(schemeId);
         }
+        String value = DefaultCategoryScheme.storedValue(raw);
+        if (Objects.equals(previousValue, value)) return R.ok();
+        if (previous == null) {
+            SysConfig config = new SysConfig();
+            config.setConfigName(name);
+            config.setConfigKey(key);
+            config.setConfigValue(value);
+            config.setConfigType("Y");
+            config.setRemark("档案页面默认分类类型，可选择全部授权分类");
+            configMapper.insert(config);
+        } else {
+            configMapper.lambdaUpdate().set(SysConfig::getConfigValue, value).eq(SysConfig::getConfigKey, key).update();
+        }
+        BusinessAudit.record("设置" + name, key, "参数名称",
+            Map.of("参数名称", name, "分类类型", schemeName(previousValue)),
+            Map.of("参数名称", name, "分类类型", schemeName(value)));
+        CacheUtils.evict(CacheNames.SYS_CONFIG, key);
         return R.ok();
     }
 
-    /** 审计中使用分类类型名称，缺失或已删除时仅展示空值。 / Resolve an auditable scheme label without exposing unrelated data. */
-    private String schemeName(String id){if(id==null||id.isBlank())return "全部授权分类";List<String> names=jdbcTemplate.queryForList("SELECT scheme_name FROM base_category_scheme WHERE scheme_id=?",String.class,Long.valueOf(id));return names.isEmpty()?"已失效分类类型":names.getFirst();}
+    /** 审计区分历史空值与用户明确选择全部，记录类型名称便于回查。 */
+    private String schemeName(String stored) {
+        DefaultCategoryScheme setting = DefaultCategoryScheme.from(stored);
+        if (!setting.configured()) return "未设置";
+        if (setting.schemeId().isEmpty()) return "全部授权分类";
+        try {
+            Long id = Long.valueOf(setting.schemeId());
+            List<String> names = jdbcTemplate.queryForList("SELECT scheme_name FROM base_category_scheme WHERE scheme_id=?", String.class, id);
+            return names.isEmpty() ? "已失效分类类型" : names.getFirst();
+        } catch (NumberFormatException e) {
+            return "已失效分类类型";
+        }
+    }
 
     /** 将编码规则转换为可读审计字段。 / Map the rule to business-readable audit fields. */
     private Map<String,Object> categoryCodeRuleAudit(String value) {

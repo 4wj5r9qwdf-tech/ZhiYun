@@ -11,17 +11,18 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-21
-修改标记：ZY-ERP-20261121-款式MCP字段契约；套装模式不提交不适用的单款规格数组
-最近测试时间：2026-11-21
+最近修改时间：2026-12-07
+修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
+最近测试时间：2026-12-07
 测试人员：Codex（智能体）
-测试状态：通过（vue-tsc 与 Vite 生产构建）；页面交互待用户验收
-测试范围与记录位置：`npm run build`，执行目录 `frontend/`
+测试状态：前端生产构建通过
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md
 -->
 <script setup lang="ts">
 /** 款式主档使用公共列表与分类范围，供订单及样衣后续引用。 / Shared style catalog with employee taxonomy scope. */
 import '../assets/standard-list-fill.css'
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import DefaultCategorySetup from '../components/DefaultCategorySetup.vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
@@ -99,11 +100,11 @@ const visibleSchemeId = ref<string>()
 const defaultSchemeId = ref<string>()
 const categoryScopeUnavailable = ref(true)
 const formSchemeId = ref<string>()
-let lastDefaultKey: string | null = null
 const categoryFilter = ref<string>()
 const expandedKeys = ref<string[]>([])
 const treeInitialized = ref(false)
 const defaultCategoryLoaded = ref(false)
+const categoryConfigured = ref<boolean | null>(null)
 const loading = ref(false)
 const detailLoading = ref(false)
 const compositionRestricted = ref(false)
@@ -300,22 +301,21 @@ function resetStyleTree() {
   changeVisibleScheme()
 }
 
-/** 只在初次进入或参数发生变化时应用默认值，保留用户手动切换的分类。 */
-async function refreshDefaultCategory() {
+/** 首次进入或在本页保存引导时定位默认类型，回访已打开的标签保留手动筛选。 */
+async function refreshDefaultCategory(apply = false) {
   try {
-    const value = await foundationRequest<{schemeId: string; invalid: boolean}>('get', endpoint + '/default-category')
+    const value = await foundationRequest<{schemeId: string; invalid: boolean; configured: boolean}>('get', endpoint + '/default-category')
     const scheme = value.schemeId && allStyleTree.value.some(node => node.key === 'scheme:' + value.schemeId)
       ? value.schemeId : ''
-    const key = scheme + ':' + String(value.invalid)
+    categoryConfigured.value = value.configured
     defaultSchemeId.value = scheme || undefined
     categoryScopeUnavailable.value = value.invalid || Boolean(value.schemeId && !scheme)
-    if (!defaultCategoryLoaded.value || lastDefaultKey !== key) {
+    if (!defaultCategoryLoaded.value || apply) {
       visibleSchemeId.value = defaultSchemeId.value
       schemeFilter.value = visibleSchemeId.value
       categoryFilter.value = undefined
       if (categoryScopeUnavailable.value) message.warning('款式配置的分类类型当前不可用，请联系管理员核对参数或权限。')
     }
-    lastDefaultKey = key
     defaultCategoryLoaded.value = true
   } catch {
     if (!defaultCategoryLoaded.value) {
@@ -791,7 +791,7 @@ onMounted(load)
 let activatedOnce = false
 onActivated(() => {
   if (activatedOnce) {
-    void load().then(() => refreshDefaultCategory())
+    void load()
   }
   activatedOnce = true
 })
@@ -805,6 +805,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <DefaultCategorySetup feature="style" :configured="categoryConfigured" :categories="categories" @saved="refreshDefaultCategory(true)" />
   <StandardListLayout v-model:collapsed="sidebarCollapsed">
     <template #filters>
       <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" allow-clear placeholder="款号、款式或客户" style="width:300px" @press-enter="load" /></label>

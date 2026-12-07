@@ -9,17 +9,18 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
- * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近修改时间：2026-12-07
+ * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
+ * 最近测试时间：2026-12-07
+ * 测试人员：Codex（智能体）
+ * 测试状态：后端定向测试及打包通过
+ * 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
  */
 package org.dromara.web.controller;
 
+import org.dromara.system.domain.DefaultCategoryScheme;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.stp.StpUtil;
 import lombok.RequiredArgsConstructor;
@@ -119,7 +120,9 @@ public class CustomerController {
     public R<Map<String,Object>> categoryOptions() {
         Map<String,Object> result = new LinkedHashMap<>(categories.options());
         List<String> configured = jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key=?", String.class, CATEGORY_KEY);
-        result.put("defaultSchemeId", configured.isEmpty() ? "" : Objects.toString(configured.getFirst(), ""));
+        DefaultCategoryScheme setting = DefaultCategoryScheme.from(configured.isEmpty() ? null : configured.getFirst());
+        result.put("defaultSchemeId", setting.schemeId());
+        result.put("configured", setting.configured());
         return R.ok(result);
     }
 

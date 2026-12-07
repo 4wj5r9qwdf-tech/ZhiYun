@@ -11,15 +11,16 @@
  * 当前责任人：JY
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-01
- * 修改标记：ZY-ERP-20261201-裁剪类型列表审计字段；基础目录新增编辑删除权限拆分
- * 最近测试时间：2026-12-01
- * 测试人员：Codex（开发自测）
- * 测试状态：StyleCutStructureControllerTest 9 项通过；后端打包通过；开发服务已重启且 /hello 返回 code=200
- * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
+ * 最近修改时间：2026-12-07
+ * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
+ * 最近测试时间：2026-12-07
+ * 测试人员：Codex（智能体）
+ * 测试状态：后端定向测试及打包通过
+ * 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
  */
 package org.dromara.web.controller;
 
+import org.dromara.system.domain.DefaultCategoryScheme;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.stp.StpUtil;
 import lombok.RequiredArgsConstructor;
@@ -383,7 +384,7 @@ public class StyleCutStructureController {
         @SuppressWarnings("unchecked")
         var rows = (List<Map<String, Object>>) options.get("rows");
         var configs = jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key='rd.style.defaultCategoryScheme'", String.class);
-        String configured = configs.isEmpty() ? "" : Objects.toString(configs.getFirst(), "").trim();
+        String configured = DefaultCategoryScheme.from(configs.isEmpty() ? null : configs.getFirst()).schemeId();
         boolean invalid = !configured.isEmpty() && rows.stream().noneMatch(row -> configured.equals(Objects.toString(row.get("schemeId"), "")) && Boolean.TRUE.equals(row.get("selectable")));
         return R.ok(Map.of("rows", rows, "restricted", Boolean.TRUE.equals(options.get("restricted")), "schemeId", invalid ? "" : configured, "invalid", invalid));
     }

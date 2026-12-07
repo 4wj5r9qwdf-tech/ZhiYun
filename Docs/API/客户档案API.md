@@ -97,7 +97,7 @@ AI辅助工具：Codex（智能体）
 
 - `keyword`、`status`、`salesId`、`tagId`、`categoryId`、`schemeId` 均可省略；字符串筛选为空白时不增加对应条件。`status` 只接受 `0`（启用）和 `1`（停用），其他非空文本会返回参数错误，避免错误值被静默忽略而扩大查询结果。
 - `categoryId` 为十进制分类节点 ID；`0` 表示未分类，正数节点查询该节点及下级分类。MCP 和 REST 均支持 `categoryId="0"`。`schemeId` 为正数分类类型 ID，查询该类型下客户。两者只能选一个。
-- 分类类型默认参数键为 `sales.customer.defaultCategoryScheme`。`category-options` 返回配置值；该值用于页面初始筛选及“重置”，不是权限授予或客户自动分类规则。
+- 分类类型默认参数键为 `sales.customer.defaultCategoryScheme`。`category-options` 返回 `defaultSchemeId` 和 `configured`，用于页面初始筛选、重置和首次设置引导。引导使用 `POST /system/config/customer-default-category`，请求包含 `schemeId` 和 `initialOnly: true`；空类型 ID 可明确选择全部授权分类，参数已设置时返回业务码 `409`。
 - 页面重置其他查询条件时，保留已配置的默认分类类型；清除分类树选择时也回到默认类型。未配置时重置到全部当前可见分类。
 - 人员分类范围优先于页面筛选：范围为指定分类时，列表、统计、选项、详情及维护只覆盖获授权节点；分类类型筛选不得扩大授权。未分类客户仅在全部可见范围可见。
 - 受限人员看到空列表，可能是该人员无目标分类权限，也可能该分类下暂无客户。先读取 `customer_category_options` 检查 `restricted` 和可选节点，再向管理员核对人员分类授权；不要把权限过滤结果说明成客户档案不存在。

@@ -1,22 +1,22 @@
 <!--
 文件用途：提供织云 ERP SystemMonitor的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP SystemMonitor的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
-实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
+实现方法：加载系统记录和业务参数，按当前状态驱动表单和弹窗；建筑默认分类类型独立读取和保存。
 关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
 依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-07
+修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
+最近测试时间：2026-12-07
+测试人员：Codex（智能体）
+测试状态：前端生产构建通过
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md
 -->
 <script setup lang="ts">
 import { precisionKey, precisionLabels, readPrecision, displayDecimal } from "../utils/decimalDisplay"
@@ -26,6 +26,7 @@ import Modal from 'ant-design-vue/es/modal'
 import { SearchOutlined } from '@ant-design/icons-vue'
 import api from '../api'
 import { can, canEnter } from '../utils/perms'
+import { defaultCategorySetupRevision } from '../utils/defaultCategorySetup'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import '../assets/standard-list-fill.css'
 
@@ -318,6 +319,15 @@ const materialCodeRuleRow = computed(() => parameterRows.value.find(row => row.c
 const materialDefaultRow = computed(() => parameterRows.value.find(row => row.configKey === 'inventory.material.defaultCategoryScheme'))
 const styleDefaultRow = computed(() => parameterRows.value.find(row => row.configKey === 'rd.style.defaultCategoryScheme'))
 const customerDefaultRow = computed(() => parameterRows.value.find(row => row.configKey === 'sales.customer.defaultCategoryScheme'))
+const buildingDefaultOptions = ref<{ value: string; label: string }[]>([])
+const buildingDefaultSchemeId = ref<string>()
+const savedBuildingDefaultSchemeId = ref<string>()
+const buildingDefaultUnavailable = ref(false)
+const buildingDefaultConfigured = ref(false)
+const categoryParameterConfigured = reactive({ material: false, style: false, customer: false })
+const buildingDefaultLoaded = ref(false)
+const buildingDefaultEditing = ref(false)
+const buildingDefaultSaving = ref(false)
 const ossPreviewRow = computed(() => parameterRows.value.find(row => row.configKey === 'sys.oss.previewListResource'))
 function readCodeRule(row: Record<string, any> | undefined, fallback: { enabled: boolean; prefix: string; digits: number }) {
   if (!row?.configValue) return { ...fallback }
@@ -377,18 +387,6 @@ function syncCodeRules(configs: Record<string, any>[]) {
   if (!materialCodeEditing.value) {
     materialCodeRule.value = readCodeRule(configs.find(row => row.configKey === 'inventory.material.codeRule'), { enabled: true, prefix: 'MAT', digits: 5 })
     savedMaterialCodeRule.value = { ...materialCodeRule.value }
-  }
-  if (!styleDefaultEditing.value) {
-    styleDefaultSchemeId.value = String(configs.find(row => row.configKey === 'rd.style.defaultCategoryScheme')?.configValue || '')
-    savedStyleDefaultSchemeId.value = styleDefaultSchemeId.value
-  }
-  if (!customerDefaultEditing.value) {
-    customerDefaultSchemeId.value = String(configs.find(row => row.configKey === 'sales.customer.defaultCategoryScheme')?.configValue || '')
-    savedCustomerDefaultSchemeId.value = customerDefaultSchemeId.value
-  }
-  if (!materialDefaultEditing.value) {
-    materialDefaultSchemeId.value = String(configs.find(row => row.configKey === 'inventory.material.defaultCategoryScheme')?.configValue || '')
-    savedMaterialDefaultSchemeId.value = materialDefaultSchemeId.value
   }
 }
 function openLayoutCodeEdit() { layoutCodeEditing.value = true }
@@ -562,10 +560,10 @@ async function saveMaterialCodeRule(){
   catch(error:any){message.error(error?.response?.data?.msg||error.message||'保存物料编码规则失败')}finally{materialCodeSaving.value=false}
 }
 async function openMaterialDefaultCategory(){
-  try{const [scopeRes,defaultRes]=await Promise.all([api.get('/inventory/material/category-options'),api.get('/inventory/material/default-category')]) as any[];if(scopeRes.code!==200||defaultRes.code!==200)throw new Error(scopeRes.msg||defaultRes.msg||'读取物料分类参数失败');const unique=new Map<string,{value:string;label:string}>();for(const row of scopeRes.data?.rows||[])if(row.selectable)unique.set(String(row.schemeId),{value:String(row.schemeId),label:String(row.schemeName)});materialDefaultSchemes.value=[...unique.values()];materialDefaultSchemeId.value=String(defaultRes.data?.schemeId||'');savedMaterialDefaultSchemeId.value=materialDefaultSchemeId.value;materialDefaultEditing.value=true}catch(error:any){message.error(error?.response?.data?.msg||error.message||'读取物料分类参数失败')}
+  try{const [scopeRes,defaultRes]=await Promise.all([api.get('/inventory/material/category-options'),api.get('/inventory/material/default-category')]) as any[];if(scopeRes.code!==200||defaultRes.code!==200)throw new Error(scopeRes.msg||defaultRes.msg||'读取物料分类参数失败');const unique=new Map<string,{value:string;label:string}>();for(const row of scopeRes.data?.rows||[])if(row.selectable)unique.set(String(row.schemeId),{value:String(row.schemeId),label:String(row.schemeName)});materialDefaultSchemes.value=[...unique.values()];materialDefaultSchemeId.value=String(defaultRes.data?.schemeId||'');savedMaterialDefaultSchemeId.value=materialDefaultSchemeId.value;categoryParameterConfigured.material=Boolean(defaultRes.data?.configured);materialDefaultEditing.value=true}catch(error:any){message.error(error?.response?.data?.msg||error.message||'读取物料分类参数失败')}
 }
 function cancelMaterialDefaultCategory(){materialDefaultSchemeId.value=savedMaterialDefaultSchemeId.value;materialDefaultEditing.value=false}
-async function saveMaterialDefaultCategory(){if(materialDefaultSchemeId.value&&!materialDefaultSchemes.value.some(option=>option.value===materialDefaultSchemeId.value)){message.warning('所选分类类型当前不可用，请刷新后重试');return}materialDefaultSaving.value=true;try{const value=materialDefaultSchemeId.value;const res:any=await api.post('/system/config/material-default-category',{schemeId:value});if(res.code!==200)throw new Error(res.msg||'保存失败');savedMaterialDefaultSchemeId.value=value;materialDefaultEditing.value=false;const configValue=value;rows.value=materialDefaultRow.value?rows.value.map(row=>row.configKey==='inventory.material.defaultCategoryScheme'?{...row,configValue}:row):[...rows.value,{configName:'物料默认分类类型',configKey:'inventory.material.defaultCategoryScheme',configValue,configType:'Y',remark:'物料档案页面的默认分类类型；留空时展示当前员工全部分类授权范围'}];message.success('物料默认分类参数已保存')}catch(error:any){message.error(error?.response?.data?.msg||error.message||'保存物料默认分类参数失败')}finally{materialDefaultSaving.value=false}}
+async function saveMaterialDefaultCategory(){if(materialDefaultSchemeId.value&&!materialDefaultSchemes.value.some(option=>option.value===materialDefaultSchemeId.value)){message.warning('所选分类类型当前不可用，请刷新后重试');return}materialDefaultSaving.value=true;try{const value=materialDefaultSchemeId.value;const res:any=await api.post('/system/config/material-default-category',{schemeId:value});if(res.code!==200)throw new Error(res.msg||'保存失败');savedMaterialDefaultSchemeId.value=value;categoryParameterConfigured.material=true;materialDefaultEditing.value=false;const configValue=value;rows.value=materialDefaultRow.value?rows.value.map(row=>row.configKey==='inventory.material.defaultCategoryScheme'?{...row,configValue}:row):[...rows.value,{configName:'物料默认分类类型',configKey:'inventory.material.defaultCategoryScheme',configValue,configType:'Y',remark:'物料档案页面的默认分类类型；留空时展示当前员工全部分类授权范围'}];message.success('物料默认分类参数已保存')}catch(error:any){message.error(error?.response?.data?.msg||error.message||'保存物料默认分类参数失败')}finally{materialDefaultSaving.value=false}}
 /** 参数只影响进入款式档案时的初始定位，不扩展人员分类权限。 */
 async function openStyleDefaultCategory() {
   try {
@@ -586,7 +584,7 @@ async function saveStyleDefaultCategory() {
   try {
     const response: any = await api.post('/system/config/style-default-category', { schemeId: value })
     if (response.code !== 200) throw new Error(response.msg || '保存失败')
-    savedStyleDefaultSchemeId.value = value; styleDefaultSchemeId.value = value; styleDefaultEditing.value = false
+    savedStyleDefaultSchemeId.value = value; styleDefaultSchemeId.value = value; categoryParameterConfigured.style = true; styleDefaultEditing.value = false
     rows.value = styleDefaultRow.value
       ? rows.value.map(row => row.configKey === 'rd.style.defaultCategoryScheme' ? { ...row, configValue: value } : row)
       : [...rows.value, { configName: '款式默认分类类型', configKey: 'rd.style.defaultCategoryScheme', configValue: value, configType: 'Y' }]
@@ -613,13 +611,81 @@ async function saveCustomerDefaultCategory() {
   try {
     const response: any = await api.post('/system/config/customer-default-category', { schemeId: value })
     if (response.code !== 200) throw new Error(response.msg || '保存失败')
-    savedCustomerDefaultSchemeId.value = value; customerDefaultSchemeId.value = value; customerDefaultEditing.value = false
+    savedCustomerDefaultSchemeId.value = value; customerDefaultSchemeId.value = value; categoryParameterConfigured.customer = true; customerDefaultEditing.value = false
     rows.value = customerDefaultRow.value
       ? rows.value.map(row => row.configKey === 'sales.customer.defaultCategoryScheme' ? { ...row, configValue: value } : row)
       : [...rows.value, { configName: '客户默认分类类型', configKey: 'sales.customer.defaultCategoryScheme', configValue: value, configType: 'Y' }]
     message.success('客户默认分类参数已保存')
   } catch (error: any) { message.error(error?.response?.data?.msg || error.message || '保存客户默认分类参数失败') }
   finally { customerDefaultSaving.value = false }
+}
+
+async function loadBuildingDefaultCategory(currentRequest: number) {
+  buildingDefaultLoaded.value = false
+  try {
+    const response: any = await api.get('/system/building/default-category')
+    if (response.code !== 200) throw new Error(response.msg || '读取建筑默认分类类型失败')
+    if (currentRequest !== requestId || buildingDefaultEditing.value) return
+    const { schemeId, unavailable, schemes, configured } = response.data
+    // 参数保存的是分类类型 ID，节点由建筑档案根据选中的类型加载。
+    buildingDefaultOptions.value = schemes
+    savedBuildingDefaultSchemeId.value = schemeId || undefined
+    buildingDefaultSchemeId.value = savedBuildingDefaultSchemeId.value
+    buildingDefaultUnavailable.value = unavailable
+    buildingDefaultConfigured.value = configured
+    buildingDefaultLoaded.value = true
+  } catch (error: any) {
+    if (currentRequest === requestId) message.error(error?.response?.data?.msg || error.message || '读取建筑默认分类类型失败')
+  }
+}
+
+/** 独立回读四个业务参数。设置列表分页和其他标签保存均不影响这里的显示。 */
+async function loadDefaultCategoryParameters(currentRequest: number) {
+  const bindings = [
+    ['material', 'inventory.material.defaultCategoryScheme', materialDefaultEditing, materialDefaultSchemeId, savedMaterialDefaultSchemeId],
+    ['style', 'rd.style.defaultCategoryScheme', styleDefaultEditing, styleDefaultSchemeId, savedStyleDefaultSchemeId],
+    ['customer', 'sales.customer.defaultCategoryScheme', customerDefaultEditing, customerDefaultSchemeId, savedCustomerDefaultSchemeId],
+  ] as const
+  const reads = bindings.map(async ([feature, key, editing, selection, saved]) => {
+    if (editing.value) return
+    try {
+      const response: any = await api.get('/system/config/configKey/' + key)
+      if (response.code !== 200) throw new Error(response.msg || '读取默认分类类型失败')
+      if (currentRequest !== requestId || editing.value) return
+      const stored = String(response.data || '')
+      selection.value = stored === 'ALL' ? '' : stored
+      saved.value = selection.value
+      categoryParameterConfigured[feature] = Boolean(stored)
+    } catch (error: any) {
+      if (currentRequest === requestId) message.error(error?.response?.data?.msg || error.message || '读取默认分类类型失败')
+    }
+  })
+  if (!buildingDefaultEditing.value) reads.push(loadBuildingDefaultCategory(currentRequest))
+  await Promise.all(reads)
+}
+
+function cancelBuildingDefaultCategory() {
+  buildingDefaultSchemeId.value = savedBuildingDefaultSchemeId.value
+  buildingDefaultEditing.value = false
+}
+
+async function saveBuildingDefaultCategory() {
+  const value = buildingDefaultSchemeId.value || ''
+  buildingDefaultSaving.value = true
+  try {
+    const response: any = await api.post('/system/building/default-category', { schemeId: value })
+    if (response.code !== 200) throw new Error(response.msg || '保存失败')
+    savedBuildingDefaultSchemeId.value = value || undefined
+    buildingDefaultSchemeId.value = savedBuildingDefaultSchemeId.value
+    buildingDefaultUnavailable.value = false
+    buildingDefaultConfigured.value = true
+    buildingDefaultEditing.value = false
+    message.success('建筑默认分类类型已保存')
+  } catch (error: any) {
+    message.error(error?.response?.data?.msg || error.message || '保存建筑默认分类类型失败')
+  } finally {
+    buildingDefaultSaving.value = false
+  }
 }
 
 function editConfig(row: Record<string, unknown>) {
@@ -744,6 +810,10 @@ async function load() {
     if (currentKind === 'parameters' && (!recordKeyword.value.trim() || parameterView.value === 'business')) {
       syncCodeRules(records as Record<string, any>[])
       // 业务参数列表可能分页，独立读取规则以免误显示默认值并覆盖已保存的配置。
+      if (parameterView.value === 'business') {
+        await loadDefaultCategoryParameters(currentRequest)
+        if (currentRequest !== requestId) return
+      }
       if (parameterView.value === 'business' && !componentCodeEditing.value) {
         componentCodeLoaded.value = false
         try {
@@ -1077,6 +1147,9 @@ function removeStorageConfig(row: Record<string, any>) {
   } })
 }
 watch(kind, () => { rows.value = []; total.value = 0; selected.value = undefined; resetFilters() }, { immediate: true })
+watch(defaultCategorySetupRevision, () => {
+  if (kind.value === 'parameters' && parameterView.value === 'business') void loadDefaultCategoryParameters(requestId)
+})
 </script>
 <template>
   <StandardListLayout>
@@ -1272,19 +1345,45 @@ watch(kind, () => { rows.value = []; total.value = 0; selected.value = undefined
         <div class="setting-controls">
           <a-form-item label="默认分类类型"><a-select v-model:value="materialDefaultSchemeId" :disabled="!materialDefaultEditing" allow-clear placeholder="全部授权分类" :options="materialDefaultSchemes" /></a-form-item>
         </div>
-        <div class="setting-footer"><span>{{ materialDefaultSchemeId ? '当前仅显示所选类型及其授权分类。' : '未配置默认类型时，物料档案展示当前人员有权查看的全部分类。' }}</span><a-space v-if="can('system:config:edit')"><a-button v-if="materialDefaultEditing" @click="cancelMaterialDefaultCategory">取消</a-button><a-button v-if="materialDefaultEditing" type="primary" :loading="materialDefaultSaving" @click="saveMaterialDefaultCategory">保存参数</a-button><a-button v-else type="primary" @click="openMaterialDefaultCategory">修改参数</a-button></a-space></div>
+        <div class="setting-footer"><span>{{ materialDefaultSchemeId ? '当前仅显示所选类型及其授权分类。' : categoryParameterConfigured.material ? '已设置为使用全部授权分类。' : '尚未设置默认分类类型。' }}</span><a-space v-if="can('system:config:edit')"><a-button v-if="materialDefaultEditing" @click="cancelMaterialDefaultCategory">取消</a-button><a-button v-if="materialDefaultEditing" type="primary" :loading="materialDefaultSaving" @click="saveMaterialDefaultCategory">保存参数</a-button><a-button v-else type="primary" @click="openMaterialDefaultCategory">修改参数</a-button></a-space></div>
       </a-card>
 
       <a-card class="setting-card" :bordered="false">
         <div class="setting-heading"><div><h3>款式默认分类类型</h3><p>配置后，款式档案的分类树、列表和表单只显示所设类型。留空时可从全部授权类型中选择。</p></div><a-tag color="blue">业务参数</a-tag></div>
         <div class="setting-controls"><a-form-item label="默认分类类型"><a-select v-model:value="styleDefaultSchemeId" :disabled="!styleDefaultEditing" allow-clear placeholder="全部授权分类" :options="materialDefaultSchemes" /></a-form-item></div>
-        <div class="setting-footer"><span>{{ styleDefaultSchemeId ? '当前仅显示所选类型及其授权分类。' : '未配置时展示当前人员有权查看的全部分类。' }}</span><a-space v-if="can('system:config:edit')"><a-button v-if="styleDefaultEditing" @click="cancelStyleDefaultCategory">取消</a-button><a-button v-if="styleDefaultEditing" type="primary" :loading="styleDefaultSaving" @click="saveStyleDefaultCategory">保存参数</a-button><a-button v-else type="primary" @click="openStyleDefaultCategory">修改参数</a-button></a-space></div>
+        <div class="setting-footer"><span>{{ styleDefaultSchemeId ? '当前仅显示所选类型及其授权分类。' : categoryParameterConfigured.style ? '已设置为使用全部授权分类。' : '尚未设置默认分类类型。' }}</span><a-space v-if="can('system:config:edit')"><a-button v-if="styleDefaultEditing" @click="cancelStyleDefaultCategory">取消</a-button><a-button v-if="styleDefaultEditing" type="primary" :loading="styleDefaultSaving" @click="saveStyleDefaultCategory">保存参数</a-button><a-button v-else type="primary" @click="openStyleDefaultCategory">修改参数</a-button></a-space></div>
       </a-card>
 
       <a-card class="setting-card" :bordered="false">
         <div class="setting-heading"><div><h3>客户默认分类类型</h3><p>打开客户档案时优先定位到所设类型。</p></div><a-tag color="blue">业务参数</a-tag></div>
         <div class="setting-controls"><a-form-item label="默认分类类型"><a-select v-model:value="customerDefaultSchemeId" :disabled="!customerDefaultEditing" allow-clear placeholder="全部授权分类" :options="materialDefaultSchemes" /></a-form-item></div>
-        <div class="setting-footer"><span>{{ customerDefaultSchemeId ? '打开客户档案时默认筛选此类型。' : '未配置时打开全部客户。' }}</span><a-space v-if="can('system:config:edit')"><a-button v-if="customerDefaultEditing" @click="cancelCustomerDefaultCategory">取消</a-button><a-button v-if="customerDefaultEditing" type="primary" :loading="customerDefaultSaving" @click="saveCustomerDefaultCategory">保存参数</a-button><a-button v-else type="primary" @click="openCustomerDefaultCategory">修改参数</a-button></a-space></div>
+        <div class="setting-footer"><span>{{ customerDefaultSchemeId ? '打开客户档案时默认筛选此类型。' : categoryParameterConfigured.customer ? '已设置为使用全部授权分类。' : '尚未设置默认分类类型。' }}</span><a-space v-if="can('system:config:edit')"><a-button v-if="customerDefaultEditing" @click="cancelCustomerDefaultCategory">取消</a-button><a-button v-if="customerDefaultEditing" type="primary" :loading="customerDefaultSaving" @click="saveCustomerDefaultCategory">保存参数</a-button><a-button v-else type="primary" @click="openCustomerDefaultCategory">修改参数</a-button></a-space></div>
+      </a-card>
+
+      <a-card class="setting-card" :bordered="false">
+        <div class="setting-heading">
+          <div><h3>建筑默认分类类型</h3><p>设置建筑档案的默认列表分类类型，以及表单可选用途所属的类型。</p></div>
+          <a-tag color="blue">业务参数</a-tag>
+        </div>
+        <div class="setting-controls">
+          <a-form-item label="默认分类类型">
+            <a-select v-model:value="buildingDefaultSchemeId" :disabled="!buildingDefaultEditing || buildingDefaultSaving"
+              allow-clear show-search option-filter-prop="label" :options="buildingDefaultOptions"
+              :placeholder="buildingDefaultLoaded ? '全部授权分类类型' : '等待读取设置'" style="width:240px" />
+          </a-form-item>
+        </div>
+        <div class="setting-footer">
+          <span v-if="buildingDefaultLoaded">{{ buildingDefaultUnavailable
+            ? '原默认分类类型当前不可用，可重新选择或保存为空。'
+            : buildingDefaultSchemeId ? '打开建筑档案时默认筛选此类型。'
+            : buildingDefaultConfigured ? '已设置为使用全部授权分类。' : '尚未设置默认分类类型。' }}</span>
+          <span v-else>刷新设置后可修改默认分类类型。</span>
+          <a-space v-if="can('system:config:edit')">
+            <a-button v-if="buildingDefaultEditing" :disabled="buildingDefaultSaving" @click="cancelBuildingDefaultCategory">取消</a-button>
+            <a-button v-if="buildingDefaultEditing" type="primary" :loading="buildingDefaultSaving" @click="saveBuildingDefaultCategory">保存参数</a-button>
+            <a-button v-else type="primary" :disabled="!buildingDefaultLoaded || loading" @click="buildingDefaultEditing = true">修改参数</a-button>
+          </a-space>
+        </div>
       </a-card>
 
       <a-card class="setting-card" :bordered="false">

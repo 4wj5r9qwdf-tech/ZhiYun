@@ -132,7 +132,7 @@ class McpToolContractTest {
                 assertEquals(true, names.add(tool.name()), "Duplicate MCP tool name: " + tool.name());
             }
         }
-        assertEquals(179, annotatedMethods, "Update the expected tool total when MCP registration intentionally changes");
+        assertEquals(180, annotatedMethods, "Update the expected tool total when MCP registration intentionally changes");
     }
 
     /** 款式写工具须声明调用前展示实际目标和影响并取得本次确认。 / Style write tools must require a pre-call review and one-time employee confirmation. */

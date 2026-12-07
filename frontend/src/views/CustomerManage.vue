@@ -9,20 +9,21 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-07
+修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
+最近测试时间：2026-12-07
+测试人员：Codex（智能体）
+测试状态：前端生产构建通过
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md
 -->
 <script setup lang="ts">
 /** 客户档案列表，保留统一列设置、拖拽与弹窗样式。
  * 主档、多个联系人及地址通过后端事务统一保存，通用标签使用 TagSelect 组件。
  */
 import { ref, onMounted, onBeforeUnmount, computed, nextTick, watch } from 'vue'
+import DefaultCategorySetup from '../components/DefaultCategorySetup.vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
@@ -46,6 +47,7 @@ const categoryRows = ref<CustomerCategory[]>([])
 const categoryFilter = ref<string>()
 const schemeFilter = ref<string>()
 const defaultScheme = ref<string>()
+const categoryConfigured = ref<boolean | null>(null)
 const categoryConfigUnavailable = ref(false)
 const categoryScopeRestricted = ref(false)
 const pageNum = ref(1)
@@ -97,11 +99,17 @@ async function loadCustomerCategories(initial = false) {
     if (response.code !== 200) throw new Error(response.msg)
     categoryRows.value = response.data.rows || []
     categoryScopeRestricted.value = !!response.data.restricted
+    categoryConfigured.value = response.data.configured
     const configured = String(response.data.defaultSchemeId || '')
     defaultScheme.value = configured || undefined
     categoryConfigUnavailable.value = !!configured && !categorySchemes.value.some(item => item.value === configured)
     if (initial) schemeFilter.value = defaultScheme.value
   } catch { categoryRows.value = []; categoryConfigUnavailable.value = true; message.error('客户分类加载失败') }
+}
+async function applyCategorySetup() {
+  await loadCustomerCategories(true)
+  categoryFilter.value = undefined
+  onSearch()
 }
 async function loadList() {
   loading.value = true
@@ -577,6 +585,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
 
 <template>
   <div class="customer-page">
+    <DefaultCategorySetup feature="customer" :configured="categoryConfigured" :categories="categoryRows" @saved="applyCategorySetup" />
     <StandardListLayout v-model:collapsed="treeCollapsed">
     <template #filters>
     <!-- A. 筛选栏：左筛选 + 查询/重置，右操作 -->

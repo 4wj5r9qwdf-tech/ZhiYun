@@ -1,54 +1,100 @@
 <!--
 文件用途：提供织云 ERP BuildingManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP BuildingManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
-实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
+实现方法：首次打开和重置读取默认分类类型，表单在该类型下列出用途，并保留历史引用。
 关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
 依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-07
+修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
+最近测试时间：2026-12-07
+测试人员：Codex（智能体）
+测试状态：前端生产构建通过
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md
 -->
 <script setup lang="ts">
 /**
  * 建筑档案（物理资产/固定资产）—— ant-design-vue：
- * - 建筑=一栋楼（面积/楼层/地址/建成年份），部门（车间/组）坐落在建筑里；用途类别：厂房/行政楼/宿舍楼（仓库是建筑内区域不在此列）
+ * - 建筑用途选项由分类管理提供，页面以稳定节点ID保存。
  * - a-table：用途类别/编号/名称/楼层/占地/建筑面积/地址/建成年份/状态/关联车间/操作
  * - a-modal + a-form：新增/编辑（GET /system/building/{plantId} 详情回填）
  * - 删除：Modal.confirm 二次确认；有车间占用（orgCount>0）后端拒绝，透出后端 msg
  * - 后端：/system/building（list/{id}/POST/PUT/DELETE/{plantId}）
  */
-import { ref, onMounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
 import { can } from '../utils/perms'
-
-const router = useRouter()
+import DefaultCategorySetup from '../components/DefaultCategorySetup.vue'
 
 // ===== 列表 =====
 const rows = ref<any[]>([])
 const loading = ref(false)
 const keyword = ref('')                 // 搜索编号/名称/地址
-const buildingType = ref<string | undefined>()   // 用途类别筛选（空=全部）
+const categoryFilter = ref<string>()  // 用稳定分类 ID 筛选，名称调整不影响筛选
+const schemeFilter = ref<string>()
+const defaultSchemeId = ref<string>()
 const statusFilter = ref<string | undefined>()   // 状态筛选（空=全部）
 
-// 用途类别：厂房 / 行政楼 / 宿舍楼（仓库是建筑内区域，不在此列）
-const typeOptions = ['厂房', '行政楼', '宿舍楼']
-const typeColor: Record<string, string> = { '厂房': 'blue', '行政楼': 'green', '宿舍楼': 'purple' }
-function typeText(v: any) { return v || '厂房' }
-function typeColorOf(v: any) { return typeColor[String(v || '厂房')] || 'blue' }
+type UsageNode = { id: string; schemeId: string; schemeName: string; parentId: string | null; name: string; selectable: boolean }
+type UsageTree = { value: string; title: string; selectable: boolean; children: UsageTree[] }
+const usageOptions = ref<UsageNode[]>([])
+const schemeOptions = ref<{ value: string; label: string }[]>([])
+const usageLoading = ref(false)
+const defaultFilterLoading = ref(false)
+const categoryConfigured = ref<boolean | null>(null)
+// 分类改名后，切回本页刷新选项时即可更新列表名称，保留当前筛选。
+const usageNames = computed(() => new Map(usageOptions.value.map(node => [node.id, node.name])))
+function buildUsageTree(rows: UsageNode[]): UsageTree[] {
+  const index = new Map<string, UsageTree>()
+  for (const row of rows) {
+    index.set(row.id, { value: row.id, title: row.name, selectable: row.selectable, children: [] })
+  }
+  const roots: UsageTree[] = []
+  for (const row of rows) {
+    const node = index.get(row.id)!
+    const parent = row.parentId ? index.get(row.parentId) : undefined
+    if (parent) parent.children.push(node)
+    else roots.push(node)
+  }
+  return roots
+}
+function usageTreeFor(schemeId?: string): UsageTree[] {
+  if (schemeId) return buildUsageTree(usageOptions.value.filter(node => node.schemeId === schemeId))
+  return schemeOptions.value.map(scheme => ({
+    value: 'scheme-' + scheme.value, title: scheme.label, selectable: false,
+    children: buildUsageTree(usageOptions.value.filter(node => node.schemeId === scheme.value)),
+  }))
+}
+const usageTree = computed(() => usageTreeFor(schemeFilter.value))
+
+async function loadUsageOptions() {
+  if (usageLoading.value) return
+  usageLoading.value = true
+  try {
+    const response: any = await api.get('/system/building/default-category')
+    if (response.code !== 200) throw new Error(response.msg || '读取建筑用途分类失败')
+    usageOptions.value = response.data.options
+    schemeOptions.value = response.data.schemes
+    defaultSchemeId.value = response.data.schemeId || undefined
+    categoryConfigured.value = response.data.configured
+    return response.data as { schemeId: string; unavailable: boolean }
+  } catch (error: any) {
+    usageOptions.value = []
+    schemeOptions.value = []
+    message.error(error?.response?.data?.msg || error.message || '读取建筑用途分类失败')
+  } finally {
+    usageLoading.value = false
+  }
+}
 
 // 状态字典：'0' 在用 / '1' 闲置 / '2' 维修
 const statusMap: Record<string, { text: string; color: string }> = {
@@ -101,7 +147,8 @@ async function loadList() {
     const res: any = await api.get('/system/building/list', {
       params: {
         keyword: keyword.value,
-        buildingType: buildingType.value ?? '',
+        categoryId: categoryFilter.value,
+        schemeId: schemeFilter.value,
         status: statusFilter.value ?? '',
       },
     })
@@ -112,9 +159,29 @@ async function loadList() {
   } finally { loading.value = false }
 }
 
+async function loadDefaultList() {
+  // 先定位默认项再查表格，首屏只查询一次。已打开的标签由使用者决定何时重置筛选。
+  defaultFilterLoading.value = true
+  try {
+    const defaults = await loadUsageOptions()
+    categoryFilter.value = undefined
+    schemeFilter.value = defaults?.schemeId || undefined
+    if (defaults?.unavailable) message.info('默认建筑分类类型不可用，已显示全部授权建筑')
+    await loadList()
+  } finally {
+    defaultFilterLoading.value = false
+  }
+}
+
 function resetFilter() {
-  keyword.value = ''; buildingType.value = undefined; statusFilter.value = undefined
-  loadList()
+  keyword.value = ''
+  statusFilter.value = undefined
+  void loadDefaultList()
+}
+
+function changeSchemeFilter() {
+  categoryFilter.value = undefined
+  void loadList()
 }
 
 // ===== 新增/编辑 =====
@@ -127,7 +194,7 @@ const formRef = ref()
 
 const emptyForm = () => ({
   plantId: null as number | null,
-  buildingType: '厂房',
+  categoryId: undefined as string | undefined,
   plantCode: '',
   plantName: '',
   floorInfo: undefined as number | undefined,   // 楼层（几层，数字）
@@ -139,15 +206,28 @@ const emptyForm = () => ({
   remark: '',
 })
 const form = ref(emptyForm())
+const originalUsage = ref<{ id: string; name: string }>()
+const referenceTree = computed(() => {
+  const tree = usageTreeFor(defaultSchemeId.value)
+  const original = originalUsage.value
+  const shown = original && usageOptions.value.some(node => node.id === original.id
+    && (defaultSchemeId.value ? node.schemeId === defaultSchemeId.value : schemeOptions.value.some(scheme => scheme.value === node.schemeId)))
+  // 历史分类可能属于另一个类型或已停用，原值仍可读，并可随其他字段一起保存。
+  if (original && !shown) tree.push({ value: original.id, title: original.name, selectable: true, children: [] })
+  return tree
+})
 
 const rules: any = {
   plantName: [{ required: true, message: '请输入建筑名称', trigger: 'blur' }],
+  categoryId: [{ required: true, message: '请选择建筑用途分类', trigger: 'change' }],
 }
 
 function openAdd() {
   viewOnly.value = false
   isEdit.value = false
+  originalUsage.value = undefined
   form.value = emptyForm()
+  void loadUsageOptions()
   showDlg.value = true
 }
 
@@ -161,9 +241,10 @@ async function openEdit(row: any) {
     if (res.code !== 200 || !res.data) throw new Error(res.msg || '读取建筑详情失败')
     d = toCamel(res.data)
   } catch (error: any) { message.error(error?.response?.data?.msg || error?.message || '读取建筑详情失败'); return }
+  originalUsage.value = d.categoryId ? { id: String(d.categoryId), name: d.buildingType || '原分类' } : undefined
   form.value = {
     plantId: Number(d.plantId),
-    buildingType: d.buildingType || '厂房',
+    categoryId: d.categoryId ? String(d.categoryId) : undefined,
     plantCode: d.plantCode || '',
     plantName: d.plantName || '',
     floorInfo: d.floorInfo === null || d.floorInfo === undefined || d.floorInfo === '' ? undefined : Number(d.floorInfo),
@@ -175,6 +256,7 @@ async function openEdit(row: any) {
     status: d.status === 0 ? '0' : String(d.status ?? '0'),
     remark: d.remark || '',
   }
+  void loadUsageOptions()
   showDlg.value = true
 }
 
@@ -185,7 +267,7 @@ async function save() {
   try {
     // undefined 字段不传（后端按 null/缺省处理）
     const payload: any = {
-      buildingType: form.value.buildingType || '厂房',
+      categoryId: form.value.categoryId,
       plantCode: form.value.plantCode || undefined,
       plantName: form.value.plantName,
       floorInfo: form.value.floorInfo ?? undefined,
@@ -228,14 +310,16 @@ function removeBuilding(row: any) {
 // 弹窗关闭时重置校验状态
 watch(showDlg, (v) => { if (!v) formRef.value?.clearValidate() })
 
-onMounted(loadList)
+onMounted(loadDefaultList)
+// 切回已打开的建筑档案时刷新分类选项，当前筛选和表单内容继续保留。
+onActivated(loadUsageOptions)
 </script>
 
 <template>
   <div>
+    <DefaultCategorySetup feature="building" :configured="categoryConfigured" :categories="usageOptions" @saved="loadDefaultList" />
     <div class="page-header">
       <div class="head-left">
-        <a class="back" @click.prevent="router.push({ name: 'PropertyIndex' })" href="javascript:;">←</a>
         <span class="head-title">建筑档案</span>
         <span class="head-sub">建筑=物理资产（一栋楼：面积/楼层/地址/建成年份），部门坐落在建筑里</span>
       </div>
@@ -248,17 +332,22 @@ onMounted(loadList)
 
     <!-- 筛选（a-input/a-select 统一控件，与人员信息风格一致） -->
     <div class="filter-bar">
-      <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" placeholder="搜索编号/名称/地址" allow-clear style="width:200px" @press-enter="loadList" /></label>
-      <label class="zy-filter-field"><span>用途类别</span><a-select v-model:value="buildingType" placeholder="用途类别" allow-clear style="width:120px" @change="loadList">
-        <a-select-option v-for="t in typeOptions" :key="t" :value="t">{{ t }}</a-select-option>
-      </a-select></label>
-      <label class="zy-filter-field"><span>状态</span><a-select v-model:value="statusFilter" placeholder="状态" allow-clear style="width:110px" @change="loadList">
+      <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" :disabled="defaultFilterLoading" placeholder="搜索编号/名称/地址" allow-clear style="width:200px" @press-enter="loadList" /></label>
+      <label class="zy-filter-field"><span>分类类型</span>
+        <a-select v-model:value="schemeFilter" :options="schemeOptions" :loading="usageLoading" :disabled="defaultFilterLoading"
+          allow-clear placeholder="全部分类类型" style="width:160px" @change="changeSchemeFilter" />
+      </label>
+      <label class="zy-filter-field"><span>用途类别</span>
+        <a-tree-select v-model:value="categoryFilter" :tree-data="usageTree" :loading="usageLoading" :disabled="defaultFilterLoading" placeholder="用途类别"
+          allow-clear show-search tree-node-filter-prop="title" style="width:180px" @change="loadList" />
+      </label>
+      <label class="zy-filter-field"><span>状态</span><a-select v-model:value="statusFilter" :disabled="defaultFilterLoading" placeholder="状态" allow-clear style="width:110px" @change="loadList">
         <a-select-option value="0">在用</a-select-option>
         <a-select-option value="1">闲置</a-select-option>
         <a-select-option value="2">维修</a-select-option>
       </a-select></label>
-      <a-button type="primary" @click="loadList">查询</a-button>
-      <a-button @click="resetFilter">重置</a-button>
+      <a-button type="primary" :disabled="defaultFilterLoading" @click="loadList">查询</a-button>
+      <a-button :disabled="defaultFilterLoading || usageLoading || loading" @click="resetFilter">重置</a-button>
     </div>
 
     <!-- 列表工具行：条数 -->
@@ -279,7 +368,8 @@ onMounted(loadList)
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'buildingType'">
-          <a-tag :color="typeColorOf(record.buildingType)">{{ typeText(record.buildingType) }}</a-tag>
+          <a-tag v-if="record.buildingType" color="blue">{{ usageNames.get(record.categoryId) || record.buildingType }}</a-tag>
+          <span v-else>未分类</span>
         </template>
         <template v-else-if="column.key === 'plantCode'">
           {{ record.plantCode || '—' }}
@@ -334,10 +424,12 @@ onMounted(loadList)
       <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" layout="vertical">
         <a-row :gutter="12">
           <a-col :span="12">
-            <a-form-item label="用途类别">
-              <a-select v-model:value="form.buildingType" placeholder="请选择">
-                <a-select-option v-for="t in typeOptions" :key="t" :value="t">{{ t }}</a-select-option>
-              </a-select>
+            <a-form-item label="用途类别" name="categoryId">
+              <a-tree-select v-model:value="form.categoryId" :tree-data="referenceTree" :loading="usageLoading"
+                placeholder="请选择建筑用途" show-search tree-node-filter-prop="title" style="width:100%" />
+              <div v-if="!usageLoading && !referenceTree.length && !viewOnly" class="usage-hint">
+                暂无可用分类，可在分类管理中维护建筑用途，或请管理员核对分类权限。
+              </div>
             </a-form-item>
           </a-col>
           <a-col :span="12">
@@ -405,8 +497,6 @@ onMounted(loadList)
 <style scoped>
 .page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
 .head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.back { color: #4E5969; cursor: pointer; font-size: 18px; text-decoration: none; }
-.back:hover { color: #1E5EFF; }
 .head-title { font-size: 16px; font-weight: 600; color: #1D2129; }
 .head-sub { font-size: 12px; color: #86909C; }
 .head-actions { display: flex; gap: 8px; align-items: center; }
@@ -424,6 +514,7 @@ onMounted(loadList)
 .plant-table :deep(.ant-table-tbody > tr > td:last-child) { border-right: none; }
 .plant-table :deep(.ant-table-tbody > tr:hover > td) { background: #F5F8FF; }
 
+.usage-hint { margin-top: 4px; color: #86909C; font-size: 12px; }
 .plant-name { font-weight: 500; color: #1D2129; }
 .addr { color: #4E5969; }
 .org-count { color: #1E5EFF; font-weight: 500; }

@@ -10,7 +10,7 @@
 |---|---|---|
 | GET /list | 查询可见款式、标签、颜色尺码及可见套装组成；`membersRestricted` 指示存在不可见子款 | — |
 | GET /category-options | 可见分类及路径祖先 | — |
-| GET /default-category | 返回页面配置类型及不可用标记 | — |
+| GET /default-category | 返回默认 `schemeId`、不可用标记 `invalid` 和首次引导状态 `configured` | — |
 | GET /customer-options | 可选客户 | — |
 | GET /spec-options | 颜色、尺码和尺码组 | — |
 | GET /{id}/configuration | 单款规格、套装组成与套装规格；`restricted` 指示子款不可见 | — |
@@ -24,6 +24,8 @@
 | GET /{id}/attachments/{ossId} | 通过款式和附件归属校验后读取私有文件 | — |
 | POST /cover | 兼容主图上传，PNG/JPEG 最大 5 MB | 新增或编辑 |
 | GET /{id}/cover | 按款式权限读取主图 | — |
+
+首次配置复用 `POST /system/config/style-default-category`，需要 `system:config:edit`。传入 `schemeId` 字符串，可用空字符串明确选择全部授权分类。引导请求传 `initialOnly: true`，已有配置时返回业务码 `409` 并保留当前值。款式 BOM 和款式部件裁剪构成复用款式默认类型，选择全部时返回空类型 ID 和有效状态。
 
 ## 写入字段
 

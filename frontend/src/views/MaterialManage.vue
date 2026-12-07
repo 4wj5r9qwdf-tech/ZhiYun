@@ -9,19 +9,20 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-07
+修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
+最近测试时间：2026-12-07
+测试人员：Codex（智能体）
+测试状态：前端生产构建通过
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md
 -->
 <script setup lang="ts">
 /** 物料主档维护：分类、库存单位与颜色均引用共享基础资料；不在此页维护库存批次。 / Maintain reusable material master data without mixing in stock transactions. */
 import '../assets/standard-list-fill.css'
 import { computed, onMounted, ref } from 'vue'
+import DefaultCategorySetup from '../components/DefaultCategorySetup.vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import { DownloadOutlined, PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons-vue'
@@ -60,6 +61,7 @@ const defaultSchemeId = ref<string>()
 const categoryScopeUnavailable = ref(true)
 const visibleSchemeId = ref<string>()
 let defaultResolved = false
+const categoryConfigured = ref<boolean | null>(null)
 const viewOnly=ref(false)
 const dialog=ref(false),editMode=ref(false),saving=ref(false),importOpen=ref(false),form=ref<Form>(blank()),initial=ref('')
 const materialSections = [
@@ -345,14 +347,15 @@ function unitDetails(row: Material) {
 }
 
 /** 默认类型用于列表与新增的起始范围，保留用户手动选择。 */
-async function loadDefaultCategory() {
+async function loadDefaultCategory(apply = false) {
   try {
     const response: any = await api.get('/inventory/material/default-category')
     if (response.code !== 200) throw new Error(response.msg)
+    categoryConfigured.value = response.data.configured
     const id = String(response.data?.schemeId || '')
     const next = categories.value.some(row => row.schemeId === id && row.selectable) ? id : undefined
     categoryScopeUnavailable.value = Boolean(response.data?.invalid || (id && !next))
-    if (!defaultResolved || defaultSchemeId.value !== next) {
+    if (!defaultResolved || apply) {
       visibleSchemeId.value = next
       schemeFilter.value = next
       categoryFilter.value = undefined
@@ -375,7 +378,7 @@ async function loadFoundation(){
   categoryRestricted.value=!!catRes.data?.restricted
   categories.value=(catRes.data?.rows||[]).map((r:any)=>({...r,id:String(r.id),schemeId:String(r.schemeId),parentId:r.parentId==null?null:String(r.parentId),selectable:!!r.selectable}))
   if (!treeInitialized.value && categories.value.length) { treeExpanded.value = schemes.value.map(item => `scheme:${item.value}`); treeInitialized.value = true }
-  await loadDefaultCategory()
+  if (!defaultResolved) await loadDefaultCategory()
   units.value=(unitRes.data||[]).map((r:any)=>({...r,id:String(r.id)}));colors.value=(colorRes.data||[]).map((r:any)=>({...r,id:String(r.id),value:r.color_value||'',selectable:!!r.selectable}))
 }
 /** 兼容解析数据库颜色 JSON 与已结构化颜色数据。 / Parse both stored color JSON and already structured color values. */
@@ -575,6 +578,7 @@ onMounted(load)
 </script>
 
 <template>
+  <DefaultCategorySetup feature="material" :configured="categoryConfigured" :categories="categories" @saved="loadDefaultCategory(true)" />
   <StandardListLayout v-model:collapsed="sidebarCollapsed">
     <template #filters>
       <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" allow-clear placeholder="搜索编码、名称、规格、型号、品牌" style="width:300px" @press-enter="load" /></label>

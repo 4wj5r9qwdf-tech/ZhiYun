@@ -279,7 +279,7 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 
 ### 建筑档案 building（`/system/building`）
 
-建筑列表、详情、新增、修改和删除接口及权限见[建筑档案 API 契约](建筑档案API.md)。本轮 MCP `tools/list` 已发现建筑档案工具。
+建筑用途选项、列表、详情及写入接口见[建筑档案 API 契约](建筑档案API.md)。2026-12-07 已以管理员会话发现并调用 `building_category_options`。
 
 ---
 

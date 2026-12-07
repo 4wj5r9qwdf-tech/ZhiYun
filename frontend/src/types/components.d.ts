@@ -82,6 +82,7 @@ declare module 'vue' {
     CategorySelect: typeof import('./../components/CategorySelect.vue')['default']
     CountryRegionSelect: typeof import('./../components/CountryRegionSelect.vue')['default']
     DataTable: typeof import('./../components/DataTable.vue')['default']
+    DefaultCategorySetup: typeof import('./../components/DefaultCategorySetup.vue')['default']
     EditorSectionNav: typeof import('./../components/EditorSectionNav.vue')['default']
     ErpAiAssistant: typeof import('./../components/ErpAiAssistant.vue')['default']
     FoundationBatchActions: typeof import('./../components/FoundationBatchActions.vue')['default']

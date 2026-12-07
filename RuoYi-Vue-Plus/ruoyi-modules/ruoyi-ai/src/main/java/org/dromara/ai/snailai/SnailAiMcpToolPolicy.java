@@ -82,7 +82,7 @@ public final class SnailAiMcpToolPolicy {
     /** 仅把已审核的准确工具名归为只读；未知工具即使以 list/get/options 结尾也按写操作要求确认。 / Only exact reviewed names are reads; unknown tools require approval even with read-like suffixes. */
     private static final Set<String> READ_ONLY_TOOLS = Set.of(
         "approval_binding_list", "approval_my_done_list", "approval_my_initiated_detail",
-        "approval_my_initiated_list", "approval_my_todo_list", "building_get", "building_list",
+        "approval_my_initiated_list", "approval_my_todo_list", "building_category_options", "building_get", "building_list",
         "category_list", "category_options", "category_scheme_options", "category_schemes",
         "color_list", "color_next_code", "color_options", "company_file_usage", "company_get",
         "company_list", "customer_category_counts", "customer_category_options",

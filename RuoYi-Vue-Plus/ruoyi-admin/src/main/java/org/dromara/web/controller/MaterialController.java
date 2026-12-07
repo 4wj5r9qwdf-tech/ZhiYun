@@ -11,15 +11,16 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-物料契约空值修复；未提交兼容规格字段时保留历史值
- * 最近测试时间：2026-11-21
- * 测试人员：JY（项目责任人；Codex辅助）
- * 测试状态：通过（Maven 单元测试，省略/清空/保留兼容规格字段四种行为）
- * 测试范围与记录位置：物料档案更新省略 specification 时保留历史值；MaterialControllerTest
+ * 最近修改时间：2026-12-07
+ * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
+ * 最近测试时间：2026-12-07
+ * 测试人员：Codex（智能体）
+ * 测试状态：后端定向测试及打包通过
+ * 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
  */
 package org.dromara.web.controller;
 
+import org.dromara.system.domain.DefaultCategoryScheme;
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import lombok.RequiredArgsConstructor;
@@ -120,7 +121,24 @@ public class MaterialController {
 
     /** 读取业务默认分类类型；无权访问或已失效时安全回退到全部授权分类。 / Resolve the default taxonomy without exposing inaccessible schemes. */
     @GetMapping("/default-category") @SaCheckLogin
-    public R<Map<String,Object>> defaultCategory(){List<String> values=jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key='inventory.material.defaultCategoryScheme'",String.class);String id=values.isEmpty()?"":Objects.toString(values.getFirst(),"");if(id.isBlank())return R.ok(Map.of("schemeId","","invalid",false));Long schemeId=number(id);if(schemeId==null||jdbc.queryForList("SELECT scheme_id FROM base_category_scheme WHERE scheme_id=? AND status='0' AND del_flag='0'",schemeId).isEmpty())return R.ok(Map.of("schemeId","","invalid",true));Scope current=categoryAccess.scope();boolean allowed=current.mode().equals("ALL")||current.schemeIds().contains(id);if(!allowed&&!current.mode().equals("NONE")){for(Long categoryId:jdbc.queryForList("SELECT category_id FROM base_category WHERE scheme_id=? AND del_flag='0'",Long.class,schemeId)){if(categoryAccess.categoryAllowed(categoryId)){allowed=true;break;}}}if(!allowed)return R.ok(Map.of("schemeId","","invalid",true));return R.ok(Map.of("schemeId",id,"invalid",false));}
+    public R<Map<String, Object>> defaultCategory() {
+        List<String> values = jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key='inventory.material.defaultCategoryScheme'", String.class);
+        DefaultCategoryScheme setting = DefaultCategoryScheme.from(values.isEmpty() ? null : values.getFirst());
+        String id = setting.schemeId();
+        if (id.isEmpty()) return R.ok(Map.of("schemeId", "", "invalid", false, "configured", setting.configured()));
+
+        Long schemeId = number(id);
+        if (schemeId == null || jdbc.queryForList("SELECT scheme_id FROM base_category_scheme WHERE scheme_id=? AND status='0' AND del_flag='0'", schemeId).isEmpty()) {
+            return R.ok(Map.of("schemeId", "", "invalid", true, "configured", true));
+        }
+        Scope current = categoryAccess.scope();
+        boolean allowed = current.mode().equals("ALL") || current.schemeIds().contains(id);
+        if (!allowed && !current.mode().equals("NONE")) {
+            allowed = jdbc.queryForList("SELECT category_id FROM base_category WHERE scheme_id=? AND del_flag='0'", Long.class, schemeId)
+                .stream().anyMatch(categoryAccess::categoryAllowed);
+        }
+        return R.ok(Map.of("schemeId", allowed ? id : "", "invalid", !allowed, "configured", true));
+    }
 
     /** 提供可编辑编码建议，关闭规则时返回空值。 / Return an editable advisory code. */
     @GetMapping("/next-code") @SaCheckPermission("inventory:material:add")

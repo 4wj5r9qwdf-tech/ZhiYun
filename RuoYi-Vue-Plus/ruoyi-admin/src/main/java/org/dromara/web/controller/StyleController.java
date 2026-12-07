@@ -9,14 +9,14 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-27
- * 修改标记：ZY-ERP-20261127-款号可编辑；修改保持款式 ID 并使用唯一约束及审计
- * 最近测试时间：2026-11-21
+ * 最近修改时间：2026-12-07
+ * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
+ * 最近测试时间：2026-12-07
  * 测试人员：Codex（智能体）
- * 测试状态：款式控制器模式契约 2 项及 MCP 输入/工具契约测试通过；款号修改实际登录流程待验证
- * 测试范围与记录位置：单款与套装规格输入边界；Maven Surefire 报告
+ * 测试状态：后端定向测试及打包通过
+ * 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
  */
 package org.dromara.web.controller;
 
@@ -28,6 +28,7 @@ import org.dromara.common.log.annotation.Log;
 import org.dromara.common.log.enums.BusinessType;
 import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.system.controller.system.BusinessAudit;
+import org.dromara.system.domain.DefaultCategoryScheme;
 import org.dromara.web.service.CategoryAccessService;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
@@ -128,13 +129,14 @@ public class StyleController {
     @GetMapping("/default-category")
     public R<Map<String,Object>> defaultCategory() {
         List<String> values = jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key='rd.style.defaultCategoryScheme'", String.class);
-        String configured = values.isEmpty() ? "" : Objects.toString(values.getFirst(),"").trim();
-        if (configured.isEmpty()) return R.ok(Map.of("schemeId","","invalid",false));
+        DefaultCategoryScheme setting = DefaultCategoryScheme.from(values.isEmpty() ? null : values.getFirst());
+        String configured = setting.schemeId();
+        if (configured.isEmpty()) return R.ok(Map.of("schemeId", "", "invalid", false, "configured", setting.configured()));
         @SuppressWarnings("unchecked")
         List<Map<String,Object>> rows = (List<Map<String,Object>>) categories.options().get("rows");
         boolean usable = rows.stream().anyMatch(row -> configured.equals(Objects.toString(row.get("schemeId"),""))
             && Boolean.TRUE.equals(row.get("selectable")));
-        return R.ok(Map.of("schemeId",usable ? configured : "","invalid",!usable));
+        return R.ok(Map.of("schemeId", usable ? configured : "", "invalid", !usable, "configured", true));
     }
     /** 返回可供款式档案选择的有效客户。 / List active customers selectable on a style record. */
 

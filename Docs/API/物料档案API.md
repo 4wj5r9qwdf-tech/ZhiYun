@@ -11,7 +11,7 @@
 | `GET /inventory/material/export` | 返回当前人员分类范围内可导出的物料，页面再按当前筛选结果生成 CSV；记录导出日志 | `inventory:material:list` 和 `inventory:material:export` |
 | `POST /inventory/material/import` | 导入一条物料，使用新增相同的字段和分类等校验；逐条记录导入日志 | `inventory:material:import` 和 `inventory:material:add` |
 | `GET /inventory/material/category-options` | 返回当前登录人员可访问的分类类型及分类节点；仅路径祖先标记不可选 | 登录；按人员分类授权过滤 |
-| `GET /inventory/material/default-category` | 返回当前人员可访问的业务默认类型；已失效或无权时回退全部授权分类 | 登录 |
+| `GET /inventory/material/default-category` | 返回 `schemeId`、`invalid` 和 `configured`；从未设置与明确选择全部时通过 `configured` 区分 | 登录 |
 | `GET /inventory/material/options?keyword=` | 返回当前人员范围内可供新业务选择的启用物料 | 登录；按人员分类授权过滤 |
 | `GET /inventory/material/spec-templates` | 规格模板目录，返回稳定编码、启用状态及字段定义 | 登录 |
 | `GET /inventory/material/next-code` | 返回 `enabled` 和 `code` 可编辑编码建议 | `inventory:material:add` |
@@ -20,7 +20,7 @@
 | `PUT /inventory/material/{id}/status` | 启用或停用 | `inventory:material:edit` |
 | `DELETE /inventory/material/{id}` | 删除无业务外键引用的物料 | `inventory:material:remove` |
 | `POST /system/config/material-code-rule` | 配置物料自动编码规则 | `system:config:edit` |
-| `POST /system/config/material-default-category` | 配置物料页面默认定位分类类型；传空值表示全部授权分类 | `system:config:edit` |
+| `POST /system/config/material-default-category` | 保存默认分类类型。空 `schemeId` 表示明确使用全部授权分类；首次引导传 `initialOnly: true`，已设置返回业务码 `409` | `system:config:edit` |
 
 ## 字段约定
 

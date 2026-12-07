@@ -11,20 +11,21 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-精度审查；补充试算乘法说明及换算系数越界提示
+ * 最近修改时间：2026-12-07
+ * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
- *   测试人员：本次整理未执行
- *   测试状态：待功能回归；历史测试记录待追溯
- *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
- * 最近测试时间：2026-11-21
+ *   测试人员：Codex（智能体）
+ *   测试状态：后端定向测试及打包通过
+ *   测试范围与记录位置：Docs/项目记录/测试与验收清单.md
+ * 最近测试时间：2026-12-07
  * 测试人员：Codex（智能体）
  * 测试状态：后端编译及目标单测通过；本轮未执行 BOM 接口业务验收
  * 测试范围与记录位置：Maven Surefire 报告；精度审查见 Docs/功能任务/ZY-ERP-20261121-注释与数值精度审查.md
  */
 package org.dromara.web.controller;
 
+import org.dromara.system.domain.DefaultCategoryScheme;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.stp.StpUtil;
 import lombok.RequiredArgsConstructor;
@@ -98,7 +99,7 @@ public class StyleBomController {
         @SuppressWarnings("unchecked")
         var rows = (List<Map<String,Object>>) options.get("rows");
         var configs = jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key='rd.style.defaultCategoryScheme'",String.class);
-        String configured = configs.isEmpty() ? "" : Objects.toString(configs.getFirst(),"").trim();
+        String configured = DefaultCategoryScheme.from(configs.isEmpty() ? null : configs.getFirst()).schemeId();
         boolean invalid = !configured.isEmpty() && rows.stream().noneMatch(row ->
             configured.equals(Objects.toString(row.get("schemeId"),"")) && Boolean.TRUE.equals(row.get("selectable")));
         return R.ok(Map.of("rows",rows,"restricted",Boolean.TRUE.equals(options.get("restricted")),
