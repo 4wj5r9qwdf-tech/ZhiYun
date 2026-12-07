@@ -11,8 +11,8 @@
 -- 最近修改人员：JY（Codex 协助）
 -- AI辅助工具：Codex（智能体）
 -- 既有修改记录（2026-11-21）：ZY-ERP-20261121-注释审查；补齐 sys_building.plant_name 字段数据库注释。
--- 最近修改时间：2026-12-01
--- 修改标记：ZY-ERP-20261127-基础目录数字编码与可编辑助记码；ZY-ERP-20261201-基础目录新增编辑删除权限拆分
+-- 最近修改时间：2026-12-07
+-- 修改标记：ZY-ERP-20261207-数据库初始化；补齐新库依赖的模块表、基础菜单及操作权限
 -- 既有测试记录（2026-11-20）：
 --   测试时间：本次整理未执行功能测试
 --   测试人员：本次整理未执行
@@ -27,22 +27,18 @@
 -- 新增测试记录（2026-11-26）：研发菜单父子关系修复迁移在本地开发库执行通过；四个部件裁剪页面节点 parent_id 均为研发目录 menu_id；完整主建表脚本未整体重跑。
 -- 新增测试记录（2026-11-27）：数字编码迁移在临时 PostgreSQL 数据库可重复执行，内部 ID 和款式外键关系保持，应用角色可调用新编码序列；完整主建表脚本未整体执行。
 -- 新增测试记录（2026-12-01）：基础目录 add/remove 权限拆分增量迁移在本地开发库首次及重复执行通过；核对12个 list/add/edit/remove 节点，新节点未关联角色；完整主建表未整体执行，生产库未执行迁移。
--- 最近测试时间：2026-12-01
+-- 最近测试时间：2026-12-07
 -- 最近测试人员：Codex（开发自测）
--- 最近测试状态：新增编码结构在临时数据库迁移验证通过；基础目录权限拆分已在本地开发库验证；完整主建表未整体重跑，生产库未执行本次权限迁移。
--- 最近测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
+-- 最近测试状态：通过初始化入口在 PostgreSQL 16 临时空库执行完整主建表并核对权限。
+-- 最近测试范围与记录位置：Docs/项目记录/2026-12-07-数据库初始化核对.md
 -- ============================================================
 -- 织云 ERP 主建表脚本（唯一权威建表入口）
 -- 规则：开发期可分模块零散写，功能验证通过后必须合并进本文件
 --       （见 智能体交接说明.md 四、协作流程第 5 步）
--- 依赖：RuoYi-Vue-Plus 基础表已导入（script/sql/postgres/*.sql）
---       本文件只建"织云自建地基表"，不重复建 RuoYi 自带表
--- 新库构建顺序（2026-10-30 定版）：
---   ① 框架 SQL   RuoYi-Vue-Plus/script/sql/postgres/*.sql（含改名前的 sys_dept 等）
---   ② 改名迁移   sql/迁移_dept改org_20261027.sql（dept→org 全局改名 + 线上扩展列）
---   ③ 本文件     sql/主建表.sql（织云自建地基表，全 org 命名）
---   ④ 组织树数据 sql/迁移_组织树服装厂.sql + sql/迁移_组织树按厂房重建.sql（org_category 区分 厂→车间[厂房]→区域[工序]→小组；仓走库存模块不进组织树）
--- 执行：psql -U zhizhun -d zhizhun_erp -f sql/主建表.sql
+-- ERP 新库统一入口：psql -X -v ON_ERROR_STOP=1 -d <空库> -f sql/初始化ERP开发库.sql
+-- 本文件由入口在框架基础表、审批表和组织结构迁移之后载入。
+-- 通过 psql 的相对 include 复用仍保留在独立文件中的模块表和权限定义。
+-- 组织树数据重建脚本含特定工厂的初始化数据，需按具体环境另行评估。
 -- 更新：2026-10-24
 -- 更新：2026-10-30（与线上库对齐：create_dept→create_org；sys_role.data_scope_dept_ids→data_scope_org_ids；
 --       补 sys_company.name_color、sys_user_menu_config.locked、新增 sys_org_manage 节；
@@ -50,6 +46,9 @@
 -- 更新：2026-11-21（补齐 sys_building.plant_name 字段数据库注释）
 -- 更新：2026-11-05（确认公司档案、组织架构、岗位管理、建筑档案及客户档案相关表结构和权限均已合并；客户国家/地区编码字段与外键一并保留）
 -- ============================================================
+
+-- 后续权限定义会引用织云人员、组织、建筑和公司父菜单。
+\ir 织云基础菜单_20261207.sql
 
 BEGIN;
 
@@ -3434,3 +3433,33 @@ BEGIN
     EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON sys_administrative_region TO %I',app_role);
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE sys_administrative_region_region_id_seq TO %I',app_role);
 END $$;
+
+-- 新库必需的订单历史、生产任务、提醒与消息已读。先建派生计划基础表，再补计划明细。
+\ir 订单派生计划与生产任务_20261114.sql
+\ir 订单算料快照历史_20261114.sql
+\ir 审批催审记录_20261115.sql
+\ir 通知个人已读_20261114.sql
+\ir 物料需求计划_20261117.sql
+
+-- 挂载依赖业务页已存在的独立权限。这些脚本只登记节点，不新增角色授权。
+\ir 人员分类权限配置授权_20261119.sql
+\ir 仓库布局导入权限_20261201.sql
+\ir 分类管理导入导出权限_20261201.sql
+\ir 客户档案导出权限_20261201.sql
+\ir 客户订单价格权限_20261201.sql
+\ir 标签导出权限_20261201.sql
+\ir 物料档案导入导出权限_20261201.sql
+\ir 计量单位导入导出权限_20261201.sql
+\ir 颜色导入导出权限_20261201.sql
+\ir 物料需求计划操作权限拆分_20261202.sql
+
+-- 建筑用途在公共分类和编码历史均初始化后挂载。
+\ir 建筑用途分类_20261207.sql
+
+-- 目录整合曾批量停用旧系统管理树。恢复仍由织云系统管理提供的基础功能和操作。
+UPDATE sys_menu SET status='0', visible='0'
+WHERE perms IN (
+    'system:company:list','system:company:query','system:company:add','system:company:edit','system:company:remove',
+    'system:role:list','system:role:query','system:role:add','system:role:edit','system:role:remove','system:role:export',
+    'system:template:list'
+);

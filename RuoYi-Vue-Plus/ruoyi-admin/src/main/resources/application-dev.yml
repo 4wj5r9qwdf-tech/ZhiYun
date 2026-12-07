@@ -10,11 +10,11 @@
 # 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 # 最近修改人员：JY
 # AI辅助工具：Codex（智能体）
-# 最近修改时间：2026-11-20
-# 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-# 最近测试时间：本次整理未执行功能测试
-# 测试人员：本次整理未执行
-# 测试状态：待功能回归；历史测试记录待追溯
+# 最近修改时间：2026-12-07
+# 修改标记：ZY-ERP-20261207-开发数据源读取各开发者的 DB_* 配置
+# 最近测试时间：2026-12-07
+# 测试人员：Codex（智能体）
+# 测试状态：后端打包通过；使用独立库名和角色验证启动
 # 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
 --- # 监控中心配置
 spring.boot.admin.client:
@@ -120,8 +120,9 @@ spring:
           driverClassName: org.postgresql.Driver
           # jdbc 所有参数配置参考 https://lionli.blog.csdn.net/article/details/122018562
           # rewriteBatchedStatements=true 批处理优化 大幅提升批量插入更新删除性能(对数据库有性能损耗 使用批量操作应考虑性能问题)
-          url: jdbc:postgresql://127.0.0.1:5432/zhizhun_erp?useUnicode=true&characterEncoding=utf8&useSSL=false&autoReconnect=true&reWriteBatchedInserts=true
-          username: zhizhun
+          # 读取本机开发库配置，允许各开发者使用同一 PostgreSQL 实例上的独立库。
+          url: jdbc:postgresql://${DB_HOST:127.0.0.1}:${DB_PORT:5432}/${DB_NAME:zhizhun_erp}?useUnicode=true&characterEncoding=utf8&useSSL=false&autoReconnect=true&reWriteBatchedInserts=true
+          username: ${DB_USER:zhizhun}
           password: ${DB_PASSWORD:}
 #        # 从库数据源
 #        slave:

@@ -10,11 +10,11 @@
 -- 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 -- 最近修改人员：JY
 -- AI辅助工具：Codex（智能体）
--- 最近修改时间：2026-11-20
--- 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
--- 最近测试时间：本次整理未执行功能测试
--- 测试人员：本次整理未执行
--- 测试状态：待功能回归；历史测试记录待追溯
+-- 最近修改时间：2026-12-07
+-- 修改标记：ZY-ERP-20261207-空库初始化；修复审批表创建人字段的 PostgreSQL 语法
+-- 最近测试时间：2026-12-07
+-- 测试人员：Codex（智能体）
+-- 测试状态：在独立 PostgreSQL 16 空库执行通过；随 ERP 初始化入口验证。
 -- 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
 CREATE TABLE flow_definition
 (
@@ -300,7 +300,8 @@ CREATE TABLE flow_user
     processed_by varchar(80) NULL,
     associated   int8        NOT NULL,
     create_time  timestamp   NULL,
-    create_by    varchar(80)  NULL:: character varying,
+    -- 创建人允许为空；字段声明不对 NULL 约束做类型转换。
+    create_by    varchar(80)  NULL,
     update_time  timestamp   NULL,
     update_by    varchar(64)  NULL DEFAULT '':: character varying,
     del_flag     bpchar(1)   NULL DEFAULT '0':: character varying,
