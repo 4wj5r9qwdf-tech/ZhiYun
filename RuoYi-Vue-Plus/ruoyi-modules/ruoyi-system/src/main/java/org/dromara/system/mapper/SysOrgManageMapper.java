@@ -9,14 +9,14 @@
  * 初始开发人员：上游原作者/许可证：保留源文件既有声明；本项目改造责任人：JY
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
- * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261201-组织管辖名称查询返回目标ID供数据范围过滤
+ * 最近测试时间：2026-12-01
+ * 测试人员：Codex（智能体）
+ * 测试状态：通过（相关 Maven reactor 编译与测试构建）
+ * 测试范围与记录位置：管辖名称查询包含目标组织 ID 供数据范围过滤；尚无针对数据库数据范围查询的集成用例
  */
 package org.dromara.system.mapper;
 
@@ -53,8 +53,8 @@ public interface SysOrgManageMapper {
     @Select("SELECT manage_org_id AS \"manageOrgId\", COUNT(*) AS cnt FROM sys_org_manage GROUP BY manage_org_id")
     List<Map<String, Object>> selectManagedCounts();
 
-    /** 全量名单：每个管辖方管了哪些被管组织（名称，供列表悬停展示） */
-    @Select("SELECT m.manage_org_id AS \"orgId\", o.org_name AS \"orgName\" FROM sys_org_manage m JOIN sys_org o ON o.org_id = m.managed_org_id ORDER BY m.manage_org_id, o.org_id")
+    /** 全量名单：返回管辖方及被管方ID，供服务层按调用人组织数据范围过滤后再展示名称。 */
+    @Select("SELECT m.manage_org_id AS \"orgId\", m.managed_org_id AS \"managedOrgId\", o.org_name AS \"orgName\" FROM sys_org_manage m JOIN sys_org o ON o.org_id = m.managed_org_id ORDER BY m.manage_org_id, o.org_id")
     List<Map<String, Object>> selectManagedNames();
 
     /** 被管部门是否被引用（删除部门前校验） */

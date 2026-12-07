@@ -31,6 +31,7 @@ import Modal from 'ant-design-vue/es/modal'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import api from '../api'
 import StandardListLayout from '../components/StandardListLayout.vue'
+import AdministrativeRegionManager from '../components/AdministrativeRegionManager.vue'
 import { can } from '../utils/perms'
 
 type Country = { country_code: string; name_zh: string; name_en: string; status: string }
@@ -41,6 +42,8 @@ const allColumns = [
   { title: '英文名称', key: 'name_en', width: 300 },
   { title: '状态', key: 'status', width: 120 },
 ]
+const regionsOpen = ref(false)
+const regionsCountry = ref<Country>()
 const rows = ref<Country[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -50,7 +53,7 @@ const pageSize = ref(20)
 const columnOpen = ref(false)
 const storageKey = computed(() => `country_region_list:${localStorage.getItem('userId') || 'anon'}`)
 const columnState = ref<ColumnState[]>([])
-const operationsWidth = ref(140)
+const operationsWidth = ref(220)
 // 用户拖动后才保存列宽，其他情况下随容器自动适配。
 const manualWidths = ref(false)
 let widthObserver: ResizeObserver | undefined
@@ -67,14 +70,14 @@ function loadColumns() {
     const remaining = new Set(allColumns.map(c => c.key))
     columnState.value = saved.filter(c => remaining.delete(c.key)).map(c => ({ key: c.key, visible: c.visible !== false, width: manualWidths.value && Number(c.width) >= 80 ? Number(c.width) : (allColumns.find(x => x.key === c.key)?.width || 120) }))
     for (const c of allColumns) if (remaining.has(c.key)) columnState.value.push({ key: c.key, visible: true, width: c.width })
-    operationsWidth.value = Math.max(120, Number(localStorage.getItem(`${storageKey.value}:ops`)) || 140)
+    operationsWidth.value = Math.max(220, Number(localStorage.getItem(`${storageKey.value}:ops`)) || 220)
   } catch { columnState.value = allColumns.map(c => ({ key: c.key, visible: true, width: c.width })) }
 }
 function saveColumns() { localStorage.setItem(storageKey.value, JSON.stringify(manualWidths.value ? columnState.value : columnState.value.map(({ key, visible }) => ({ key, visible })))); if (manualWidths.value) localStorage.setItem(`${storageKey.value}:ops`, String(operationsWidth.value)) }
 function titleOf(key: string) { return allColumns.find(c => c.key === key)?.title || key }
 function moveColumn(index: number, delta: number) { const next = index + delta; if (next < 0 || next >= columnState.value.length) return; const [item] = columnState.value.splice(index, 1); columnState.value.splice(next, 0, item); saveColumns() }
 function toggleColumn(key: string) { const item = columnState.value.find(c => c.key === key); if (item) { item.visible = !item.visible; saveColumns(); if (!manualWidths.value) void autoFit() } }
-function resetColumns() { manualWidths.value = false; localStorage.removeItem(`${storageKey.value}:manual_widths`); localStorage.removeItem(`${storageKey.value}:ops`); columnState.value = allColumns.map(c => ({ key: c.key, visible: true, width: c.width })); operationsWidth.value = 140; saveColumns(); void autoFit() }
+function resetColumns() { manualWidths.value = false; localStorage.removeItem(`${storageKey.value}:manual_widths`); localStorage.removeItem(`${storageKey.value}:ops`); columnState.value = allColumns.map(c => ({ key: c.key, visible: true, width: c.width })); operationsWidth.value = 220; saveColumns(); void autoFit() }
 
 /** 以表体可见宽度分配空间；最小宽度总和超过屏幕时允许横向滚动。 */
 async function autoFit() {
@@ -83,7 +86,8 @@ async function autoFit() {
   const body = document.querySelector<HTMLElement>('.country-table .ant-table-body')
   const container = document.querySelector<HTMLElement>('.country-table .ant-table-container')
   const available = Math.max(0, (body?.clientWidth || container?.clientWidth || 0) - 2)
-  operationsWidth.value = 140
+  // 行操作采用带边框按钮，需要为行政区、编辑和删除预留完整宽度。
+  operationsWidth.value = 200
   for (const c of visible) c.width = Math.max(100, titleOf(c.key).length * 16 + 48)
   const used = 64 + operationsWidth.value + visible.reduce((sum, c) => sum + c.width, 0)
   const extra = visible.length ? Math.max(0, Math.floor((available - used) / visible.length)) : 0
@@ -142,6 +146,13 @@ async function save() {
     showDlg.value = false; message.success('保存成功'); await loadRows()
   } catch (e: any) { message.error(e?.response?.data?.msg || e.message || '保存失败') } finally { saving.value = false }
 }
+/** 删除国家前由服务端核对客户、地址和下级行政区引用。 */
+function deleteCountry(row: Country) {
+  Modal.confirm({title:`删除「${row.name_zh}」？`,content:'已被客户、地址或下级行政区引用时不能删除。',okText:'删除',cancelText:'取消',okButtonProps:{danger:true},async onOk(){
+    try { const res:any=await api.delete(`/system/country-region/${encodeURIComponent(row.country_code)}`); if(res.code!==200)throw Error(res.msg||'删除失败'); message.success('删除成功'); await loadRows() }
+    catch(e:any){message.error(e?.response?.data?.msg||e.message||'删除失败');throw e}
+  }})
+}
 /** 停用只影响新业务选择；旧客户和地址仍保留原编码及名称。 */
 function changeStatus(row: Country, checked: unknown) {
   const next = checked === true ? '0' : '1'
@@ -166,10 +177,11 @@ onBeforeUnmount(() => widthObserver?.disconnect())
       <template #bodyCell="{column,record,index}">
         <template v-if="column.key === 'index'">{{ (pageNum-1)*pageSize+index+1 }}</template>
         <template v-else-if="column.key === 'status'"><a-switch :checked="record.status === '0'" :disabled="!can('system:country:edit')" checked-children="启用" un-checked-children="停用" @change="v => changeStatus(record as Country, v)" /></template>
-        <template v-else-if="column.key === 'action'"><a-button v-if="can('system:country:edit')" type="primary" size="small" @click="openEdit(record as Country)">编辑</a-button></template>
+        <template v-else-if="column.key === 'action'"><a-space><a-button size="small" @click="regionsCountry=record as Country;regionsOpen=true">行政区</a-button><a-button v-if="can('system:country:edit')" type="primary" size="small" @click="openEdit(record as Country)">编辑</a-button><a-button v-if="can('system:country:remove')" danger size="small" @click="deleteCountry(record as Country)">删除</a-button></a-space></template>
       </template>
       <template #summary><a-table-summary fixed><a-table-summary-row><a-table-summary-cell :index="0" :col-span="columns.length" class="summary-cell">合计（筛选结果）　{{ filteredRows.length }} 条</a-table-summary-cell></a-table-summary-row></a-table-summary></template>
     </a-table>
+    <AdministrativeRegionManager v-if="regionsCountry" v-model:open="regionsOpen" :country-code="regionsCountry.country_code" :country-name="regionsCountry.name_zh" />
     <a-modal :open="showDlg" :title="isEdit ? '编辑国家/地区' : '新增国家/地区'" width="640px" :mask-closable="false" :keyboard="false" :confirm-loading="saving" ok-text="保存" cancel-text="取消" @ok="save" @cancel="closeForm">
       <a-form layout="vertical"><a-row :gutter="12"><a-col :span="12"><a-form-item label="编码" required><a-input v-model:value="form.country_code" :disabled="isEdit" :maxlength="12" placeholder="如 CN，创建后不可修改" /></a-form-item></a-col><a-col :span="12"><a-form-item label="中文名称" required><a-input v-model:value="form.name_zh" :maxlength="100" /></a-form-item></a-col><a-col :span="24"><a-form-item label="英文名称"><a-input v-model:value="form.name_en" :maxlength="200" /></a-form-item></a-col></a-row></a-form>
     </a-modal>

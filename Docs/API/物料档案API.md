@@ -8,6 +8,8 @@
 | 方法与路径 | 说明 | 权限 |
 |---|---|---|
 | `GET /inventory/material/list` | 物料档案管理列表，可传 `keyword`、`schemeId`、`categoryId`、`status`；返回颜色、分类和库存单位展示信息 | `inventory:material:list` |
+| `GET /inventory/material/export` | 返回当前人员分类范围内可导出的物料，页面再按当前筛选结果生成 CSV；记录导出日志 | `inventory:material:list` 和 `inventory:material:export` |
+| `POST /inventory/material/import` | 导入一条物料，使用新增相同的字段和分类等校验；逐条记录导入日志 | `inventory:material:import` 和 `inventory:material:add` |
 | `GET /inventory/material/category-options` | 返回当前登录人员可访问的分类类型及分类节点；仅路径祖先标记不可选 | 登录；按人员分类授权过滤 |
 | `GET /inventory/material/default-category` | 返回当前人员可访问的业务默认类型；已失效或无权时回退全部授权分类 | 登录 |
 | `GET /inventory/material/options?keyword=` | 返回当前人员范围内可供新业务选择的启用物料 | 登录；按人员分类授权过滤 |

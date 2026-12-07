@@ -336,6 +336,7 @@ public class CustomerOrderApprovalController {
             }
         }
         order.put("document", document);
+        CustomerOrderPriceAccess.filter(order);
         order.put("history",jdbc.queryForList("""
             SELECT h.node_name AS "nodeName",COALESCE(u.nick_name,h.approver) AS approver,h.skip_type AS action,h.message,h.update_time AS "updateTime"
             FROM flow_his_task h LEFT JOIN sys_user u ON u.user_id::text=h.approver

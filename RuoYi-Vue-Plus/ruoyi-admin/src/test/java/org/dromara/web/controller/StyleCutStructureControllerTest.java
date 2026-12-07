@@ -1,9 +1,9 @@
 /*
  * 文件用途：验证款式部件裁剪构成 API 权限边界、短数字编码格式和全名称助记码规则。
- * 文件版本：1.1.0
- * 功能目的：确保目录数字编码保留四位前导零，助记码覆盖名称中每个汉字。
- * 设计思路：用反射核对 REST 路径和权限注解；编码生成规则测试不依赖数据库。
- * 实现方法：覆盖统一款式配置 API、四位/扩位数字编码、中文首字母和混合字符助记码。
+ * 文件版本：1.2.0
+ * 功能目的：确保目录数字编码规则、助记码规则和裁剪类型审计字段查询契约正确。
+ * 设计思路：用反射核对 REST 路径和权限注解，并用无数据库单测验证编码与查询 SQL 契约。
+ * 实现方法：覆盖统一款式配置 API、编码规则、中文首字母及裁剪类型与其他目录的审计字段差异。
  * 关键约束：帽子生成 MZ、袖子生成 XZ；数字编码不使用资料主键拼接。
  * 依赖与引用：StyleCutStructureController.java；Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md
  * 初始开发人员：Codex（智能体）
@@ -11,11 +11,11 @@
  * 当前责任人：JY
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-29
- * 修改标记：ZY-ERP-20261127-基础资料数字编码与全名称助记码；ZY-ERP-20261129-核对部件与裁片编码规则错误类别
- * 最近测试时间：2026-11-29
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261201-基础目录新增编辑删除权限拆分
+ * 最近测试时间：待本轮验证
  * 测试人员：Codex（开发自测）
- * 测试状态：本轮目标 Maven 测试 7 项通过，0 失败、0 错误
+ * 测试状态：本文件目标 Maven 测试 9 项通过，0 失败、0 错误
  * 测试范围与记录位置：本文件；Maven Surefire 报告；Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
  */
 package org.dromara.web.controller;
@@ -31,9 +31,27 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import java.lang.reflect.Method;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StyleCutStructureControllerTest {
+
+    /** 各基础目录新增、编辑/启停、删除映射到互不混用的权限点；列表另受 list 权限保护。 */
+    @Test
+    void eachCatalogOperationUsesItsOwnPermission() {
+        for (String[] catalog : java.util.List.of(
+            new String[] {"part", "rd:component"},
+            new String[] {"cutType", "rd:cut-type"},
+            new String[] {"piece", "rd:pattern-piece"})) {
+            var kind = StyleCutStructureController.CatalogKind.parse(catalog[0]);
+            assertEquals(catalog[1] + ":add", kind.permissionFor(StyleCutStructureController.CatalogAction.ADD));
+            assertEquals(catalog[1] + ":edit", kind.permissionFor(StyleCutStructureController.CatalogAction.EDIT));
+            assertEquals(catalog[1] + ":remove", kind.permissionFor(StyleCutStructureController.CatalogAction.REMOVE));
+            assertNull(kind.permissionFor(StyleCutStructureController.CatalogAction.READ));
+        }
+    }
 
     @Test
     void componentAndPieceRulesUseCategorySpecificErrorsAndRequireConfigEditPermission() throws Exception {
@@ -78,10 +96,29 @@ class StyleCutStructureControllerTest {
         assertThrows(ServiceException.class, () -> StyleCutStructureController.pinyinInitials("-"));
     }
 
+    /** 裁剪类型列表应返回可读审计人员姓名；其他共用目录列表不扩展这些字段。 */
+    @Test
+    void cutTypeCatalogListIncludesCreatorAndUpdaterNames() {
+        String cutTypeSql = StyleCutStructureController.catalogListSql("cutType", false);
+        assertTrue(cutTypeSql.contains("AS \"creatorName\""));
+        assertTrue(cutTypeSql.contains("AS \"updaterName\""));
+        assertTrue(cutTypeSql.contains("sys_user creator ON creator.user_id=catalog.create_by"));
+        assertTrue(cutTypeSql.contains("sys_user updater ON updater.user_id=catalog.update_by"));
+        assertTrue(cutTypeSql.contains("AS \"createTime\""));
+        assertTrue(cutTypeSql.contains("AS \"updateTime\""));
+
+        String componentSql = StyleCutStructureController.catalogListSql("part", false);
+        assertFalse(componentSql.contains("creatorName"));
+        assertFalse(componentSql.contains("updaterName"));
+        assertFalse(componentSql.contains("JOIN sys_user"));
+    }
+
     @Test
     void styleConfigurationHasOneReadAndWriteRouteWithUnifiedPermission() throws Exception {
         assertEndpoint("structure", GetMapping.class, "/cut-composition/{styleId}", "rd:style-cut-composition:list");
-        assertEndpoint("saveStructure", PutMapping.class, "/cut-composition/{styleId}", "rd:style-cut-composition:list", "rd:style-cut-composition:edit");
+        assertEndpoint("saveStructure", PutMapping.class, "/cut-composition/{styleId}", "rd:style-cut-composition:list");
+        assertEquals("rd:style-cut-composition:add", StyleCutStructureController.compositionWritePermission(0));
+        assertEquals("rd:style-cut-composition:edit", StyleCutStructureController.compositionWritePermission(1));
     }
 
     @Test

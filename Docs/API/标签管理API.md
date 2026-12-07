@@ -16,7 +16,8 @@
 | `POST /ensure` | 业务表单幂等收录标签；未指定分组时归入默认分组 | 登录 |
 | `POST /` | 管理员新增标签，可传 `groupId`；不传则归入默认分组 | `system:tag:add` |
 | `PUT /` | 修改标签名称、分组、常用提示或状态；功能归属不可变 | `system:tag:edit` |
-| `PUT /{tagId}/disable` | 软停用标签，保留历史业务关联 | `system:tag:remove` |
+| `PUT /{tagId}/disable` | 软停用标签，保留历史业务关联 | `system:tag:edit` |
+| `GET /export?moduleKey=...` | 按功能命名空间读取导出数据并记录导出操作 | `system:tag:list` 和 `system:tag:export`；本轮改动待账号运行验证 |
 | `DELETE /{tagId}` | 删除未被业务记录引用的标签 | `system:tag:remove` |
 | `POST /groups` | 新增功能内自定义分组 | `system:tag:add` |
 | `PUT /groups` | 重命名自定义分组 | `system:tag:edit` |
@@ -47,7 +48,7 @@
 | `tag_options` | 登录 | 查询指定功能可供新业务选择的启用标签 |
 | `tag_create` | `system:tag:add` | 新增标签；可指定组，省略组时归入默认组 |
 | `tag_update` | `system:tag:edit` | 修改标签名称、组、常用标记或状态；启用通过 `status="0"` |
-| `tag_disable` | `system:tag:remove` | 停用标签并保留历史关联 |
+| `tag_disable` | `system:tag:edit` | 停用标签并保留历史关联；本轮权限改动待运行时验证 |
 | `tag_delete` | `system:tag:remove` | 删除未被业务记录引用的标签 |
 | `tag_group_create` | `system:tag:add` | 新增自定义分组 |
 | `tag_group_update` | `system:tag:edit` | 重命名自定义分组 |
@@ -117,7 +118,7 @@
 | `tag_group_update.body.moduleKey`、`groupName` | string；`"customer_master"` / `"重要客户"` | 必填；均不可省略 | null/空白拒绝 | 分组功能归属不能变；名称须非空且同功能不重复 |
 | `tag_group_delete.groupId` | string 正十进制 ID；`"3001"` | 必填；从 `tag_group_list` 复制 | null/空白/数字/非法 ID 拒绝 | 仅删除空自定义分组；默认组及含标签分组拒绝 |
 
-写入权限分别为 `system:tag:add`（新增）、`system:tag:edit`（修改）和 `system:tag:remove`（停用/删除）；查询标签需 `system:tag:list`，分组/业务选项需员工登录。所有写工具都复用员工当前身份、服务端权限、命名空间检查及审计。
+写入权限分别为 `system:tag:add`（新增）、`system:tag:edit`（修改/停用）和 `system:tag:remove`（删除）；查询标签需 `system:tag:list`，分组/业务选项需员工登录。所有写工具都复用员工当前身份、服务端权限、命名空间检查及审计；本轮停用权限变更后，MCP 注册与员工权限调用待验证。
 
 ### 写操作 `arguments` 示例
 

@@ -11,8 +11,8 @@
 -- 最近修改人员：JY（Codex 协助）
 -- AI辅助工具：Codex（智能体）
 -- 既有修改记录（2026-11-21）：ZY-ERP-20261121-注释审查；补齐 sys_building.plant_name 字段数据库注释。
--- 最近修改时间：2026-11-27
--- 修改标记：ZY-ERP-20261127-基础目录数字编码与可编辑助记码；新建库包含数字编码序列及字段约束
+-- 最近修改时间：2026-12-01
+-- 修改标记：ZY-ERP-20261127-基础目录数字编码与可编辑助记码；ZY-ERP-20261201-基础目录新增编辑删除权限拆分
 -- 既有测试记录（2026-11-20）：
 --   测试时间：本次整理未执行功能测试
 --   测试人员：本次整理未执行
@@ -26,9 +26,10 @@
 -- 新增测试记录（2026-11-25）：本地开发库实际执行分离配置合并迁移；8张目标表68个字段均有中文注释，4个入口共8个权限节点，旧部件修订头已清理且款式关系表保留；生产库未执行。
 -- 新增测试记录（2026-11-26）：研发菜单父子关系修复迁移在本地开发库执行通过；四个部件裁剪页面节点 parent_id 均为研发目录 menu_id；完整主建表脚本未整体重跑。
 -- 新增测试记录（2026-11-27）：数字编码迁移在临时 PostgreSQL 数据库可重复执行，内部 ID 和款式外键关系保持，应用角色可调用新编码序列；完整主建表脚本未整体执行。
--- 最近测试时间：2026-11-27
+-- 新增测试记录（2026-12-01）：基础目录 add/remove 权限拆分增量迁移在本地开发库首次及重复执行通过；核对12个 list/add/edit/remove 节点，新节点未关联角色；完整主建表未整体执行，生产库未执行迁移。
+-- 最近测试时间：2026-12-01
 -- 最近测试人员：Codex（开发自测）
--- 最近测试状态：新增编码结构在临时数据库迁移验证通过；本地开发库与生产库均未执行本次编码迁移，主建表未整体重跑。
+-- 最近测试状态：新增编码结构在临时数据库迁移验证通过；基础目录权限拆分已在本地开发库验证；完整主建表未整体重跑，生产库未执行本次权限迁移。
 -- 最近测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
 -- ============================================================
 -- 织云 ERP 主建表脚本（唯一权威建表入口）
@@ -98,15 +99,11 @@ ALTER TABLE sys_role ADD COLUMN IF NOT EXISTS data_scope_org_ids varchar(2000) D
 COMMENT ON COLUMN sys_role.data_scope_org_ids IS '历史兼容字段：旧版指定组织节点ID集合；当前权限配置以sys_role_org关联表为准';
 
 -- ------------------------------------------------------------
--- 3. 内置敏感数据权限点（权限地基 3.4.2）
---    系统只内置这一个权限点，勾了=看明文，没勾=后端脱敏 ***
---    其他业务角色/权限点由超管在管理端运行时配置，系统不预置
---    sys_menu：RuoYi 权限码表（菜单/按钮/接口），type=M菜单 F按钮 C列权限
+-- 3. 人员敏感信息权限（权限地基 3.4.2）
+--    当前按人员功能分离“敏感信息查看”和“敏感信息编辑”；
+--    旧的 system:user:sensitive 通用权限已退役，不再由初始化脚本创建。
+--    新权限节点由下方研发基础资料/人员权限初始化段维护。
 -- ------------------------------------------------------------
--- 3.1 归属"系统管理"一级菜单下（若不存在则建）
-INSERT INTO sys_menu (menu_id, menu_name, parent_id, order_num, path, component, query_param, is_frame, is_cache, menu_type, visible, status, perms, icon, create_org, create_by, create_time, update_by, update_time, remark)
-SELECT 1762300000000000001, '敏感人事数据', 5, 99, '', NULL, '', 1, 0, 'F', '1', '0', 'system:user:sensitive', '#', 1761000000000000003, 1761100000000000001, now(), NULL, NULL, '权限地基3.4：勾选=可看身份证/手机号/银行卡/工资明文，未勾=后端脱敏(权限点不参与并集)'
-WHERE NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms = 'system:user:sensitive');
 
 -- ------------------------------------------------------------
 -- 4. 超管账号初始权限（权限地基 8.1）
@@ -606,10 +603,11 @@ WHERE NOT EXISTS(SELECT 1 FROM sys_menu WHERE perms='system:company:remove');
 -- ============================================================
 -- 执行后自查：
 --   1. \d sys_post_role          -- 表已建
---   2. SELECT perms FROM sys_menu WHERE perms='system:user:sensitive';  -- 1 行
---   3. SELECT column_name FROM information_schema.columns
+--   2. SELECT perms FROM sys_menu WHERE perms='system:user:sensitive';  -- 0 行（旧权限已退役）
+--   3. SELECT perms FROM sys_menu WHERE perms IN ('system:person:sensitiveView','system:person:sensitiveEdit'); -- 各 1 行
+--   4. SELECT column_name FROM information_schema.columns
 --      WHERE table_name='sys_role' AND column_name='data_scope_org_ids';  -- 1 行
---   4. \d sys_user_menu_config / sys_user_workbench / sys_todo / sys_person_ext / sys_org_manage  -- 5 张新表
+--   5. \d sys_user_menu_config / sys_user_workbench / sys_todo / sys_person_ext / sys_org_manage  -- 5 张新表
 -- ============================================================
 
 
@@ -727,6 +725,8 @@ CREATE TABLE IF NOT EXISTS sys_country_region (
  CONSTRAINT ck_country_region_code CHECK (country_code ~ '^[A-Z][A-Z0-9_-]{1,11}$')
 );
 COMMENT ON TABLE sys_country_region IS '国家和地区基础资料：编码稳定，供客户、订单目的地和发货目的地分别引用';
+ALTER TABLE sys_country_region ADD COLUMN IF NOT EXISTS del_flag char(1) NOT NULL DEFAULT '0';
+COMMENT ON COLUMN sys_country_region.del_flag IS '删除标记：0正常、1删除';
 COMMENT ON COLUMN sys_country_region.country_code IS '国家或地区稳定编码；初始数据使用 ISO 3166-1 两位编码，新增后不可修改';
 COMMENT ON COLUMN sys_country_region.name_zh IS '国家或地区中文显示名称';
 COMMENT ON COLUMN sys_country_region.name_en IS '国家或地区英文名称，用于显示与检索';
@@ -1165,6 +1165,11 @@ INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_fra
 VALUES(1762500000000000014,1762500000000000001,'客户档案',10,'customer','','N','Y','C','0','0','system:customer:list','#',now())
 ON CONFLICT(menu_id) DO UPDATE SET parent_id=EXCLUDED.parent_id,menu_name=EXCLUDED.menu_name,status='0';
 UPDATE sys_menu SET parent_id=1762500000000000010 WHERE perms LIKE 'system:tag:%' AND menu_id<>1762500000000000010;
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1765100000000000101,menu_id,'删除国家地区及行政区',123,'#','','N','Y','F','0','0','system:country:remove','#',now()
+FROM sys_menu WHERE perms='system:country:list' AND menu_type='C'
+AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='system:country:remove')
+ON CONFLICT(menu_id) DO NOTHING;
 UPDATE sys_menu SET parent_id=1762500000000000011 WHERE perms LIKE 'system:country:%' AND menu_id<>1762500000000000011;
 UPDATE sys_menu SET parent_id=1762500000000000012 WHERE perms LIKE 'system:size:%' AND menu_id<>1762500000000000012;
 UPDATE sys_menu SET parent_id=1762500000000000013 WHERE perms LIKE 'system:size-group:%' AND menu_id<>1762500000000000013;
@@ -1173,6 +1178,18 @@ UPDATE sys_menu SET parent_id=1762500000000000002 WHERE menu_id IN (176140000000
 -- 重复的文件配置入口合并到文件配置管理节点，保留操作权限ID。
 UPDATE sys_menu SET parent_id=1761400000000000133 WHERE parent_id=1761400000000000118 AND perms LIKE 'system:ossConfig:%';
 UPDATE sys_menu SET menu_name='人员信息' WHERE perms='system:person:list';
+-- 人员目录操作、导入导出与敏感人事信息读写分别授权；主建表只登记权限节点，不自动授予角色。
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT v.id,parent.menu_id,v.name,v.sort_no,'#','','N','Y','F','0','0',v.perm,'#',now()
+FROM sys_menu parent CROSS JOIN (VALUES
+ (1769900000000000091,'人员导入',91,'system:person:import'),
+ (1769900000000000092,'人员导出',92,'system:person:export'),
+ (1769900000000000093,'敏感信息查看',93,'system:person:sensitiveView'),
+ (1769900000000000094,'敏感信息编辑',94,'system:person:sensitiveEdit')
+) v(id,name,sort_no,perm)
+WHERE parent.perms='system:person:list' AND parent.menu_type='C'
+  AND NOT EXISTS(SELECT 1 FROM sys_menu existing WHERE existing.perms=v.perm)
+ON CONFLICT(menu_id) DO NOTHING;
 UPDATE sys_menu SET menu_name='建筑档案' WHERE perms='system:building:list';
 WITH RECURSIVE retired AS (SELECT menu_id FROM sys_menu WHERE menu_id IN (1761400000000000001,1761400000000000002,1761400000000000003,1761400000000000004,1761400000000000005,1761400000000000006,1761400000000011616,1761400000000011618) UNION ALL SELECT m.menu_id FROM sys_menu m JOIN retired p ON m.parent_id=p.menu_id) UPDATE sys_menu SET status='1',visible='1' WHERE menu_id IN (SELECT menu_id FROM retired);
 -- 已有授权仍可到达合并后的父目录；不授予额外按钮权限。
@@ -1848,12 +1865,12 @@ SELECT 1762800000000000121,1762800000000000001,'物料档案',30,'materials','st
 WHERE NOT EXISTS(SELECT 1 FROM sys_menu WHERE perms='inventory:material:list');
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
 SELECT x.id,(SELECT menu_id FROM sys_menu WHERE perms='inventory:material:list'),x.name,x.sort,'#','','N','Y','F','0','0',x.perms,'#',now()
-FROM (VALUES (1762800000000000122::bigint,'物料新增',1,'inventory:material:add'),(1762800000000000123::bigint,'物料编辑与启停',2,'inventory:material:edit'),(1762800000000000124::bigint,'物料删除',3,'inventory:material:remove')) x(id,name,sort,perms)
+FROM (VALUES (1762800000000000122::bigint,'物料新增',1,'inventory:material:add'),(1762800000000000123::bigint,'物料编辑与启停',2,'inventory:material:edit'),(1762800000000000124::bigint,'物料删除',3,'inventory:material:remove'),(1764600000000000801::bigint,'物料导入',4,'inventory:material:import'),(1764600000000000802::bigint,'物料导出',5,'inventory:material:export')) x(id,name,sort,perms)
 WHERE NOT EXISTS(SELECT 1 FROM sys_menu WHERE perms=x.perms);
 UPDATE sys_menu SET parent_id=1762800000000000001,menu_name='物料档案',menu_type='C',path='materials',component='stock/MaterialManage',visible='0',status='0'
 WHERE perms='inventory:material:list';
 UPDATE sys_menu SET parent_id=(SELECT menu_id FROM sys_menu WHERE perms='inventory:material:list'),menu_type='F',visible='0',status='0'
-WHERE perms IN ('inventory:material:add','inventory:material:edit','inventory:material:remove');
+WHERE perms IN ('inventory:material:add','inventory:material:edit','inventory:material:remove','inventory:material:import','inventory:material:export');
 WITH RECURSIVE ancestors AS (
  SELECT rm.role_id,m.parent_id AS menu_id FROM sys_role_menu rm JOIN sys_menu m ON m.menu_id=rm.menu_id WHERE m.perms IN ('inventory:material:list','inventory:material:add','inventory:material:edit','inventory:material:remove')
  UNION SELECT a.role_id,m.parent_id FROM ancestors a JOIN sys_menu m ON m.menu_id=a.menu_id WHERE a.menu_id<>0
@@ -2203,9 +2220,24 @@ SELECT 1762900000000000130,parent_id,'款式 BOM',20,'style-boms','rd/StyleBomMa
 FROM sys_menu WHERE perms='rd:style:list'
 AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:bom:list') LIMIT 1;
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
-SELECT 1762900000000000131,menu_id,'编辑与发布 BOM',1,'#','','N','Y','F','0','0','rd:bom:edit','#',now()
+SELECT 1762900000000000131,menu_id,'编辑 BOM',1,'#','','N','Y','F','0','0','rd:bom:edit','#',now()
 FROM sys_menu WHERE perms='rd:bom:list'
 AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:bom:edit');
+-- 款式 BOM 审核权限独立授权，历史状态编码保持兼容。
+UPDATE sys_menu SET menu_name='编辑 BOM' WHERE perms='rd:bom:edit' AND menu_type='F';
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764800000000000102,menu_id,'审核 BOM',3,'#','','N','Y','F','0','0','rd:bom:review','#',now()
+FROM sys_menu WHERE perms='rd:bom:list' AND menu_type='C'
+AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:bom:review')
+ON CONFLICT(menu_id) DO NOTHING;
+
+-- 款式 BOM 新增与编辑分开授权；新权限由管理员分配。
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764800000000000101,menu_id,'新增 BOM',2,'#','','N','Y','F','0','0','rd:bom:add','#',now()
+FROM sys_menu WHERE perms='rd:bom:list' AND menu_type='C'
+AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:bom:add')
+ON CONFLICT(menu_id) DO NOTHING;
+
 DO $$
 DECLARE app_role text;
 BEGIN
@@ -2524,7 +2556,10 @@ ON CONFLICT(menu_id) DO NOTHING;
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
 SELECT v.id,m.menu_id,v.name,v.n,'#','','N','Y','F','0','0',v.perm,'#',now()
 FROM sys_menu m CROSS JOIN (VALUES
- (1763100000000000101,'制单与提交',1,'order:customer-order:edit'),
+ (1763100000000000101,'订单编辑',1,'order:customer-order:edit'),
+ (1764700000000000101,'订单新增',4,'order:customer-order:add'),
+ (1764700000000000102,'订单提审',5,'order:customer-order:submit'),
+ (1764700000000000103,'订单反审核',6,'order:customer-order:unapprove'),
  (1763100000000000102,'订单审核',2,'order:customer-order:review'),
  (1763100000000000103,'取消订单',3,'order:customer-order:cancel')
 ) v(id,name,n,perm) WHERE m.perms='order:customer-order:list'
@@ -2792,7 +2827,10 @@ ON CONFLICT(menu_id) DO UPDATE SET parent_id=EXCLUDED.parent_id,menu_name=EXCLUD
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
 SELECT v.id,m.menu_id,v.name,v.n,'#','','N','Y','F','0','0',v.perm,'#',now()
 FROM sys_menu m CROSS JOIN (VALUES
-    (1763100000000000301,'计划编辑与补生成',1,'order:material-demand-plan:edit'),
+    (1763100000000000301,'计划编辑',1,'order:material-demand-plan:edit'),
+    (1765000000000000101,'新增计划',4,'order:material-demand-plan:add'),
+    (1765000000000000102,'计划提审',5,'order:material-demand-plan:submit'),
+    (1765000000000000103,'计划反审核',6,'order:material-demand-plan:unapprove'),
     (1763100000000000302,'计划审核',2,'order:material-demand-plan:review'),
     (1763100000000000303,'取消计划',3,'order:material-demand-plan:cancel')
 ) v(id,name,n,perm)
@@ -3109,26 +3147,50 @@ INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_fra
 SELECT 1764112500000000001,menu_id,'部件资料',30,'components','rd/StyleCutCatalogManage','N','Y','C','0','0','rd:component:list','#',now()
 FROM sys_menu WHERE parent_id=0 AND path IN ('rd','/rd') AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:component:list') ORDER BY menu_id LIMIT 1;
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
-SELECT 1764112500000000002,menu_id,'编辑部件资料',1,'#','','N','Y','F','0','0','rd:component:edit','#',now()
+SELECT 1764112500000000002,menu_id,'编辑部件资料',2,'#','','N','Y','F','0','0','rd:component:edit','#',now()
 FROM sys_menu WHERE perms='rd:component:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:component:edit');
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764200000000000043,menu_id,'新增部件资料',1,'#','','N','Y','F','0','0','rd:component:add','#',now()
+FROM sys_menu WHERE perms='rd:component:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:component:add');
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764200000000000044,menu_id,'删除部件资料',3,'#','','N','Y','F','0','0','rd:component:remove','#',now()
+FROM sys_menu WHERE perms='rd:component:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:component:remove');
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
 SELECT 1764112500000000003,menu_id,'裁剪类型',31,'cut-types','rd/StyleCutCatalogManage','N','Y','C','0','0','rd:cut-type:list','#',now()
 FROM sys_menu WHERE parent_id=0 AND path IN ('rd','/rd') AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:cut-type:list') ORDER BY menu_id LIMIT 1;
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
-SELECT 1764112500000000004,menu_id,'编辑裁剪类型',1,'#','','N','Y','F','0','0','rd:cut-type:edit','#',now()
+SELECT 1764112500000000004,menu_id,'编辑裁剪类型',2,'#','','N','Y','F','0','0','rd:cut-type:edit','#',now()
 FROM sys_menu WHERE perms='rd:cut-type:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:cut-type:edit');
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764200000000000045,menu_id,'新增裁剪类型',1,'#','','N','Y','F','0','0','rd:cut-type:add','#',now()
+FROM sys_menu WHERE perms='rd:cut-type:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:cut-type:add');
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764200000000000046,menu_id,'删除裁剪类型',3,'#','','N','Y','F','0','0','rd:cut-type:remove','#',now()
+FROM sys_menu WHERE perms='rd:cut-type:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:cut-type:remove');
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
 SELECT 1764112500000000005,menu_id,'裁片资料',32,'pattern-pieces','rd/StyleCutCatalogManage','N','Y','C','0','0','rd:pattern-piece:list','#',now()
 FROM sys_menu WHERE parent_id=0 AND path IN ('rd','/rd') AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:pattern-piece:list') ORDER BY menu_id LIMIT 1;
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
-SELECT 1764112500000000006,menu_id,'编辑裁片资料',1,'#','','N','Y','F','0','0','rd:pattern-piece:edit','#',now()
+SELECT 1764112500000000006,menu_id,'编辑裁片资料',2,'#','','N','Y','F','0','0','rd:pattern-piece:edit','#',now()
 FROM sys_menu WHERE perms='rd:pattern-piece:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:pattern-piece:edit');
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764200000000000047,menu_id,'新增裁片资料',1,'#','','N','Y','F','0','0','rd:pattern-piece:add','#',now()
+FROM sys_menu WHERE perms='rd:pattern-piece:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:pattern-piece:add');
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764200000000000048,menu_id,'删除裁片资料',3,'#','','N','Y','F','0','0','rd:pattern-piece:remove','#',now()
+FROM sys_menu WHERE perms='rd:pattern-piece:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:pattern-piece:remove');
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
 SELECT 1764112500000000009,menu_id,'款式部件裁剪构成',33,'style-cut-compositions','rd/StyleCutStructureManage','N','Y','C','0','0','rd:style-cut-composition:list','#',now()
 FROM sys_menu WHERE parent_id=0 AND path IN ('rd','/rd') AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:style-cut-composition:list') ORDER BY menu_id LIMIT 1;
 INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
 SELECT 1764112500000000010,menu_id,'编辑款式部件裁剪构成',1,'#','','N','Y','F','0','0','rd:style-cut-composition:edit','#',now()
 FROM sys_menu WHERE perms='rd:style-cut-composition:list' AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:style-cut-composition:edit');
+-- 裁剪构成首次保存与修改分别授权；新增权限由管理员分配。
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1764900000000000101,menu_id,'新增款式部件裁剪构成',4,'#','','N','Y','F','0','0','rd:style-cut-composition:add','#',now()
+FROM sys_menu WHERE perms='rd:style-cut-composition:list' AND menu_type='C'
+AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='rd:style-cut-composition:add')
+ON CONFLICT(menu_id) DO NOTHING;
 UPDATE sys_menu SET menu_name='款式部件裁剪构成',order_num=33,component='rd/StyleCutStructureManage' WHERE perms='rd:style-cut-composition:list';
 UPDATE sys_menu SET menu_name='编辑款式部件裁剪构成' WHERE perms='rd:style-cut-composition:edit';
 
@@ -3283,3 +3345,92 @@ INSERT INTO sys_config(config_id,config_name,config_key,config_value,config_type
 SELECT COALESCE((SELECT MAX(config_id) FROM sys_config),0)+1,'部件自动编码规则','rd.component.codeRule','{"enabled":true,"prefix":"","digits":4,"start":1}','Y',now(),'部件自动编码开关、前缀、数字位数与起始号'
 WHERE NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key='rd.component.codeRule');
 COMMIT;
+
+
+-- 用户维护的行政区层级（2026-12-05）
+-- 文件用途：为国家/地区下用户维护的行政区及客户地址关联提供数据结构。
+-- 功能目的：支持任意层级行政区，保留旧地址文字，不预置行政区数据。
+-- 实现方法：以稳定 ID 和父级 ID 表示层级；按同一上级约束名称唯一。
+-- 依赖：sys_country_region、customer_address；业务接口须另行校验启停、引用及事务并发。
+CREATE TABLE IF NOT EXISTS sys_administrative_region (
+    region_id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY CHECK (region_id > 0),
+    country_code varchar(12) NOT NULL REFERENCES sys_country_region(country_code),
+    parent_id bigint,
+    region_name varchar(100) NOT NULL CHECK (length(btrim(region_name)) > 0),
+    status char(1) NOT NULL DEFAULT '0' CHECK (status IN ('0','1')),
+    create_by bigint,
+    create_time timestamp NOT NULL DEFAULT now(),
+    update_by bigint,
+    update_time timestamp NOT NULL DEFAULT now(),
+    CONSTRAINT uq_administrative_region_country_id UNIQUE(country_code, region_id),
+    CONSTRAINT fk_administrative_region_parent FOREIGN KEY(country_code,parent_id)
+        REFERENCES sys_administrative_region(country_code,region_id),
+    CONSTRAINT ck_administrative_region_not_self CHECK (parent_id IS NULL OR parent_id <> region_id)
+);
+-- 行政区编码由用户维护；历史记录可暂不填写，内部 ID 和业务关联保持不变。
+ALTER TABLE sys_administrative_region ADD COLUMN IF NOT EXISTS region_code varchar(50);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_administrative_region_code
+    ON sys_administrative_region(country_code, lower(region_code)) WHERE region_code IS NOT NULL;
+COMMENT ON COLUMN sys_administrative_region.region_code IS '用户维护的行政区编码，可空；同一国家范围内唯一';
+-- 行政区自动编码规则及历史：手填和已删除编码均参与后续发号。
+INSERT INTO sys_config(config_id,config_name,config_key,config_value,config_type,create_time,remark)
+SELECT COALESCE((SELECT MAX(config_id) FROM sys_config),0)+1,'行政区自动编码规则','system.administrativeRegion.codeRule','{"enabled":true,"prefix":"","digits":2,"start":1}','Y',now(),'行政区自动编码开关、每级序号位数和起始号'
+WHERE NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key='system.administrativeRegion.codeRule');
+INSERT INTO base_code_history(scope_key,code)
+SELECT 'administrative-region',region_code FROM sys_administrative_region WHERE region_code IS NOT NULL AND region_code<>'' ON CONFLICT DO NOTHING;
+DROP TRIGGER IF EXISTS base_code_history_administrative_region ON sys_administrative_region;
+CREATE TRIGGER base_code_history_administrative_region BEFORE INSERT OR UPDATE OR DELETE ON sys_administrative_region
+FOR EACH ROW EXECUTE FUNCTION record_base_code_history('administrative-region','region_code');
+-- 直属上级的独立历史避免子孙编码干扰本级流水。
+CREATE OR REPLACE FUNCTION record_administrative_region_code_history() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE old_scope text; new_scope text;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        old_scope := 'administrative-region:' || OLD.country_code || ':' || coalesce(OLD.parent_id::text,'root');
+        IF OLD.region_code IS NOT NULL AND OLD.region_code<>'' THEN INSERT INTO base_code_history VALUES(old_scope,OLD.region_code) ON CONFLICT DO NOTHING; END IF;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        new_scope := 'administrative-region:' || NEW.country_code || ':' || coalesce(NEW.parent_id::text,'root');
+        IF NEW.region_code IS NOT NULL AND NEW.region_code<>'' THEN INSERT INTO base_code_history VALUES(new_scope,NEW.region_code) ON CONFLICT DO NOTHING; END IF;
+    END IF;
+    RETURN coalesce(NEW,OLD);
+END $$;
+INSERT INTO base_code_history(scope_key,code)
+SELECT 'administrative-region:' || country_code || ':' || coalesce(parent_id::text,'root'),region_code FROM sys_administrative_region WHERE region_code IS NOT NULL AND region_code<>'' ON CONFLICT DO NOTHING;
+DROP TRIGGER IF EXISTS administrative_region_hierarchy_history ON sys_administrative_region;
+CREATE TRIGGER administrative_region_hierarchy_history BEFORE INSERT OR UPDATE OR DELETE ON sys_administrative_region
+FOR EACH ROW EXECUTE FUNCTION record_administrative_region_code_history();
+CREATE UNIQUE INDEX IF NOT EXISTS uq_administrative_region_sibling
+    ON sys_administrative_region(country_code,coalesce(parent_id,0),lower(btrim(region_name)));
+CREATE INDEX IF NOT EXISTS ix_administrative_region_parent ON sys_administrative_region(country_code,parent_id);
+ALTER TABLE customer_address ADD COLUMN IF NOT EXISTS administrative_region_id bigint;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_customer_address_administrative_region' AND conrelid='customer_address'::regclass) THEN
+        ALTER TABLE customer_address ADD CONSTRAINT fk_customer_address_administrative_region
+            FOREIGN KEY (administrative_region_id) REFERENCES sys_administrative_region(region_id);
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS ix_customer_address_administrative_region ON customer_address(administrative_region_id);
+COMMENT ON TABLE sys_administrative_region IS '用户维护的国家下级行政区；以父级关系支持任意层级';
+COMMENT ON COLUMN sys_administrative_region.region_id IS '行政区稳定主键';
+COMMENT ON COLUMN sys_administrative_region.country_code IS '所属国家或地区编码';
+COMMENT ON COLUMN sys_administrative_region.parent_id IS '上级行政区 ID；空表示直属国家';
+COMMENT ON COLUMN sys_administrative_region.region_name IS '用户维护的行政区名称';
+COMMENT ON COLUMN sys_administrative_region.status IS '0启用、1停用';
+COMMENT ON COLUMN sys_administrative_region.create_by IS '创建人';
+COMMENT ON COLUMN sys_administrative_region.create_time IS '创建时间';
+COMMENT ON COLUMN sys_administrative_region.update_by IS '修改人';
+COMMENT ON COLUMN sys_administrative_region.update_time IS '修改时间';
+COMMENT ON COLUMN customer_address.administrative_region_id IS '所选择的最末级行政区 ID；空表示旧地址或未选择';
+-- 删除行政区独立授权，不默认授予既有角色。
+INSERT INTO sys_menu(menu_id,parent_id,menu_name,order_num,path,component,is_frame,is_cache,menu_type,visible,status,perms,icon,create_time)
+SELECT 1765100000000000101,menu_id,'删除国家地区及行政区',123,'#','','N','Y','F','0','0','system:country:remove','#',now()
+FROM sys_menu WHERE perms='system:country:list' AND menu_type='C'
+AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE perms='system:country:remove')
+ON CONFLICT(menu_id) DO NOTHING;
+DO $$ DECLARE app_role text;
+BEGIN
+    SELECT pg_get_userbyid(relowner) INTO STRICT app_role FROM pg_class WHERE oid='public.sys_tag'::regclass;
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON sys_administrative_region TO %I',app_role);
+    EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE sys_administrative_region_region_id_seq TO %I',app_role);
+END $$;

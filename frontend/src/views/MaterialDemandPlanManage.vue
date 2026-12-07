@@ -93,7 +93,7 @@ const summaryRows=computed(()=>{
 })
 const poOptions=computed(()=>[...new Set<string>((form.value?.items||[]).map((item:any)=>String(item.poNumber||'')).filter(Boolean))].map(value=>({value,label:value})))
 const supplyOptions=computed(()=>[...new Set<string>((form.value?.items||[]).map((item:any)=>String(item.supplyMode||'')).filter(Boolean))].map(value=>({value,label:supplyLabels[value]||value})))
-const directReview=computed(()=>form.value?.status==='submitted'&&!form.value?.workflowInstanceId&&permission('review'))
+const directReview=computed(()=>permission('review') && ((form.value?.status==='submitted' && !form.value?.workflowInstanceId) || (form.value?.status==='draft' && !form.value?.approvalConfigured && !hasChanges.value)))
 
 /** 统一检查 API 响应并保留用户的当前编辑上下文。 / Normalize API response handling while retaining the active editing context. */
 async function call(method:'get'|'post'|'put',path:string,payload?:any,params?:any){const result:any=method==='get'?await api.get(base+path,{params}):method==='put'?await api.put(base+path,payload):await api.post(base+path,payload);if(result.code!==200)throw Error(result.msg||'操作失败');return result.data}
@@ -172,7 +172,7 @@ onMounted(async()=>{await load();const id=String(route.query.planId||'');if(/^\d
       <label class="zy-filter-field"><span>算料状态</span><a-select v-model:value="tableCalcStatus" allow-clear placeholder="全部状态" style="width:145px" :options="calculationOptions" /></label>
       <label class="zy-filter-field"><span>单据状态</span><a-select v-model:value="tableStatus" allow-clear placeholder="全部状态" style="width:130px" :options="statusOptions" /></label>
     </template>
-    <template #actions><a-tooltip title="列表仅展示本账号有权查看的计划。若找不到已知单据，请联系管理员核对物料分类权限。"><a-button type="link">可见范围说明</a-button></a-tooltip><a-button v-if="permission('edit')" type="primary" @click="openSources">从已审核订单生成</a-button><a-button type="primary" ghost @click="query">查询</a-button><a-button @click="reset">重置</a-button></template>
+    <template #actions><a-tooltip title="列表仅展示本账号有权查看的计划。若找不到已知单据，请联系管理员核对物料分类权限。"><a-button type="link">可见范围说明</a-button></a-tooltip><a-button v-if="permission('add')" type="primary" @click="openSources">从已审核订单生成</a-button><a-button type="primary" ghost @click="query">查询</a-button><a-button @click="reset">重置</a-button></template>
     <FoundationTable storage-key="material_demand_plan_list" :server-total="listTotal" :server-page="listPage" :server-page-size="listPageSize" @page-change="changeListPage" :columns="columns" :rows="listRows" :loading="loading" :action-width="110">
       <template #cell="{column,row}"><a v-if="column.key==='planNo'" @click="open(row)">{{ row.planNo }}</a><a v-else-if="column.key==='sourceOrderNo'" @click="router.push({name:'CustomerOrderManage',query:{orderId:row.orderId}})">{{ row.sourceOrderNo }}</a><a-tag v-else-if="column.key==='statusLabel'" :color="row.status==='approved'?'green':row.status==='submitted'?'blue':row.status==='cancelled'?'default':'orange'">{{ row.statusLabel }}</a-tag><a-tag v-else-if="column.key==='calculationStatusLabel'" :color="row.calculationStatus==='ready'?'green':row.calculationStatus==='incomplete'||row.calculationStatus==='outdated'?'orange':'default'">{{ row.calculationStatusLabel }}</a-tag><span v-else>{{ row[column.key] ?? '—' }}</span></template>
       <template #action="{row}"><a-button type="link" size="small" @click="open(row)">{{ row.status==='draft'&&permission('edit')?'编辑':'查看' }}</a-button></template>
@@ -184,11 +184,11 @@ onMounted(async()=>{await load();const id=String(route.query.planId||'');if(/^\d
       <a-space wrap><a-button @click="close">返回列表</a-button><div class="toolbar-title"><strong>物料需求计划</strong><span>{{ form.planNo }}</span></div><a-tag :color="form.status==='approved'?'green':form.status==='submitted'?'blue':form.status==='cancelled'?'default':'orange'">{{ statusLabels[form.status]||form.status }}</a-tag><a-tag :color="form.calculationStatus==='ready'?'green':'orange'">{{ calculationLabels[form.calculationStatus]||form.calculationStatus }}</a-tag><a-tag v-if="form.reverseApprovalPending" color="processing">反审核审批中</a-tag><router-link v-if="form.reverseApprovalPending && form.reverseApproval?.instanceId" :to="{name:'ApprovalInitiated',query:{instanceId:form.reverseApproval.instanceId}}">查看反审核进度</router-link></a-space>
       <a-space wrap>
         <a-button v-if="editable&&hasChanges" :loading="busy" @click="saveQuantities">保存计划调整</a-button>
-        <a-button v-if="editable" type="primary" :disabled="hasChanges" :loading="busy" @click="transition('submit','提交审批')">提交审批</a-button>
-        <a-button v-if="form.status==='submitted'&&!form.workflowInstanceId&&permission('edit')" :loading="busy" @click="transition('unsubmit','撤回提交')">撤回</a-button>
-        <template v-if="directReview"><a-button danger :loading="busy" @click="transition('return','退回')">退回</a-button><a-button type="primary" :loading="busy" @click="transition('approve','审核通过')">审核通过</a-button></template>
-        <a-button v-if="editable" danger ghost :loading="busy" @click="transition('cancel','取消计划')">取消计划</a-button>
-        <a-button v-if="form.status==='approved' && permission('edit') && !form.reverseApprovalPending" danger :loading="busy" @click="transition('request_unapprove','申请反审核')">申请反审核</a-button>
+        <a-button v-if="form.status==='draft' && form.approvalConfigured && permission('submit')" type="primary" :disabled="hasChanges" :loading="busy" @click="transition('submit','提交审批')">提交审批</a-button>
+        <a-button v-if="form.status==='submitted'&&!form.workflowInstanceId&&permission('submit')" :loading="busy" @click="transition('unsubmit','撤回提交')">撤回</a-button>
+        <template v-if="directReview"><a-button v-if="form.status==='submitted'" danger :loading="busy" @click="transition('return','退回')">退回</a-button><a-button type="primary" :loading="busy" @click="transition('approve','审核通过')">审核通过</a-button></template>
+        <a-button v-if="form.status==='draft' && permission('cancel')" danger ghost :loading="busy" @click="transition('cancel','取消计划')">取消计划</a-button>
+        <a-button v-if="form.status==='approved' && permission('unapprove') && !form.reverseApprovalPending" danger :loading="busy" @click="transition('request_unapprove',form.reverseApprovalConfigured ? '申请反审核' : '反审核')">{{ form.reverseApprovalConfigured ? '申请反审核' : '反审核' }}</a-button>
       </a-space>
     </header>
     <div class="mrp-content">
@@ -209,7 +209,7 @@ onMounted(async()=>{await load();const id=String(route.query.planId||'');if(/^\d
 
       <a-alert v-if="form.calculationStatus!=='ready'" type="warning" show-icon class="mrp-alert">
         <template #message>当前计划没有完整的订单算料明细，不能提交审批。</template>
-        <template #description><span v-if="form.calculationMessage">{{ form.calculationMessage }}。 </span>请打开来源客户订单，按已发布 BOM 完成算料并保存。保存后本计划会自动同步；如本计划已有人工调整，需先取消旧计划再重新算料生成新计划。</template>
+        <template #description><span v-if="form.calculationMessage">{{ form.calculationMessage }}。 </span>请打开来源客户订单，按已审核 BOM 完成算料并保存。保存后本计划会自动同步；如本计划已有人工调整，需先取消旧计划再重新算料生成新计划。</template>
       </a-alert>
 
       <section class="mrp-detail-section">
@@ -244,7 +244,7 @@ onMounted(async()=>{await load();const id=String(route.query.planId||'');if(/^\d
     <a-table size="small" bordered :loading="sourceLoading" :data-source="sources" row-key="orderId" :pagination="{pageSize:10,showTotal:(n:number)=>`共 ${n} 条`}" :columns="[{title:'客户订单',dataIndex:'orderNo',key:'orderNo'},{title:'客户',dataIndex:'customerName',key:'customerName'},{title:'订单日期',dataIndex:'orderDate',key:'orderDate'},{title:'PO 数量',dataIndex:'poCount',key:'poCount'},{title:'操作',key:'action',width:110}]"><template #bodyCell="{column,record}"><a-button v-if="column.key==='action'" type="link" size="small" @click="generate(record)">生成草稿</a-button><span v-else>{{ record[String(column.key || '')]??'—' }}</span></template><template #emptyText><a-empty description="没有待补建计划的已审核订单"/></template><template #title><div class="source-table-title"><span>已审核且未生成有效需求计划的订单</span></div></template></a-table>
     <div class="source-actions"><a-button @click="sourceOpen=false">关闭</a-button></div>
   </a-modal>
-  <a-modal :open="reasonOpen" :title="pendingAction?.label || '填写操作原因'" :ok-text="pendingAction?.action==='request_unapprove'?'提交审批':'确认'" cancel-text="取消" :confirm-loading="busy" :mask-closable="false" @ok="confirmReason" @cancel="reasonOpen=false"><p v-if="pendingAction?.action==='request_unapprove'">反审核必须由独立审批流程批准。审批通过前计划保持已审核；通过后计划退回草稿，可继续调整或取消。申请原因会保留在反审核记录中。</p><p v-else>操作原因会随需求计划保留，供后续追溯。</p><a-textarea v-model:value="reasonText" :maxlength="500" :rows="4" show-count :placeholder="pendingAction?.action==='request_unapprove'?'请填写反审核原因':'请填写原因'" /></a-modal>
+  <a-modal :open="reasonOpen" :title="pendingAction?.label || '填写操作原因'" :ok-text="pendingAction?.action==='request_unapprove' && form.reverseApprovalConfigured?'提交审批':'确认'" cancel-text="取消" :confirm-loading="busy" :mask-closable="false" @ok="confirmReason" @cancel="reasonOpen=false"><p v-if="pendingAction?.action==='request_unapprove'">{{ form.reverseApprovalConfigured ? '反审核将提交审批，通过后计划退回草稿。' : '反审核后计划将退回草稿。' }}原因将保留在操作记录中。</p><p v-else>操作原因会随需求计划保留，供后续追溯。</p><a-textarea v-model:value="reasonText" :maxlength="500" :rows="4" show-count :placeholder="pendingAction?.action==='request_unapprove'?'请填写反审核原因':'请填写原因'" /></a-modal>
 </template>
 
 <style scoped>

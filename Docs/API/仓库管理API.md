@@ -17,7 +17,7 @@
 | MCP 工具 | 输入 | 权限 | 状态 |
 |---|---|---|---|
 | `warehouse_list` | keyword、status、tagId | `inventory:warehouse:list` | 已注册，只读 |
-| `warehouse_get` | warehouseId | `inventory:warehouse:query` | 已注册，只读 |
+| `warehouse_get` | warehouseId | `inventory:warehouse:list` 或 `inventory:warehouse:query` | 权限变更待运行时验证，只读 |
 | `warehouse_form_options` | 无 | 已登录 | 已注册，只读 |
 | `warehouse_next_code` | 无 | `inventory:warehouse:add` | 已注册，只读建议 |
 | `warehouse_create` | 仓库字段对象 | `inventory:warehouse:add` | 已注册，写；调用前确认 |
@@ -52,7 +52,7 @@
 
 ### 仓库详情 — `GET /system/warehouse/{id}`
 
-路径参数 `id` 为仓库 ID。返回主档、`tagIds` 与关联标签 `tagOptions`。机器契约：幂等只读；无副作用；前置为记录存在且有 `inventory:warehouse:query`；无需审批。
+路径参数 `id` 为仓库 ID。返回主档、`tagIds` 与关联标签 `tagOptions`。机器契约：幂等只读；无副作用；前置为记录存在且有 `inventory:warehouse:list` 或 `inventory:warehouse:query`；无需审批。本轮权限变更待运行时验证。
 
 ### 新增仓库 — `POST /system/warehouse`
 

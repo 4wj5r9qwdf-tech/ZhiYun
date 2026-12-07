@@ -84,6 +84,7 @@ public class SysOperLogServiceImpl implements ISysOperLogService {
             lqw.orderByDesc(SysOperLog::getOperId);
         }
         Page<SysOperLogVo> page = operLogMapper.selectVoPage(pageQuery.build(), lqw);
+        maskCustomerOrderLogs(page.getRecords());
         return PageResult.build(page.getRecords(), page.getTotal());
     }
 
@@ -138,7 +139,21 @@ public class SysOperLogServiceImpl implements ISysOperLogService {
     @Override
     public List<SysOperLogVo> selectOperLogList(SysOperLogBo operLog) {
         LambdaQueryWrapper<SysOperLog> lqw = buildQueryWrapper(operLog);
-        return operLogMapper.selectVoList(lqw.orderByDesc(SysOperLog::getOperId));
+        List<SysOperLogVo> rows = operLogMapper.selectVoList(lqw.orderByDesc(SysOperLog::getOperId));
+        maskCustomerOrderLogs(rows);
+        return rows;
+    }
+
+    /** 历史订单操作日志可能含完整金额快照；无价格权限时隐藏日志载荷，保留操作记录。 */
+    private void maskCustomerOrderLogs(List<SysOperLogVo> rows) {
+        if (cn.dev33.satoken.stp.StpUtil.hasPermission("order:customer-order:price:view")) return;
+        for (SysOperLogVo row : rows) {
+            if ((row.getOperUrl()!=null && row.getOperUrl().contains("/order/customer-orders"))
+                || (row.getTitle()!=null && row.getTitle().contains("客户订单"))) {
+                row.setOperParam("客户订单操作详情受价格权限保护");
+                row.setJsonResult(null);
+            }
+        }
     }
 
     /**

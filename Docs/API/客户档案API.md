@@ -1,3 +1,21 @@
+<!--
+文件用途：记录客户档案 REST/MCP 接口、字段、权限和地址关联契约。
+文件版本：1.1.1
+功能目的：说明客户主档、联系人、地址、标签与客户所在国家/地区的读写规则。
+设计思路：客户所在地、地址地区与订单目的地分开保存；地址行政区使用内部 ID，显示路径由服务端派生。
+实现方法：按接口和字段矩阵记录请求、响应、空值、权限、数据范围及 MCP 调用边界。
+关键约束：地区选择可停在任意已维护层级；客户地址地区不得与客户所在地或订单目的地混用。
+依赖与引用：Docs/API/国家地区API.md；Docs/规范/API文档规范.md；Docs/Skills/客户档案/SKILL.md
+初始开发人员与时间：待追溯
+当前责任人：JY
+最近修改人员：Codex（智能体）
+AI辅助工具：Codex（智能体）
+最近修改时间：2026-12-06
+修改标记：ZY-ERP-20261206-明确客户地址可选择任意行政区层级
+最近测试时间：2026-12-06
+测试人员：待确认（本轮由AI辅助完成静态核对）
+测试状态：行政区ID字段语义与国家地区契约静态核对通过；未进行运行时MCP或客户地址业务实测。
+-->
 # 客户档案 API / MCP 契约
 
 > 功能键：`customer_master`；主表：`customer_master`、`customer_contact`、`customer_address`；本轮客户分类、默认分类类型/重置、联系人与地址弹出详情及原主流程于 2026-11-20 用户验收通过。
@@ -6,6 +24,7 @@
 
 ## 通用约定
 
+- 客户地址地区现使用员工所选行政区节点 ID，可停在任意已维护层级；国家/地区及行政区目录的查询和维护 MCP 见[国家地区 API/MCP 契约](国家地区API.md)。地区地址及订单联动仍待员工业务回归。
 - ID 在路径/MCP 入参使用十进制字符串；不得把 PostgreSQL bigint ID 转成可能丢精度的浮点数。
 - 统一响应：`{"code":200,"msg":"操作成功","data":...}`；业务失败为 `code=500`、`data=null`、`msg` 给出原因；未登录 `401`、无权限 `403`。
 - 写入以员工本人权限执行并记业务审计；写请求没有幂等键，超时后先查询确认，不盲目重试新增。
@@ -63,6 +82,7 @@
 |---|---|---|---|
 | `GET /system/customer/category-options` | 当前人员可见分类树、`restricted`、`defaultSchemeId` | `system:customer:list` | 只读幂等；分类项按人员授权过滤 |
 | `GET /system/customer/list` | `keyword`、`status`、`salesId`、`tagId`、`categoryId`、`schemeId`、`pageNum`、`pageSize` | `system:customer:list` | 只读幂等；人员分类范围在服务端强制过滤；分类与分类类型不可同时传 |
+| `GET /system/customer/export` | 参数同客户列表，返回当前筛选页 | `system:customer:list` 与 `system:customer:export` | 复用服务端分类范围过滤，记录导出操作；本轮改动待账号级验证 |
 | `GET /system/customer/category-counts` | 客户总数及标签统计 | `system:customer:list` | 只读幂等；统计按人员分类范围计算 |
 | `GET /system/customer/{id}` | 客户主档、联系人、地址和标签 | `system:customer:list` | 只读幂等；按人员分类范围检查并按 edit 权限脱敏联系方式 |
 | `GET /system/customer/duplicates?name=...&id=0` | 同名数量；`id` 排除当前记录 | `system:customer:list` | 只读幂等；只统计当前人员可见客户 |
@@ -97,7 +117,7 @@
   "remark":"",
   "tagIds":["<客户标签ID>"],
   "contacts":[{"contact_name":"王女士","contact_title":"采购","phone_number":"13800000000","email":"buyer@example.com","contact_role":"采购联系人","is_primary":true}],
-  "addresses":[{"address_type":"样衣收件","recipient_name":"王女士","recipient_phone":"13800000000","country_region":"中国","country_region_code":"CN","province":"上海市","city":"上海市","district":"浦东新区","address_line":"示例路1号","postal_code":"200000","is_default":true}]
+  "addresses":[{"address_type":"样衣收件","recipient_name":"王女士","recipient_phone":"13800000000","country_region":"中国","country_region_code":"CN","administrative_region_id":"<行政区MCP查询所得ID>","address_line":"示例路1号","postal_code":"200000","is_default":true}]
 }
 ```
 
@@ -143,9 +163,11 @@ customer_create.body 和 customer_update.body 是自由 Map；MCP schema 只描�
 | addresses[].recipient_phone | string；"021-55550000" | 可选；address_type 含“样衣”时必填 | null/空白表示无值；样衣收件地址因此校验失败 | 最长100字符；详情/审计按权限脱敏 |
 | addresses[].country_region | string；"中国" | 可选；与 country_region_code 配合使用 | null/空白与空编码表示未指定地区；历史值只允许原样保留 | 最长100字符；有效编码时保存名称由服务端目录规范化 |
 | addresses[].country_region_code | string；"CN" | 可选；新选择地区时必填 | null/空白表示未选；不能用名称字符串替代新选择的编码 | 最长12字符；必须来自地区目录；新选须启用，当前地址旧值可原样保留 |
-| addresses[].province | string；"上海市" | 可选 | null/空白保存空值 | 最长100字符 |
-| addresses[].city | string；"上海市" | 可选 | null/空白保存空值 | 最长100字符 |
-| addresses[].district | string；"浦东新区" | 可选 | null/空白保存空值 | 最长100字符 |
+| addresses[].administrative_region_id | string 十进制行政区 ID；"501" | 可选；新建或更换地区时从 administrative_region_list 选择 | null/空白表示未选择；修改省略时沿用同一 address_id 对应的旧地区 | 必须属于 addresses[].country_region_code；新选节点必须启用；不得用名称或行政区编码代替 ID |
+| response.addresses[].administrative_region_path | string 或 null；"河北省 / 邢台市 / 巨鹿县" | 只读响应字段 | 不适用于请求 | 有行政区时按当前名称生成显示路径，无行政区时为 null；可随名称变化，不作为历史文本快照或关系主键 |
+| addresses[].province | string；旧值示例"上海市" | 可选兼容字段；新地址不应手填层级名称 | null/空白保存空值 | 最长100字符；仅兼容旧数据，不替代 administrative_region_id |
+| addresses[].city | string；旧值示例"上海市" | 可选兼容字段；新地址不应手填层级名称 | null/空白保存空值 | 最长100字符；仅兼容旧数据，不替代 administrative_region_id |
+| addresses[].district | string；旧值示例"浦东新区" | 可选兼容字段；新地址不应手填层级名称 | null/空白保存空值 | 最长100字符；仅兼容旧数据，不替代 administrative_region_id |
 | addresses[].address_line | string；"示例路1号" | 每条地址必填且非空 | null/空白拒绝 | 最长500字符；详细地址 |
 | addresses[].postal_code | string；"200000" | 可选 | null/空白保存空值 | 最长30字符 |
 | addresses[].is_default | boolean；true | 可选；省略视为 false | null/省略/非布尔值不会设为默认 | 同一地址用途最多一条为 true |
@@ -153,7 +175,7 @@ customer_create.body 和 customer_update.body 是自由 Map；MCP schema 只描�
 修改前应先用 customer_get 读取当前主档、联系人、地址及标签，并基于“现有值 + 用户指定改动”形成最终集合。MCP body 的字段内部未被 inputSchema 校验；以下示例需将所有分类、业务员和标签 ID 替换为本次查询所得值：
 
 ~~~json
-{"name":"customer_create","arguments":{"body":{"customer_name":"示例客户","customer_short_name":"示例","unified_social_credit_code":"","country_region":"中国","country_region_code":"CN","categoryId":"1793602859444","sales_representative_id":"1793602859000","remark":"契约示例","tagIds":["2001"],"contacts":[{"contact_name":"王女士","contact_title":"采购","phone_number":"021-55550000","email":"buyer@example.com","contact_role":"采购联系人","is_primary":true}],"addresses":[{"address_type":"样衣收件","recipient_name":"王女士","recipient_phone":"021-55550000","country_region":"中国","country_region_code":"CN","province":"上海市","city":"上海市","district":"浦东新区","address_line":"示例路1号","postal_code":"200000","is_default":true}]}}}
+{"name":"customer_create","arguments":{"body":{"customer_name":"示例客户","customer_short_name":"示例","unified_social_credit_code":"","country_region":"中国","country_region_code":"CN","categoryId":"<从当前查询取得的分类ID>","sales_representative_id":"<从当前查询取得的业务员ID>","remark":"契约示例","tagIds":["<从当前查询取得的标签ID>"],"contacts":[{"contact_name":"王女士","contact_title":"采购","phone_number":"021-55550000","email":"buyer@example.com","contact_role":"采购联系人","is_primary":true}],"addresses":[{"address_type":"样衣收件","recipient_name":"王女士","recipient_phone":"021-55550000","country_region":"中国","country_region_code":"<从当前查询取得的国家编码>","administrative_region_id":"<当前所选行政区节点ID，可为任意层级>","address_line":"示例路1号","postal_code":"200000","is_default":true}]}}}
 ~~~
 
 本节完成写入根字段及子集合入参迁移；读响应对象逐字段矩阵与运行时 schema/权限/真实调用核对仍属后续迁移和验收项。

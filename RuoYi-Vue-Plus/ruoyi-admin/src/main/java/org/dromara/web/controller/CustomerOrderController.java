@@ -60,14 +60,16 @@ public class CustomerOrderController {
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
     public record Line(UUID key, Long styleId, Long colorId, Long sizeId, Long setSpecId, Integer quantity, String supply, BigDecimal unitPrice) {}
     /** 一次分批交付安排；allocations 按订单行 UUID 记录本次交付数量。 / One partial-delivery schedule with quantities keyed by order-line UUID. */
-    public record Delivery(LocalDate date, String destination, Map<UUID,Integer> allocations) {}
+    public record Delivery(LocalDate date, String destination, Map<UUID,Integer> allocations, Place destinationRegion) {}
     /** 一个 PO 的日期、交期、生产下线日、供料覆盖及款式明细。 / One purchase order with schedule, supply override, and style lines. */
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
-    public record Po(String number, LocalDate date, LocalDate due, LocalDate offlineDate, String destination, String remark, String supply, List<Line> lines, List<Delivery> deliveries) {}
+    public record Po(String number, LocalDate date, LocalDate due, LocalDate offlineDate, String destination, String remark, String supply, List<Line> lines, List<Delivery> deliveries, Place destinationRegion) {}
     /** 客户订单主单请求；revision 用于并发保护，sources 保存来源快照。 / Customer-order request; revision protects concurrent edits and sources retain provenance. */
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
     public record Input(Long id, Integer revision, String orderNo, String suggestedCode, Long customerId, Long companyId,
-                        Long salesId, Long followerId, LocalDate date, String reference, String destination, String remark, String supply, List<Po> pos, Map<String,String> sources) {}
+                        Long salesId, Long followerId, LocalDate date, String reference, String destination, String remark, String supply, List<Po> pos, Map<String,String> sources, Place destinationRegion) {}
+    /** 订单目的地的国家、末级行政区及开单时名称快照，ID 以字符串传输。 */
+    public record Place(String countryCode, String regionId, String countryName, String regionPath, String snapshotKey) {}
     /** 提交、审核或反审核等订单状态操作的版本与原因。 / Order state action with the expected revision and a business reason. */
     public record Action(int revision, String action, String reason) {}
     /** 反审核申请参数；审核流完成前不会直接撤销已审核状态。 / Reversal request; approval must finish before the approved state is reversed. */
@@ -91,7 +93,17 @@ public class CustomerOrderController {
             "categories",styleCategories,
             "companies",jdbc.queryForList("SELECT company_id::text AS value,company_name AS label FROM sys_company WHERE status='0' AND del_flag='0' ORDER BY is_default DESC,company_name"),
             "salesPeople",peopleWithDuty("SALES"), "followers",peopleWithDuty("FOLLOWER"),
-            "currentUser",LoginHelper.getUserId().toString(), "offlineLeadDays",offlineLeadDays()));
+            "currentUser",LoginHelper.getUserId().toString(), "offlineLeadDays",offlineLeadDays(),
+            "approvalConfigured",approvalConfigured("customer_order")));
+    }
+
+    /** 判断审批绑定；事务内的业务操作先持有与绑定维护相同的锁。 */
+    private boolean approvalConfigured(String type) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM sys_approval_binding WHERE business_type=?)", Boolean.class, type));
+    }
+    private boolean lockApprovalBinding(String type) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, "approval-binding:" + type);
+        return approvalConfigured(type);
     }
 
     /** 默认下线提前天数；参数未设置时按交期当天建议，录单时允许人工修改。 / Suggest the offline date from the configured lead days; default to the due date and keep it editable. */
@@ -110,7 +122,7 @@ public class CustomerOrderController {
 
     /** 建议单号可由用户编辑。 / Return an editable order-number suggestion; persistence performs the authoritative uniqueness check. */
     @GetMapping("/next-code")
-    @SaCheckPermission({"order:customer-order:list","order:customer-order:edit"})
+    @SaCheckPermission({"order:customer-order:list","order:customer-order:add"})
     public R<String> next() { return R.ok(null,nextCode()); }
 
     /**
@@ -154,14 +166,16 @@ public class CustomerOrderController {
         Long user = LoginHelper.getUserId();
         String filter = """
             WHERE (created_by=? OR sales_id=? OR follower_id=? OR ?)
-              AND (?='' OR status=?) AND (order_no ILIKE ? OR document::text ILIKE ? OR EXISTS (
+              AND (?='' OR status=?) AND (order_no ILIKE ? OR COALESCE(document->>'customerName','') ILIKE ? OR EXISTS (
+                SELECT 1 FROM jsonb_array_elements(COALESCE(document->'pos','[]'::jsonb)) p WHERE COALESCE(p->>'number','') ILIKE ?
+              ) OR EXISTS (
                 SELECT 1 FROM rd_style s
                 WHERE (s.style_name ILIKE ? OR s.internal_code ILIKE ?)
                   AND jsonb_path_exists(document, '$.pos[*].lines[*] ? (@.styleId == $sid || @.styleId == $nid || @.configuration[*].childId == $sid || @.configuration[*].childId == $nid)', jsonb_build_object('sid', s.style_id::text, 'nid', s.style_id))
               ))
             """;
         String pattern = "%" + keyword + "%";
-        Object[] args = {user, user, user, reviewer(), status, status, pattern, pattern, pattern, pattern};
+        Object[] args = {user, user, user, reviewer(), status, status, pattern, pattern, pattern, pattern, pattern};
         // 总数和当前页复用筛选及人员范围，避免分页器统计不可见订单。
         // Apply identical filters and employee scope to totals and rows so pagination reveals no hidden orders.
         // Apply the same filters and employee scope to the total and the page.
@@ -175,6 +189,7 @@ public class CustomerOrderController {
         var newest=new HashMap<String,String>();
         for (var bom : jdbc.queryForList("SELECT DISTINCT ON (style_id) style_id::text AS style, id::text AS id FROM rd_style_bom WHERE status='released' ORDER BY style_id, version DESC")) newest.put(bom.get("style").toString(),bom.get("id").toString());
         for (var row : rows) row.put("demandState",demandState(row,newest));
+        CustomerOrderPriceAccess.filter(rows);
         return R.ok(Map.of("rows", rows, "total", total));
     }
 
@@ -203,6 +218,7 @@ public class CustomerOrderController {
         var result = load(id,false);
         // 详情仅调整返回给页面的名称，订单持久化快照和业务版本保持原样。
         enrichListDisplayNames(List.of(result.getData()));
+        CustomerOrderPriceAccess.filter(result.getData());
         return result;
     }
     /** 判断当前登录人是否有订单审核权限，以确定订单查询范围。 / Determine whether the current user may review orders and view the full order set. */
@@ -351,9 +367,11 @@ public class CustomerOrderController {
     /** 保存草稿及客户、款式名称快照；并发修改必须重新加载。 / Save the draft with customer and style labels as snapshots; reject stale concurrent edits. */
     @PostMapping
     @Transactional
-    @SaCheckPermission({"order:customer-order:list","order:customer-order:edit"})
+    @SaCheckPermission("order:customer-order:list")
     @org.dromara.common.log.annotation.Log(title="客户订单",businessType=org.dromara.common.log.enums.BusinessType.UPDATE,isSaveRequestData=false,isSaveResponseData=false)
     public R<Map<String,Object>> save(@RequestBody Input input) {
+        // 新建和修改分别授权，避免新增权限允许修改已有订单。
+        StpUtil.checkPermission(input.id()==null ? "order:customer-order:add" : "order:customer-order:edit");
         jdbc.execute("SELECT pg_advisory_xact_lock(1763100000000000100)");
         Map<String,Object> before = input.id()==null ? Map.of() : load(input.id(),true).getData();
         if (!before.isEmpty() && (!"draft".equals(before.get("status")) || !Objects.equals(input.revision(),before.get("revision"))))
@@ -373,11 +391,18 @@ public class CustomerOrderController {
         document.put("followerName",follower);
         document.put("reference",clean(input.reference()));
         document.put("destination",clean(input.destination()));
+        // 仅在保存时解析新地区；已选择且未更换的地区沿用原单名称快照。
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(1765012201)",Object.class);
+        Map<String,Object> oldDocument=before.isEmpty()?Map.of():JsonUtils.parseMap(JsonUtils.toJsonString(before.get("document")));
+        document.put("destinationRegion",resolveDestination(input.destinationRegion(),oldDocument.get("destinationRegion")));
         document.put("remark",clean(input.remark()));
         document.put("supply",supplyMode(input.supply()));
         var pos = input.pos()==null ? List.<Po>of() : input.pos();
         document.put("sources",input.sources()==null?Map.of():input.sources());
-        document.put("pos",validate(pos,input.customerId(),input.id(),false));
+        // 基础资料编辑仅保留旧单价；价格增删改必须拥有专门权限。
+        var savedPos=validate(CustomerOrderPriceAccess.preserve(pos,before,StpUtil.hasPermission(CustomerOrderPriceAccess.EDIT) && StpUtil.hasPermission(CustomerOrderPriceAccess.VIEW)),input.customerId(),input.id(),false);
+        applyDestinationSnapshots(savedPos,oldDocument);
+        document.put("pos",savedPos);
         String number = clean(input.orderNo());
         if (number.isEmpty() || (input.id()==null && number.equals(input.suggestedCode()))) number=nextCode();
         if (number.length()>60 || Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -398,7 +423,65 @@ public class CustomerOrderController {
         }
         var after = decode(jdbc.queryForMap(SELECT+" WHERE id=?",id));
         BusinessAudit.record(input.id()==null?"新增客户订单":"修改客户订单",id,"orderNo",before,after);
+        CustomerOrderPriceAccess.filter(after);
         return R.ok(after);
+    }
+
+    /** 老客户端未提交地区时保留旧值；空国家是显式清除。 */
+    private Map<String,Object> resolveDestination(Place input,Object previous) {
+        Map<?,?> old=previous instanceof Map<?,?> map ? map : Map.of();
+        if(input==null) return old.isEmpty()?null:new LinkedHashMap<>((Map<String,Object>)old);
+        String country=clean(input.countryCode()), region=clean(input.regionId());
+        if(country.isEmpty()) return null;
+        if(country.equals(Objects.toString(old.get("countryCode"),"")) && region.equals(Objects.toString(old.get("regionId"),""))) return new LinkedHashMap<>((Map<String,Object>)old);
+        var countries=jdbc.queryForList("SELECT name_zh FROM sys_country_region WHERE country_code=? AND status='0' AND del_flag='0' FOR SHARE",country);
+        if(countries.isEmpty()) throw new ServiceException("目的地国家不存在或已停用");
+        String path="";
+        if(!region.isEmpty()) {
+            if(!region.matches("[1-9][0-9]{0,18}")) throw new ServiceException("目的地行政区编号无效");
+            long regionId; try { regionId=Long.parseLong(region); } catch(NumberFormatException e) { throw new ServiceException("目的地行政区编号无效"); }
+            var rows=jdbc.queryForList("""
+                WITH RECURSIVE path AS (SELECT region_id,parent_id,country_code,region_name,status,0 AS depth FROM sys_administrative_region WHERE region_id=?
+                UNION ALL SELECT p.region_id,p.parent_id,p.country_code,p.region_name,p.status,c.depth+1 FROM sys_administrative_region p JOIN path c ON p.region_id=c.parent_id)
+                SELECT string_agg(region_name,' / ' ORDER BY depth DESC) AS path, bool_and(status='0' AND country_code=?) AS valid FROM path
+                """,regionId,country);
+            if(rows.isEmpty() || !Boolean.TRUE.equals(rows.getFirst().get("valid"))) throw new ServiceException("目的地行政区不存在、已停用或不属于该国家");
+            path=Objects.toString(rows.getFirst().get("path"),"");
+        }
+        return Map.of("countryCode",country,"regionId",region,"countryName",Objects.toString(countries.getFirst().get("name_zh"),""),"regionPath",path,"snapshotKey",UUID.randomUUID().toString());
+    }
+
+    private Place destinationFromMap(Object value) {
+        if(!(value instanceof Map<?,?> map)) return null;
+        return new Place(Objects.toString(map.get("countryCode"),""),Objects.toString(map.get("regionId"),""),Objects.toString(map.get("countryName"),""),Objects.toString(map.get("regionPath"),""),Objects.toString(map.get("snapshotKey"),""));
+    }
+
+    /** PO 按编号匹配旧快照，交付批次按现有顺序匹配；不改变原有目的地文本。 */
+    @SuppressWarnings("unchecked")
+    private void applyDestinationSnapshots(List<Map<String,Object>> saved,Map<String,Object> oldDocument) {
+        Map<String,Map<String,Object>> oldPos=new HashMap<>();
+        Map<String,Object> oldSnapshots=new HashMap<>();
+        if(oldDocument.get("pos") instanceof List<?> list) for(Object item:list) if(item instanceof Map<?,?> m) {
+            oldPos.put(Objects.toString(m.get("number"),""),(Map<String,Object>)m);
+            if(m.get("destinationRegion") instanceof Map<?,?> region && region.get("snapshotKey")!=null) oldSnapshots.put(region.get("snapshotKey").toString(),region);
+            if(m.get("deliveries") instanceof List<?> ds) for(Object d:ds) if(d instanceof Map<?,?> dm && dm.get("destinationRegion") instanceof Map<?,?> region && region.get("snapshotKey")!=null) oldSnapshots.put(region.get("snapshotKey").toString(),region);
+        }
+        for(var po:saved) {
+            var old=oldPos.getOrDefault(Objects.toString(po.get("number"),""),Map.of());
+            Place place=destinationFromMap(po.get("destinationRegion"));
+            Object oldPlace=place!=null && place.snapshotKey()!=null ? oldSnapshots.getOrDefault(place.snapshotKey(),old.get("destinationRegion")) : old.get("destinationRegion");
+            po.put("destinationRegion",resolveDestination(place,oldPlace));
+            if(po.get("deliveries") instanceof List<?> deliveries) {
+                var prior=old.get("deliveries") instanceof List<?> list?list:List.of();
+                for(int i=0;i<deliveries.size();i++) if(deliveries.get(i) instanceof Map<?,?> raw) {
+                    var delivery=(Map<String,Object>)raw;
+                    Object previous=i<prior.size() && prior.get(i) instanceof Map<?,?> m?m.get("destinationRegion"):null;
+                    Place selection=destinationFromMap(delivery.get("destinationRegion"));
+                    if(selection!=null && selection.snapshotKey()!=null) previous=oldSnapshots.getOrDefault(selection.snapshotKey(),previous);
+                    delivery.put("destinationRegion",resolveDestination(selection,previous));
+                }
+            }
+        }
     }
 
     /** 单据人员身份决定候选资格，不授予该模块的新增、审核或取消权限。 / Business-duty labels determine selectable people only and grant no create, review or cancellation permission. */
@@ -503,15 +586,15 @@ public class CustomerOrderController {
         return value;
     }
 
-    /** 复用已发布 BOM 的规格匹配与库存单位换算，并记录每行计划来源。 / Reuse released-BOM matching and inventory-unit conversion, recording the source for each demand line. */
+    /** 复用已审核 BOM 的规格匹配与库存单位换算，并记录每行计划来源。 / Reuse released-BOM matching and inventory-unit conversion, recording the source for each demand line. */
     private List<Map<String,Object>> plan(Input input,boolean complete) {
         var result = new ArrayList<Map<String,Object>>();
         var purchaseUnits = new HashMap<String,List<Map<String,Object>>>();
         for (var po : input.pos()) for (var line : po.lines()==null?List.<Line>of():po.lines()) {
             var versions = jdbc.queryForList("SELECT id FROM rd_style_bom WHERE style_id=? AND status='released' ORDER BY version DESC LIMIT 1",Long.class,line.styleId());
             if (versions.isEmpty()) {
-                if (complete) throw new ServiceException("PO "+po.number()+" 有款式缺少已发布 BOM");
-                result.add(Map.of("po",po.number(),"lineKey",line.key(),"issue","缺少已发布 BOM"));
+                if (complete) throw new ServiceException("PO "+po.number()+" 有款式缺少已审核 BOM");
+                result.add(Map.of("po",po.number(),"lineKey",line.key(),"issue","缺少已审核 BOM"));
                 continue;
             }
             var preview = boms.preview(versions.getFirst(),line.quantity(),line.setSpecId(),line.colorId(),line.sizeId()).getData();
@@ -578,7 +661,7 @@ public class CustomerOrderController {
     private Input storedInput(Map<String,Object> row) {
         return JsonUtils.parseObject(JsonUtils.toJsonString(row.get("document")),Input.class);
     }
-    /** 基于当前订单规格和已发布 BOM 试算用料，不产生库存流水。 / Preview demand from the order and released BOM without posting inventory transactions. */
+    /** 基于当前订单规格和已审核 BOM 试算用料，不产生库存流水。 / Preview demand from the order and released BOM without posting inventory transactions. */
 
     @GetMapping("/{id}/demand")
     public R<List<Map<String,Object>>> preview(@PathVariable Long id) {
@@ -617,13 +700,14 @@ public class CustomerOrderController {
         demandPlans.synchronizeApprovedOrder(id);
         var after=load(id,false).getData();
         BusinessAudit.record(hasExisting?"客户订单重新算料":"客户订单审核后算料",id,"orderNo",before,after);
+        CustomerOrderPriceAccess.filter(after);
         return R.ok(Map.of("saved",true,"plans",result,"order",after));
     }
 
     /** 发起客户订单反审核流程；原订单保持已审核，流程通过后才退回草稿。 / Start a reversal workflow and keep the order approved until the workflow passes. */
     @PostMapping("/{id}/reverse-approval")
     @Transactional(rollbackFor=Exception.class)
-    @SaCheckPermission("order:customer-order:edit")
+    @SaCheckPermission("order:customer-order:unapprove")
     @org.dromara.common.log.annotation.Log(title="发起客户订单反审核审批",businessType=org.dromara.common.log.enums.BusinessType.UPDATE,isSaveRequestData=false,isSaveResponseData=false)
     public R<Map<String,Object>> requestReverseApproval(@PathVariable Long id,@RequestBody ReverseApprovalRequest request) {
         var before=load(id,true).getData();
@@ -642,6 +726,16 @@ public class CustomerOrderController {
             throw new ServiceException("请先处理关联的物料需求计划后再申请订单反审核："+plans+"。已审核计划需先申请反审核，草稿计划可取消");
         }
 
+        // 无反审核流程时，由反审核权限直接执行；有绑定时通过流程处理。
+        if (!lockApprovalBinding("customer_order_unapprove")) {
+            var document=JsonUtils.parseMap(JsonUtils.toJsonString(before.get("document")));
+            document.put("reviewNote",reason);
+            jdbc.update("UPDATE biz_customer_order SET status='draft',document=?::jsonb,demand='[]'::jsonb,revision=revision+1,updated_at=now() WHERE id=?",JsonUtils.toJsonString(document),id);
+            BusinessAudit.record("客户订单反审核",id,"订单编号",Map.of("订单号",before.get("orderNo"),"状态","approved"),Map.of("状态","draft","反审核原因",reason));
+            var response=load(id,false);
+            CustomerOrderPriceAccess.filter(response.getData());
+            return response;
+        }
         Long instance=workflows.submitRequired("customer_order_unapprove",id,((Number)before.get("revision")).intValue(),Objects.toString(before.get("orderNo"),""));
         var sourceSnapshot=Map.of("orderNo",Objects.toString(before.get("orderNo"),""),"status",Objects.toString(before.get("status"),""),"demand",before.get("demand"));
         jdbc.update("""
@@ -651,7 +745,9 @@ public class CustomerOrderController {
         BusinessAudit.record("发起客户订单反审核审批",id,"订单编号",
             Map.of("订单号",before.get("orderNo"),"状态",before.get("status")),
             Map.of("订单号",before.get("orderNo"),"反审核原因",reason,"审批实例",instance));
-        return load(id,false);
+        var response=load(id,false);
+        CustomerOrderPriceAccess.filter(response.getData());
+        return response;
     }
 
     /** 流转在行锁内检查权限与版本，退回和取消保留执行原因。 / Check permission and revision under a row lock; retain the reason for returns and cancellations. */
@@ -675,8 +771,9 @@ public class CustomerOrderController {
         var doc = JsonUtils.parseMap(JsonUtils.toJsonString(before.get("document")));
         switch (input.action()) {
             case "submit" -> {
-                StpUtil.checkPermission("order:customer-order:edit");
+                StpUtil.checkPermission("order:customer-order:submit");
                 if (!state.equals("draft")) throw new ServiceException("仅草稿可提交");
+                if (!lockApprovalBinding("customer_order")) throw new ServiceException("当前未配置审批流程，请直接审核");
                 var saved = storedInput(before);
                 if (before.get("followerId")==null) throw new ServiceException("请指定跟单员");
                 doc.put("pos",validate(saved.pos(),Long.valueOf(before.get("customerId").toString()),id,true));
@@ -687,12 +784,19 @@ public class CustomerOrderController {
             }
             case "approve", "return" -> {
                 StpUtil.checkPermission("order:customer-order:review");
-                if (!state.equals("submitted")) throw new ServiceException("订单已不在待审核状态");
+                if ("approve".equals(input.action()) && state.equals("draft")) {
+                    // 直接审核复用提审的完整性校验，并防止绕过已配置流程。
+                    if (lockApprovalBinding("customer_order")) throw new ServiceException("当前已配置审批流程，请先提审");
+                    var saved=storedInput(before);
+                    if (before.get("followerId")==null) throw new ServiceException("请指定跟单员");
+                    doc.put("pos",validate(saved.pos(),Long.valueOf(before.get("customerId").toString()),id,true));
+                    demand=List.of();
+                } else if (!state.equals("submitted")) throw new ServiceException("订单已不在待审核状态");
                 target=input.action().equals("approve")?"approved":"draft";
                 if (target.equals("draft")) demand=List.of();
             }
             case "unsubmit" -> {
-                StpUtil.checkPermission("order:customer-order:edit");
+                StpUtil.checkPermission("order:customer-order:submit");
                 if (!state.equals("submitted")) throw new ServiceException("仅待审核订单可以反提交");
         // 草稿允许修改，旧需求快照不再代表当前订单；再次提交时重新计算。
         // Editing a draft invalidates its old demand snapshot; submission recalculates from the edited order.
@@ -723,6 +827,7 @@ public class CustomerOrderController {
             case "unsubmit" -> "反提交客户订单";
             default -> "取消客户订单";
         },id,"orderNo",before,after);
+        CustomerOrderPriceAccess.filter(after);
         return R.ok(after);
     }
 }

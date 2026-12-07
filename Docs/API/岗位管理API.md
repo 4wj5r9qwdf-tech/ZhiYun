@@ -8,7 +8,7 @@
 | 工具 | 权限 | 类型 |
 |---|---|---|
 | `post_list` | `system:post:list` | 只读分页、关键词搜索 |
-| `post_get` | `system:post:query` | 只读详情 |
+| `post_get` | `system:post:list` 或 `system:post:query` | 只读详情，兼容原查询权限 |
 | `post_options` | `system:post:query` | 只读岗位选择项 |
 | `post_create` | `system:post:add` | 写；展示字段并确认 |
 | `post_update` | `system:post:edit` | 写；展示变更并确认 |
@@ -21,7 +21,8 @@
 | 方法 + 路径 | 用途 | 权限 | 机器契约 |
 |---|---|---|---|
 | `GET /system/post/list` | 岗位分页；keyword 可搜名称/编码 | `system:post:list` | 只读幂等；无副作用；无需审批 |
-| `GET /system/post/{postId}` | 岗位详情 | `system:post:query` | 只读幂等；无需审批 |
+| `GET /system/post/{postId}` | 岗位详情 | `system:post:list` 或 `system:post:query` | 只读幂等；无需审批 |
+| `POST /system/post/export` | 导出岗位；当前岗位页面不提供导出按钮 | `system:post:list` 和 `system:post:export` | 只读数据导出；记录操作日志 |
 | `GET /system/post/optionselect` | 按 orgId 或 postIds 查询岗位选项 | `system:post:query` | 只读幂等；无需审批 |
 | `GET /system/post/orgTree` | 岗位筛选用组织树 | `system:post:list` | 只读幂等；无需审批 |
 | `POST /system/post` | 新增岗位 | `system:post:add` | 非幂等；岗位表写入及审计；需确认；短时间重复请求拦截 |

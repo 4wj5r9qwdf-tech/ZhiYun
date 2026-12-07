@@ -56,9 +56,7 @@ public class ApprovalBindingController {
     @Transactional
     @Log(title="解除审批对象流程绑定",businessType=BusinessType.UPDATE,isSaveRequestData=false)
     public R<Void> remove(@PathVariable String businessType) {
-        if (Set.of("customer_order_unapprove","material_demand_plan_unapprove").contains(businessType))
-            throw new ServiceException("反审核审批流程必须保持绑定；请更换已发布流程，不要解除绑定");
-        if (!Set.of("customer_order","material_demand_plan").contains(businessType))
+        if (!Set.of("customer_order","material_demand_plan","customer_order_unapprove","material_demand_plan_unapprove").contains(businessType))
             throw new ServiceException("该审批对象不支持解除绑定");
         jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))",Object.class,"approval-binding:"+businessType);
         List<String> old=jdbc.queryForList("SELECT flow_code FROM sys_approval_binding WHERE business_type=? FOR UPDATE",String.class,businessType);

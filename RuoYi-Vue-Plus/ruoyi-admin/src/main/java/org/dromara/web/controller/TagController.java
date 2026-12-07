@@ -122,6 +122,14 @@ public class TagController {
         return R.ok(jdbcTemplate.queryForList(sql.toString(), args.toArray()));
     }
 
+    /** 导出指定功能命名空间的标签；复用列表校验并单独记录导出操作。 */
+    @SaCheckPermission({"system:tag:list", "system:tag:export"})
+    @Log(title = "标签导出", businessType = BusinessType.EXPORT, isSaveResponseData = false)
+    @GetMapping("/export")
+    public R<List<Map<String, Object>>> exportTags(@RequestParam String moduleKey) {
+        return list(moduleKey, null, null, null);
+    }
+
     /**
      * 为业务表单返回某功能可新选的启用标签；业务保存接口仍须校验记录访问权限。
      * Return active tag options for a business form; the caller must still enforce access to its business record.
@@ -261,7 +269,7 @@ public class TagController {
     }
 
     /** 软停用标签，保留历史关系；停用后 options 接口不再返回该标签。 / Disable a tag while preserving history and hiding it from new-use options. */
-    @SaCheckPermission("system:tag:remove")
+    @SaCheckPermission("system:tag:edit")
     @Log(title = "标签管理", businessType = BusinessType.UPDATE)
     @org.springframework.transaction.annotation.Transactional
     @PutMapping("/{tagId}/disable")

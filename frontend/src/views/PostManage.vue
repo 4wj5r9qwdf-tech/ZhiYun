@@ -50,14 +50,15 @@ const keyword = ref('')   // 按岗位名称/编码搜索（前端过滤）
 const selectedRowKeys = ref<number[]>([])
 
 // 岗位归属部门（RuoYi 要求 orgId）：岗位为全厂通用，默认挂到顶层"厂区"节点
-const rootOrgId = ref<number | undefined>()
+const rootOrgId = ref<string | undefined>()
 async function loadRootOrg() {
   try {
-    const res: any = await api.get('/system/org/list')
-    if (res.code === 200) {
-      const top = (res.data || []).find((n: any) => n.orgCategory === '厂区') || (res.data || [])[0]
-      if (top) rootOrgId.value = Number(top.orgId)
-    }
+    // 岗位页面使用自身的组织树接口，避免还必须授予组织管理权限。
+    let res: any = await api.get('/system/post/orgTree', { params: { orgCategory: '厂区' } })
+    if (res.code !== 200) throw new Error(res.msg || '读取岗位归属失败')
+    if (!res.data?.length) res = await api.get('/system/post/orgTree')
+    if (res.code !== 200) throw new Error(res.msg || '读取岗位归属失败')
+    if (res.data?.[0]?.id != null) rootOrgId.value = String(res.data[0].id)
   } catch { /* ignore */ }
 }
 
@@ -245,11 +246,14 @@ function onHeaderClick(e: MouseEvent) {
 // ===== 新增/编辑 =====
 const showDlg = ref(false)
 const isEdit = ref(false)
+// 查看角色沿用详情表单，隐藏写入口并禁止编辑。
+const viewOnly = ref(false)
 const saving = ref(false)
 const formRef = ref()
 
 const emptyForm = () => ({
   postId: null as number | null,
+  orgId: '' as string,
   postCode: '', postName: '',
   postSort: 0,
   remark: '',
@@ -303,6 +307,7 @@ function changePostStatus(row: { postId: string | number; postName: string }, ch
 }
 
 function openAdd() {
+  viewOnly.value = false
   isEdit.value = false
   postCodeTouched.value = false   // 新增：允许按岗位名自动建议编码
   form.value = emptyForm()
@@ -311,6 +316,7 @@ function openAdd() {
 
 async function openEdit(row: any) {
   isEdit.value = true
+  viewOnly.value = !can('system:post:edit')
   postCodeTouched.value = true    // 编辑：保留原编码，不自动覆盖
   // 详情接口返回驼峰字段；若返回 null 则退化用行数据
   let d: any = null
@@ -321,6 +327,7 @@ async function openEdit(row: any) {
   if (!d) d = row
   form.value = {
     postId: d.postId,
+    orgId: d.orgId == null ? '' : String(d.orgId),
     postCode: d.postCode || '', postName: d.postName || '',
     postSort: d.postSort ?? 0,
     remark: d.remark || '',
@@ -329,13 +336,17 @@ async function openEdit(row: any) {
 }
 
 async function save() {
+  if (viewOnly.value || !can(isEdit.value ? 'system:post:edit' : 'system:post:add')) return
   try { await formRef.value?.validate() } catch { return }
+  // 编辑保留原归属；新增使用厂区默认归属，缺失时明确提示，不发送空 ID。
+  const orgId = isEdit.value ? form.value.orgId : rootOrgId.value
+  if (!orgId) { message.error('无法确定岗位归属组织，请检查组织配置后重试'); return }
   saving.value = true
   try {
     const payload: any = {
       postCode: form.value.postCode, postName: form.value.postName,
       postSort: form.value.postSort ?? 0, remark: form.value.remark,
-      orgId: rootOrgId.value ?? undefined,   // 岗位归属部门（全厂通用→厂区根节点）
+      orgId,
     }
     if (isEdit.value) payload.postId = form.value.postId
     else payload.status = '0'
@@ -410,11 +421,11 @@ onMounted(() => { loadList(); loadRootOrg(); loadColState() })
 
     <!-- 按钮行：新增岗位（最左）→ 查询 → 重置 …… 删除选中/列设置（最右） -->
     <div class="filter-bar">
-      <a-button type="primary" @click="openAdd"><PlusOutlined />新增岗位</a-button>
+      <a-button v-if="can('system:post:add')" type="primary" @click="openAdd"><PlusOutlined />新增岗位</a-button>
       <a-button type="primary" @click="onSearch">查询</a-button>
       <a-button @click="resetFilters">重置</a-button>
       <span class="filter-spacer"></span>
-      <a-button :disabled="!selectedRowKeys.length" danger @click="removeBatch">
+      <a-button v-if="can('system:post:remove')" :disabled="!selectedRowKeys.length" danger @click="removeBatch">
         删除选中{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}
       </a-button>
       <a-dropdown v-model:open="colSetOpen" :trigger="['click']">
@@ -454,7 +465,7 @@ onMounted(() => { loadList(); loadRootOrg(); loadColState() })
       }"
       table-layout="fixed"
       :scroll="{ x: autoScrollWidth, y: 'calc(100vh - 360px)' }"
-      :row-selection="rowSelection"
+      :row-selection="can('system:post:remove') ? rowSelection : undefined"
       row-key="postId"
       size="middle"
       class="post-table zy-fill-table"
@@ -469,8 +480,8 @@ onMounted(() => { loadList(); loadRootOrg(); loadColState() })
         </template>
         <template v-else-if="column.key === 'ops'">
           <div class="ops-btns">
-            <a-button type="primary" size="small" @click="openEdit(record)">编辑</a-button>
-            <a-button danger size="small" @click="removeOne(record)">删除</a-button>
+            <a-button :type="can('system:post:edit') ? 'primary' : 'default'" size="small" @click="openEdit(record)">{{ can('system:post:edit') ? '编辑' : '查看' }}</a-button>
+            <a-button v-if="can('system:post:remove')" danger size="small" @click="removeOne(record)">删除</a-button>
           </div>
         </template>
       </template>
@@ -481,14 +492,14 @@ onMounted(() => { loadList(); loadRootOrg(); loadColState() })
       :mask-closable="false"
       :keyboard="false"
       v-model:open="showDlg"
-      :title="isEdit ? '编辑岗位' : '新增岗位'"
+      :title="viewOnly ? '查看岗位' : isEdit ? '编辑岗位' : '新增岗位'"
       width="520px"
       :confirm-loading="saving"
       ok-text="保存"
       cancel-text="取消"
       @ok="save"
     >
-      <a-form ref="formRef" :model="form" :rules="rules" :label-col="{ span: 6 }" :wrapper-col="{ span: 16 }">
+      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" :label-col="{ span: 6 }" :wrapper-col="{ span: 16 }">
         <a-form-item label="岗位名称" name="postName">
           <a-input v-model:value="form.postName" placeholder="如 缝纫工 / 质检" :maxlength="30" />
         </a-form-item>
@@ -502,6 +513,7 @@ onMounted(() => { loadList(); loadRootOrg(); loadColState() })
           <a-textarea v-model:value="form.remark" :rows="3" :maxlength="200" placeholder="选填" />
         </a-form-item>
       </a-form>
+      <template v-if="viewOnly" #footer><a-button @click="showDlg = false">关闭</a-button></template>
     </a-modal>
   </div>
 </template>

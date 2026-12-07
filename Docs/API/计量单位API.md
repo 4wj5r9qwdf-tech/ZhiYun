@@ -12,6 +12,8 @@
 | 方法/路径 | 用途 | 权限 | 幂等/副作用/前置/审批 |
 |---|---|---|---|
 | GET `/system/unit/list` | 管理目录全量查询，客户端完整筛选分页 | `system:unit:list` | 幂等、无写副作用、已登录且有权限、无需审批 |
+| GET `/system/unit/export` | 获取单位导出数据 | `system:unit:list` 和 `system:unit:export` | 返回完整单位目录并记录导出操作；页面按筛选生成 CSV；本次改动待账号级验证 |
+| POST `/system/unit/import` | 导入一条单位 | `system:unit:import` 和 `system:unit:add` | 每行复用原新增服务，独立校验并记录审计；本次改动待账号级验证 |
 | GET `/system/unit/options` | 业务单位选择，含停用项及 `selectable` | 已登录 | 幂等、无写副作用、登录、无需审批；不可选项只用于历史显示 |
 | GET `/system/unit/convert` | 固定换算；参数fromId、toId、quantity均必填字符串 | 已登录 | 幂等、无持久化副作用、双方及参照启用且共同参照、无需审批 |
 | POST `/system/unit` | 新增单位 | `system:unit:add` | 非幂等、写单位及审计、编码名称唯一及参照有效、无审批但智能体须先取得员工确认 |

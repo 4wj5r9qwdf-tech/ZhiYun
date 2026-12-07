@@ -31,6 +31,7 @@ import { useRouter } from 'vue-router'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
+import { can } from '../utils/perms'
 
 const router = useRouter()
 function goBack() { router.push({ name: 'SystemIndex' }) }
@@ -42,6 +43,8 @@ const loading = ref(false)
 // 编辑弹窗
 const showDlg = ref(false)
 const isEdit = ref(false)
+// 仅有查看权限时复用详情表单，但不允许修改、上传或保存。
+const viewOnly = ref(false)
 const saving = ref(false)
 const formRef = ref()
 const form = ref({
@@ -79,12 +82,14 @@ async function loadList() {
 }
 
 function openAdd() {
+  viewOnly.value = false
   isEdit.value = false
   form.value = { companyId: null, companyName: '', logoOssId: null, loginBgOssId: null, logoUrl: '', loginBgUrl: '', slogan: '', nameColor: '#FFFFFF', loginBgMode: 'A', isDefault: '0', theme: '', status: '0' }
   showDlg.value = true
 }
 
 function openEdit(row: any) {
+  viewOnly.value = !can('system:company:edit')
   isEdit.value = true
   form.value = { companyId: row.company_id, companyName: row.company_name, logoOssId: row.logo_oss_id, loginBgOssId: row.login_bg_oss_id, logoUrl: row.logo_url, loginBgUrl: row.login_bg_url, slogan: row.slogan || '', nameColor: row.name_color || '#FFFFFF', loginBgMode: row.login_bg_mode || 'A', isDefault: row.is_default, theme: row.theme || '', status: row.status }
   showDlg.value = true
@@ -130,6 +135,7 @@ async function doUpload(file: File, target: 'logo' | 'bg', input: HTMLInputEleme
 }
 
 async function save() {
+  if (viewOnly.value || !can(isEdit.value ? 'system:company:edit' : 'system:company:add')) return
   try { await formRef.value?.validate() } catch { return }
   saving.value = true
   try {
@@ -189,7 +195,7 @@ function remove(row: any) {
         <a class="back" @click.prevent="goBack" href="javascript:;">←</a>
         <span class="head-title">公司档案</span>
       </div>
-      <a-button type="primary" @click="openAdd">+ 新增公司</a-button>
+      <a-button v-if="can('system:company:add')" type="primary" @click="openAdd">+ 新增公司</a-button>
     </div>
 
     <!-- 公司卡片列表 -->
@@ -215,9 +221,9 @@ function remove(row: any) {
             <div class="info-row"><span class="label">状态</span><span class="val"><a-tag :color="c.status === '0' ? 'green' : 'default'">{{ c.status === '0' ? '正常' : '停用' }}</a-tag></span></div>
           </div>
           <template #actions>
-            <span @click="openEdit(c)">编辑</span>
-            <span v-if="c.is_default !== '1'" @click="setDefault(c)">设默认</span>
-            <span class="danger" @click="remove(c)">删除</span>
+            <span @click="openEdit(c)">{{ can('system:company:edit') ? '编辑' : '查看' }}</span>
+            <span v-if="can('system:company:edit') && c.is_default !== '1'" @click="setDefault(c)">设默认</span>
+            <span v-if="can('system:company:remove')" class="danger" @click="remove(c)">删除</span>
           </template>
         </a-card>
       </div>
@@ -228,20 +234,20 @@ function remove(row: any) {
       :mask-closable="false"
       :keyboard="false"
       v-model:open="showDlg"
-      :title="isEdit ? '编辑公司' : '新增公司'"
+      :title="viewOnly ? '查看公司' : isEdit ? '编辑公司' : '新增公司'"
       width="560px"
       :confirm-loading="saving"
       ok-text="保存"
       cancel-text="取消"
       @ok="save"
     >
-      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical">
+      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" layout="vertical">
         <a-form-item label="公司名称" name="companyName">
           <a-input v-model:value="form.companyName" placeholder="如：河北佰信达实业有限公司" />
         </a-form-item>
         <a-form-item label="登录页公司名颜色">
           <div class="color-row">
-            <input v-model="form.nameColor" type="color" class="native-color" title="点击选择颜色" />
+            <input v-model="form.nameColor" :disabled="viewOnly" type="color" class="native-color" title="点击选择颜色" />
             <a-input v-model:value="form.nameColor" style="width: 130px" :maxlength="20" placeholder="#FFFFFF" />
             <span class="color-tip">暗色背景图建议白/浅色系；改完保存后登录页生效</span>
           </div>
@@ -261,7 +267,7 @@ function remove(row: any) {
               <img v-if="form.logoUrl" :src="form.logoUrl" alt="logo" />
               <div v-else class="upload-ph">未上传</div>
             </div>
-            <a-button :loading="uploadingLogo" @click="($refs.logoInput as HTMLInputElement)?.click()">
+            <a-button v-if="!viewOnly" :loading="uploadingLogo" @click="($refs.logoInput as HTMLInputElement)?.click()">
               {{ uploadingLogo ? '上传中...' : '选择图片' }}
             </a-button>
             <input ref="logoInput" type="file" accept="image/*" style="display:none" @change="uploadFile($event, 'logo')" />
@@ -273,13 +279,13 @@ function remove(row: any) {
               <img v-if="form.loginBgUrl" :src="form.loginBgUrl" alt="bg" />
               <div v-else class="upload-ph">未上传</div>
             </div>
-            <a-button :loading="uploadingBg" @click="($refs.bgInput as HTMLInputElement)?.click()">
+            <a-button v-if="!viewOnly" :loading="uploadingBg" @click="($refs.bgInput as HTMLInputElement)?.click()">
               {{ uploadingBg ? '上传中...' : '选择图片' }}
             </a-button>
             <input ref="bgInput" type="file" accept="image/*" style="display:none" @change="uploadFile($event, 'bg')" />
           </div>
         </a-form-item>
-        <a-form-item>
+        <a-form-item v-if="isEdit || can('system:company:edit')">
           <a-checkbox
             :checked="form.isDefault === '1'"
             @change="onDefaultChange"
@@ -288,6 +294,7 @@ function remove(row: any) {
           </a-checkbox>
         </a-form-item>
       </a-form>
+      <template v-if="viewOnly" #footer><a-button @click="showDlg = false">关闭</a-button></template>
     </a-modal>
   </div>
 </template>

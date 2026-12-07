@@ -120,7 +120,7 @@ public class WarehouseController {
     }
 
     /** 查询仓库主档和关联类型标签，用于回填编辑表单。 / Read a warehouse and its type tags to populate the edit form. */
-    @SaCheckPermission("inventory:warehouse:query")
+    @SaCheckPermission(value = {"inventory:warehouse:list", "inventory:warehouse:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/{id}")
     public R<Map<String, Object>> detail(@PathVariable Long id) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM inv_warehouse WHERE warehouse_id=? AND del_flag='0'", id);

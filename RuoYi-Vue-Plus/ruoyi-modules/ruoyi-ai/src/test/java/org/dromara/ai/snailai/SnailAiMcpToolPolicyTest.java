@@ -11,11 +11,11 @@
  * 当前责任人：JY
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-MCP只读白名单收紧；未知 list/get 名称也必须确认
- * 最近测试时间：2026-11-21
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261121-MCP只读白名单收紧；ZY-ERP-20261201-基础目录工具精确归类
+ * 最近测试时间：2026-12-01
  * 测试人员：Codex（智能体）
- * 测试状态：通过（3 项工具分类测试）
+ * 测试状态：4 项通过；未知读式名称仍按写操作处理，三类基础目录查询均列入只读白名单
  * 测试范围与记录位置：SnailAiMcpToolPolicyTest；Maven Surefire 报告
  */
 package org.dromara.ai.snailai;
@@ -47,5 +47,31 @@ class SnailAiMcpToolPolicyTest {
         assertFalse(SnailAiMcpToolPolicy.isReadOnlyName("future_feature_list"));
         assertFalse(SnailAiMcpToolPolicy.isReadOnlyName("erp_future_feature_get"));
         assertTrue(SnailAiMcpToolPolicy.isReadOnlyName("erp_color_list"));
+    }
+
+    /** 裁剪类型精确登记列表为只读；其他目录写操作必须继续进入员工确认流程。 */
+    @Test
+    void cutTypeCatalogReadsAndWritesAreClassifiedSeparately() {
+        assertTrue(SnailAiMcpToolPolicy.isReadOnlyName("component_catalog_list"));
+        assertTrue(SnailAiMcpToolPolicy.isReadOnlyName("cut_type_catalog_list"));
+        assertTrue(SnailAiMcpToolPolicy.isReadOnlyName("erp_cut_type_catalog_list"));
+        assertTrue(SnailAiMcpToolPolicy.isReadOnlyName("pattern_piece_catalog_list"));
+        assertFalse(SnailAiMcpToolPolicy.isReadOnlyName("cut_type_catalog_create"));
+        assertFalse(SnailAiMcpToolPolicy.isReadOnlyName("cut_type_catalog_delete"));
+    }
+    /** 保存工具发现允许新增或编辑人员进入，具体写操作由工具二次鉴权。 */
+    @Test
+    void styleBomSaveDiscoveryRequiresListAndWritePermission() {
+        var definition = org.springframework.ai.tool.definition.ToolDefinition.builder()
+            .name("style_bom_save").description("保存 BOM")
+            .inputSchema("{\"type\":\"object\"}").build();
+        org.springframework.ai.tool.ToolCallback callback = new org.springframework.ai.tool.ToolCallback() {
+            @Override public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() { return definition; }
+            @Override public String call(String input) { return ""; }
+        };
+        assertTrue(SnailAiMcpToolPolicy.isAllowed(callback, java.util.Set.of("rd:bom:list", "rd:bom:add")));
+        assertTrue(SnailAiMcpToolPolicy.isAllowed(callback, java.util.Set.of("rd:bom:list", "rd:bom:edit")));
+        assertFalse(SnailAiMcpToolPolicy.isAllowed(callback, java.util.Set.of("rd:bom:list")));
+        assertFalse(SnailAiMcpToolPolicy.isAllowed(callback, java.util.Set.of("rd:bom:add")));
     }
 }

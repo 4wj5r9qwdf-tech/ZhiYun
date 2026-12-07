@@ -39,6 +39,14 @@ public class UnitController {
     /** 完整管理目录，由页面做全量筛选分页。 / Return the complete authorized management directory. */
     @GetMapping("/list") @SaCheckPermission("system:unit:list")
     public R<List<Map<String,Object>>> list() { return R.ok(service.units()); }
+    /** 导出保留查看权限要求，并单独记录导出操作。 */
+    @GetMapping("/export") @SaCheckPermission({"system:unit:list","system:unit:export"})
+    @Log(title="计量单位导出",businessType=BusinessType.EXPORT,isSaveResponseData=false)
+    public R<List<Map<String,Object>>> exportUnits() { return R.ok(service.units()); }
+    /** 导入逐条复用原保存服务，同时检查导入及新增权限。 */
+    @PostMapping("/import") @SaCheckPermission({"system:unit:import","system:unit:add"})
+    @Log(title="计量单位导入",businessType=BusinessType.INSERT,isSaveRequestData=false,isSaveResponseData=false)
+    public R<String> importUnit(@RequestBody Map<String,Object> body) { return R.data(service.saveUnit(null,body)); }
     /** 登录业务可读公共选项，保留停用项供历史回显。 / Provide logged-in business selectors with availability flags. */
     @GetMapping("/options") @SaCheckLogin
     public R<List<Map<String,Object>>> options() { return R.ok(service.unitOptions()); }

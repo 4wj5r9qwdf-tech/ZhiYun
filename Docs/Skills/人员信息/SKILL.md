@@ -15,6 +15,7 @@ description: 查询和维护织云 ERP 人员档案、业务职责、钉钉号�
 - 人员档案 MCP 工具：`person_list`、`person_get`、`person_business_duty_options`、`person_create`、`person_update`、`person_delete`、`person_restore`。2026-11-20 后端重启后认证 `tools/list` 已发现 7/7 个；`person_business_duty_options` 已做实际读取，人员档案读写和普通账号权限尚未验收。工具目录总计 158 个，人员分类授权另有独立 2 个工具，详见 API 文档及验收清单。
 - 人员分类权限另有独立工具 `person_category_scope_get` 和 `person_category_scope_set`，只供具备 `system:person:categoryScope` 且在人员数据范围内的员工使用。档案查询/维护权限不自动包含分类授权权限。
 - 人员档案工具沿用当前员工身份及系统权限、人员数据范围。列表/详情手机号脱敏，短号也不返回完整值；MCP 不返回证件号码、银行卡号、家庭住址和社保金额。不得将空结果或无权说明为人员不存在。
+- 人员档案页面中的敏感信息查看和编辑分别由 `system:person:sensitiveView`、`system:person:sensitiveEdit` 控制；它们不授予人员目录或普通编辑入口。MCP 始终不接收手机号、邮箱、证件、银行卡、住址、出生与社保/保险敏感字段，也始终将手机号脱敏；敏感权限不得扩大 MCP 的返回字段。
 - MCP 的参数严格按 `tools/list` 的 schema 传入：列表筛选字段直接放在 `arguments` 顶层，新增放在 `arguments.body`，修改使用 `arguments.userId` + `arguments.changes`。不要把 REST URL、`filter` 包装或 `null` 填入 MCP 参数。
 - 查询人员分类权限示例：
 

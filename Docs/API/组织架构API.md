@@ -5,7 +5,7 @@
 
 ## 通用约定
 
-- 请求以当前员工身份执行，并遵守角色权限和组织数据范围。ID 在 MCP/URL 中传十进制字符串；统一响应 `code/msg/data`。
+- 请求以当前员工身份执行，并遵守角色权限和组织数据范围。`system:org:list` 是组织目录查看权限，可读取列表和详情；历史 `system:org:query` 仍兼容详情及管辖只读接口。新增、编辑（含启停及管辖维护）、删除分别由 `add`、`edit`、`remove` 控制。ID 在 MCP/URL 中传十进制字符串；统一响应 `code/msg/data`。
 - 新增/编辑/管辖关系写入有审计及重复提交保护。写操作先查询并向员工展示节点路径、类别、建筑及影响，再取得本次确认。
 - 不能删除默认组织、存在子级/人员/岗位或被管辖引用的组织；停用有下级或人员时拒绝。
 
@@ -14,14 +14,14 @@
 | 工具 | 权限 | 类型 |
 |---|---|---|
 | `org_list` | `system:org:list` | 只读条件查询 |
-| `org_get` | `system:org:query` | 只读详情，并应用数据范围 |
+| `org_get` | `system:org:list` 或历史 `system:org:query` | 只读详情，并应用组织数据范围 |
 | `org_options` | `system:org:query` | 只读选择项 |
 | `org_create` | `system:org:add` | 写；员工确认后新增 |
 | `org_update` | `system:org:edit` | 写；员工确认后修改 |
 | `org_delete` | `system:org:remove` | 写；员工确认后删除合格叶节点 |
-| `org_manages_get` | `system:org:query` | 只读查询管辖关系 |
+| `org_manages_get` | `system:org:list` 或历史 `system:org:query` | 只读查询当前员工数据范围内的管辖关系 |
 | `org_manages_set` | `system:org:edit` | 全量替换关系；必须显式传入数组，空数组清空，缺失/null 拒绝；必须确认 |
-| `org_manage_counts` | `system:org:query` | 只读管辖统计 |
+| `org_manage_counts` | `system:org:list` 或历史 `system:org:query` | 只读管辖统计，仅返回当前员工可见的管辖方和被管方 |
 
 ## REST 接口
 
@@ -29,10 +29,10 @@
 |---|---|---|---|
 | `GET /system/org/list` | 按 SysOrgBo 条件查询组织树/列表 | `system:org:list` | 只读幂等；受当前数据范围影响；无需审批 |
 | `GET /system/org/list/exclude/{orgId}` | 查询排除指定节点及其后代的可选组织 | `system:org:list` | 只读幂等；无需审批 |
-| `GET /system/org/{orgId}` | 组织详情 | `system:org:query` | 只读幂等；数据范围校验；无需审批 |
+| `GET /system/org/{orgId}` | 组织详情 | `system:org:list` 或历史 `system:org:query`（任一即可） | 只读幂等；数据范围校验；无需审批 |
 | `GET /system/org/optionselect?orgIds=...` | 组织选择项 | `system:org:query` | 只读幂等；无需审批 |
-| `GET /system/org/{orgId}/manages` | 查询该组织管辖的组织ID | `system:org:query` | 只读幂等；无需审批 |
-| `GET /system/org/manage-counts` | 查询组织管辖数量/名称 | `system:org:query` | 只读幂等；无需审批 |
+| `GET /system/org/{orgId}/manages` | 查询该组织管辖的组织ID | `system:org:list` 或历史 `system:org:query`（任一即可） | 只读幂等；校验管辖方数据范围并过滤不可见目标；无需审批 |
+| `GET /system/org/manage-counts` | 查询组织管辖数量/名称 | `system:org:list` 或历史 `system:org:query`（任一即可） | 只读幂等；管辖方与被管方均按当前组织数据范围过滤；无需审批 |
 | `POST /system/org` | 新增组织节点 | `system:org:add` | 非幂等；写组织表与审计；需确认；重复短时间提交会被拦截 |
 | `PUT /system/org` | 修改组织节点/状态 | `system:org:edit` | 更新组织与审计；需确认；父级、唯一名、状态受校验 |
 | `DELETE /system/org/{orgId}` | 删除组织节点 | `system:org:remove` | 非幂等；只允许无引用节点；需确认 |

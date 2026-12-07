@@ -88,7 +88,8 @@ public class SysPostController extends BaseController {
      * @param response HTTP 响应
      */
     @Log(title = "岗位管理", businessType = BusinessType.EXPORT)
-    @SaCheckPermission("system:post:export")
+    // 导出不能绕过岗位查看授权；同时要求单独的导出权限。
+    @SaCheckPermission({"system:post:list", "system:post:export"})
     @PostMapping("/export")
     public void export(SysPostBo post, HttpServletResponse response) {
         List<SysPostVo> list = postService.selectPostList(post);
@@ -101,7 +102,8 @@ public class SysPostController extends BaseController {
      * @param postId 岗位ID
      * @return 岗位详情
      */
-    @SaCheckPermission("system:post:query")
+    // 列表查看包含详情，保留原 query 权限的兼容性。
+    @SaCheckPermission(value = {"system:post:list", "system:post:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping(value = "/{postId}")
     public R<SysPostVo> getInfo(@PathVariable Long postId) {
         return R.ok(postService.selectPostById(postId));

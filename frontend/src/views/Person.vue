@@ -9,14 +9,14 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-01
+修改标记：ZY-ERP-20261201-人员权限接入；分离查看详情、人员操作与敏感字段读写权限
+最近测试时间：2026-12-01
+测试人员：Codex（智能体）
+测试状态：2026-12-01 前端 TypeScript 检查及 Vite 生产构建通过；普通员工角色组合页面验收待运行验证
+测试范围与记录位置：人员列表、只读详情、敏感字段脱敏及补丁保存；Docs/API/人员信息API.md
 -->
 <script setup lang="ts">
 import '../assets/standard-list-fill.css'
@@ -35,10 +35,40 @@ import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
 import PersonCategoryScope from '../components/PersonCategoryScope.vue'
+import PermissionGate from '../components/PermissionGate.vue'
 import { can } from '../utils/perms'
 
 const route = useRoute()
 const categoryScopePerson = ref<{ id: string; name: string }>()
+// 人员页面操作按目录、增删改、导入导出及密码重置分别授权；按钮组件只负责展示，方法入口仍复核权限。
+const canView = computed(() => can('system:person:list'))
+const canAdd = computed(() => can('system:person:add'))
+const canEdit = computed(() => can('system:person:edit'))
+const canRemove = computed(() => can('system:person:remove'))
+const canImport = computed(() => can('system:person:import') && canAdd.value)
+const canExport = computed(() => canView.value && can('system:person:export'))
+const canResetPassword = computed(() => can('system:person:resetPwd'))
+const canViewSensitive = computed(() => can('system:person:sensitiveView'))
+const canEditSensitive = computed(() => can('system:person:sensitiveEdit'))
+const detailVisible = ref(false)
+const detailData = ref<Record<string, any>>({})
+const sensitiveDirty = new Set<string>()
+const sensitiveExtensionFields = [
+  'maritalStatus', 'certType', 'certNo', 'nation', 'birthDate', 'nativePlace', 'address',
+  'certExpireDate', 'bankCardNo', 'hasSocial', 'socialAmount', 'socialSubsidy',
+  'hasCommercial', 'commercialType', 'socialCheckDate',
+]
+const sensitiveDetailFields = new Set([
+  'phone_number', 'email', 'marital_status', 'cert_type', 'cert_no', 'nation', 'birth_date',
+  'native_place', 'address', 'cert_expire_date', 'bank_card_no', 'has_social', 'social_amount',
+  'social_subsidy', 'has_commercial', 'commercial_type', 'social_check_date',
+])
+function markSensitiveDirty(field: string) { sensitiveDirty.add(field) }
+function detailValue(field: string) {
+  if (detailData.value.sensitiveFieldsMasked && sensitiveDetailFields.has(field)) return '***'
+  const value = detailData.value[field]
+  return value === undefined || value === null || value === '' ? '—' : value
+}
 
 // ===== 列表 =====
 const rows = ref<any[]>([])
@@ -70,6 +100,7 @@ function buildOrgTree(list: any[]): any[] {
 }
 
 async function loadOrgCounts() {
+  if (!canView.value) { orgCounts.value = {}; return }
   try {
     const res: any = await api.get('/system/person/org-counts')
     if (res.code === 200) orgCounts.value = res.data || {}
@@ -320,7 +351,7 @@ const form = ref(emptyForm())
 onMounted(() => {
   const q = route.query.keyword
   if (typeof q === 'string' && q) keyword.value = q
-  loadList(); loadOptions(); loadOrgCounts()
+  loadList(); loadOrgCounts()
 })
 
 // 已在人员页时，从搜索再次跳入（query 变化）也重新定位
@@ -333,6 +364,8 @@ watch(() => route.query.keyword, (q) => {
 })
 
 async function loadList() {
+  // 没有目录查看权限时不发起列表请求，也不保留上次渲染的数据。
+  if (!canView.value) { rows.value = []; total.value = 0; loading.value = false; return }
   loading.value = true
   try {
     const res: any = await api.get('/system/person/list', {
@@ -364,6 +397,7 @@ function showTotalText(t: number) { return `共 ${t} 条` }
 
 // 导出 CSV
 async function exportCsv() {
+  if (!canExport.value) return
   try {
     const res: any = await api.get('/system/person/export', {
       params: {
@@ -387,6 +421,7 @@ async function exportCsv() {
 
 // 导入 CSV（前端解析，逐条新增）
 function importFile(e: Event) {
+  if (!canImport.value) return
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
@@ -404,14 +439,18 @@ function importFile(e: Event) {
       const name = cols[idx('姓名')]?.trim()
       if (!jobNo || !name) { fail++; continue }
       try {
-        const res: any = await api.post('/system/person', {
+        const importRow: Record<string, any> = {
           jobNo, name,
           gender: cols[idx('性别')] === '男' ? '1' : '2',
-          phoneNumber: cols[idx('手机号')]?.trim() || '',
           postIds: [], roleIds: [], businessDuties: (cols[idx('业务职责')] || '').split(/[、,，]/).map((name:string)=>businessDutyOptions.value.find(d=>d.label===name.trim())?.value).filter(Boolean),
           ext: { hireDate: new Date().toISOString().slice(0, 10), empStatus: cols[idx('状态')]?.trim() || '试用',
                  cardNo: cols[idx('员工卡')]?.trim() || '' },
-        })
+        }
+        // 导出中的手机号可能已经脱敏；无敏感编辑权时不把掩码字符串当作新手机号导入。
+        const importedPhone = cols[idx('手机号')]?.trim() || ''
+        // 导出记录可能因敏感查看权不足而包含星号掩码；掩码不能作为新员工手机号入库。
+        if (canEditSensitive.value && importedPhone && !importedPhone.includes('*')) importRow.phoneNumber = importedPhone
+        const res: any = await api.post('/system/person/import-row', importRow)
         if (res.code === 200) ok++; else fail++
       } catch { fail++ }
     }
@@ -451,13 +490,17 @@ function flattenOrg(list: any[]): any[] {
 }
 
 async function openAdd() {
+  if (!canAdd.value) return
   await loadOptions()
   activeTab.value = 'base'
+  sensitiveDirty.clear()
   isEdit.value = false; form.value = emptyForm(); showDlg.value = true }
 
 async function openEdit(row: any) {
+  if (!canEdit.value) return
   await loadOptions()
   activeTab.value = 'base'
+  sensitiveDirty.clear()
   isEdit.value = true
   const res: any = await api.get(`/system/person/${row.user_id_text || row.user_id}`)
   if (res.code !== 200) { message.error('加载详情失败'); return }
@@ -471,20 +514,42 @@ async function openEdit(row: any) {
     postIds: (d.postIds || []).map(String), roleIds: (d.roleIds || []).map(String),
     businessDuties: (d.businessDuties || []).map(String),
     ext: {
-      dingTalkAccount: d.dingtalk_account || '', maritalStatus: d.marital_status || '', certType: d.cert_type || '身份证', certNo: d.cert_no || '',
-      nation: d.nation || '', education: d.education || '', birthDate: dateOnly(d.birth_date),
-      graduateSchool: d.graduate_school || '', nativePlace: d.native_place || '', address: d.address || '',
-      certExpireDate: dateOnly(d.cert_expire_date),
+      dingTalkAccount: d.dingtalk_account || '',
+      // 编辑权不包含查看权：隐藏值初始化为空，字段只有被用户实际触碰后才会进入补丁请求。
+      maritalStatus: canViewSensitive.value ? d.marital_status || '' : '',
+      certType: canViewSensitive.value ? d.cert_type || '' : '',
+      certNo: canViewSensitive.value ? d.cert_no || '' : '',
+      nation: canViewSensitive.value ? d.nation || '' : '',
+      education: d.education || '',
+      birthDate: canViewSensitive.value ? dateOnly(d.birth_date) : '',
+      graduateSchool: d.graduate_school || '',
+      nativePlace: canViewSensitive.value ? d.native_place || '' : '',
+      address: canViewSensitive.value ? d.address || '' : '',
+      certExpireDate: canViewSensitive.value ? dateOnly(d.cert_expire_date) : '',
       hireDate: dateOnly(d.hire_date), empType: d.emp_type || '正式',
       leaveDate: dateOnly(d.leave_date), cardNo: d.card_no || '', empStatus: d.emp_status || '试用',
-      bankCardNo: d.bank_card_no || '', signEntity: d.sign_entity || '',
+      bankCardNo: canViewSensitive.value ? d.bank_card_no || '' : '', signEntity: d.sign_entity || '',
       contractYears: d.contract_years ?? undefined, contractStart: dateOnly(d.contract_start), contractEnd: dateOnly(d.contract_end),
-      hasSocial: d.has_social || '0', socialAmount: d.social_amount ?? undefined, socialSubsidy: d.social_subsidy ?? undefined,
-      hasCommercial: d.has_commercial || '0', commercialType: d.commercial_type || '', socialCheckDate: dateOnly(d.social_check_date),
+      hasSocial: canViewSensitive.value ? d.has_social ?? '0' : '',
+      socialAmount: canViewSensitive.value ? d.social_amount ?? undefined : undefined,
+      socialSubsidy: canViewSensitive.value ? d.social_subsidy ?? undefined : undefined,
+      hasCommercial: canViewSensitive.value ? d.has_commercial ?? '0' : '',
+      commercialType: canViewSensitive.value ? d.commercial_type || '' : '',
+      socialCheckDate: canViewSensitive.value ? dateOnly(d.social_check_date) : '',
       isDorm: d.is_dorm || '0',
     },
   }
   showDlg.value = true
+}
+
+async function openView(row: any) {
+  if (!canView.value) return
+  try {
+    const res: any = await api.get(`/system/person/${row.user_id_text || row.user_id}`)
+    if (res.code !== 200 || !res.data) { message.error(res.msg || '加载详情失败'); return }
+    detailData.value = res.data
+    detailVisible.value = true
+  } catch (e: any) { message.error(e?.response?.data?.msg || '加载详情失败') }
 }
 
 // 日期回显统一截取 yyyy-MM-dd（后端返回 ISO 带时间带时区，input[type=date] 不认）
@@ -542,6 +607,7 @@ const rules: any = {
 }
 
 async function save() {
+  if (!can(isEdit.value ? 'system:person:edit' : 'system:person:add')) return
   try {
     await formRef.value?.validate()
   } catch (e: any) {
@@ -554,16 +620,24 @@ async function save() {
   }
   saving.value = true
   try {
-    const payload: any = { ...form.value }
+    const payload: any = { ...form.value, ext: { ...form.value.ext } }
+    // 敏感字段查看与编辑分开授权；更新只提交本次明确改动的敏感字段，未改字段由服务端保留。
+    if (isEdit.value) {
+      for (const key of ['phoneNumber', 'email']) if (!canEditSensitive.value || !sensitiveDirty.has(key)) delete payload[key]
+      for (const key of sensitiveExtensionFields) if (!canEditSensitive.value || !sensitiveDirty.has(`ext.${key}`)) delete payload.ext[key]
+    } else if (!canEditSensitive.value) {
+      for (const key of ['phoneNumber', 'email']) delete payload[key]
+      for (const key of sensitiveExtensionFields) delete payload.ext[key]
+    }
     // 日期字段统一 yyyy-MM-dd（防任何脏格式入库）
     for (const k of ['birthDate', 'certExpireDate', 'hireDate', 'leaveDate', 'contractStart', 'contractEnd', 'socialCheckDate']) {
-      ;(payload.ext as any)[k] = dateOnly((payload.ext as any)[k])
+      if (Object.prototype.hasOwnProperty.call(payload.ext, k)) (payload.ext as any)[k] = dateOnly((payload.ext as any)[k])
     }
     if (isEdit.value) delete payload.jobNo
     if (!payload.password) delete payload.password
     // 数字字段 undefined → null（后端 numeric 列空值收 null）
     for (const k of ['contractYears', 'socialAmount', 'socialSubsidy']) {
-      if (payload.ext[k] === undefined) payload.ext[k] = null
+      if (Object.prototype.hasOwnProperty.call(payload.ext, k) && payload.ext[k] === undefined) payload.ext[k] = null
     }
     const res: any = isEdit.value
       ? await api.put('/system/person', payload)
@@ -576,6 +650,7 @@ async function save() {
 
 /** 专用入口提交新密码，普通档案表单不携带密码。 / Submit the new password through the dedicated reset action. */
 function resetPwd(row: any) {
+  if (!canResetPassword.value) return
   const password = ref('')
   Modal.confirm({
     title: `重置「${row.nick_name || row.name}」的密码`,
@@ -599,6 +674,7 @@ function resetPwd(row: any) {
 
 // 删除人员（软删，二次确认）
 function removePerson(row: any) {
+  if (!canRemove.value) return
   Modal.confirm({
     title: '删除人员',
     content: `确认删除「${row.nick_name || row.name}（工号 ${row.job_no}）」？删除后该账号将无法登录。`,
@@ -613,6 +689,7 @@ function removePerson(row: any) {
 
 // 恢复已删除人员
 function restorePerson(row: any) {
+  if (!canEdit.value) return
   Modal.confirm({
     title: '恢复人员',
     content: `确认恢复「${row.nick_name || row.name}（工号 ${row.job_no}）」？恢复后可重新登录使用。`,
@@ -627,6 +704,7 @@ function restorePerson(row: any) {
 
 // 彻底删除已删除人员（物理删，不可恢复；释放其占用的角色，之后角色管理里可删角色）
 function permanentDeletePerson(row: any) {
+  if (!canRemove.value) return
   Modal.confirm({
     title: '彻底删除人员',
     content: `确认彻底删除「${row.nick_name || row.name}（工号 ${row.job_no}）」？` +
@@ -646,16 +724,16 @@ function resetFilter() {
   gender.value = undefined; postsFilter.value = ''; rolesFilter.value = ''; orderBy.value = ''
   selectedOrgId.value = null; treeCollapsed.value = false
   pageNum.value = 1
-  loadList()
+  if (canView.value) loadList()
 }
 </script>
 
 <template>
   <div class="zy-list-page">
     <!-- 页头行：查询条件左置（对齐组织架构定版布局，无标题无返回） -->
-    <div class="page-header">
+    <div v-if="canView" class="page-header">
       <div class="head-filters">
-        <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" placeholder="搜索工号/姓名/手机号" allow-clear style="width:180px" @press-enter="loadList" /></label>
+        <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" :placeholder="canViewSensitive ? '搜索工号/姓名/手机号' : '搜索工号/姓名'" allow-clear style="width:180px" @press-enter="loadList" /></label>
         <label class="zy-filter-field"><span>状态</span><a-select v-model:value="empStatus" placeholder="状态" allow-clear style="width:110px" @change="loadList">
           <a-select-option value="试用">试用</a-select-option>
           <a-select-option value="在职">在职</a-select-option>
@@ -671,21 +749,20 @@ function resetFilter() {
         </a-select></label>
         <label class="zy-filter-field"><span>岗位</span><a-input v-model:value="postsFilter" placeholder="岗位" allow-clear style="width:110px" @press-enter="loadList" /></label>
         <label class="zy-filter-field"><span>角色</span><a-input v-model:value="rolesFilter" placeholder="角色" allow-clear style="width:110px" @press-enter="loadList" /></label>
-        <a-checkbox v-model:checked="showDeleted" @change="loadList">查看已删除</a-checkbox>
-        <a-checkbox v-model:checked="includeSystem" @change="loadList">含系统账号</a-checkbox>
+        <a-checkbox v-if="canView" v-model:checked="showDeleted" @change="loadList">查看已删除</a-checkbox>
+        <a-checkbox v-if="canView" v-model:checked="includeSystem" @change="loadList">含系统账号</a-checkbox>
       </div>
     </div>
 
     <!-- 按钮行：新增人员（最左）→ 查询 → 重置 …… 导出/导入/列设置（最右） -->
   <div class="filter-bar">
-    <a-button type="primary" @click="openAdd">+ 新增人员</a-button>
-    <a-button type="primary" @click="loadList">查询</a-button>
-    <a-button @click="resetFilter">重置</a-button>
+    <PermissionGate permissions="system:person:add"><a-button type="primary" @click="openAdd">+ 新增人员</a-button></PermissionGate>
+    <PermissionGate permissions="system:person:list"><a-button type="primary" @click="loadList">查询</a-button></PermissionGate>
+    <PermissionGate permissions="system:person:list"><a-button @click="resetFilter">重置</a-button></PermissionGate>
     <div class="filter-spacer"></div>
-    <a-button size="middle" @click="exportCsv">↓ 导出</a-button>
-    <a-button size="middle" @click="($refs.impInput as HTMLInputElement)?.click()">↑ 导入</a-button>
-    <input ref="impInput" type="file" accept=".csv,text/csv" style="display:none" @change="importFile" />
-    <a-dropdown v-model:open="colSetOpen" :trigger="['click']">
+    <PermissionGate :permissions="['system:person:list', 'system:person:export']"><a-button size="middle" @click="exportCsv">↓ 导出</a-button></PermissionGate>
+    <PermissionGate :permissions="['system:person:import', 'system:person:add']"><a-button size="middle" @click="($refs.impInput as HTMLInputElement)?.click()">↑ 导入</a-button><input ref="impInput" type="file" accept=".csv,text/csv" style="display:none" @change="importFile" /></PermissionGate>
+    <a-dropdown v-if="canView" v-model:open="colSetOpen" :trigger="['click']">
       <a-button size="middle">⚙ 列设置</a-button>
       <template #overlay>
         <a-card class="col-set-panel" :body-style="{ padding: '8px 4px' }">
@@ -709,14 +786,13 @@ function resetFilter() {
 
     <div class="org-body" :class="{ 't-collapsed': treeCollapsed }">
       <!-- 左：组织树 -->
-      <div class="org-tree-panel" :class="{ collapsed: treeCollapsed }">
+      <div v-if="canView" class="org-tree-panel" :class="{ collapsed: treeCollapsed }">
         <div class="tree-head">
           <span class="tree-title">组织架构</span>
           <a v-if="selectedOrgId" class="tree-clear" @click="resetFilter">重置</a>
         </div>
         <div class="tree-body">
-          <a-tree
-            v-if="orgNodes.length"
+          <a-tree v-if="orgNodes.length"
             :tree-data="orgNodes"
             :field-names="{ title: 'orgName', key: 'orgId', children: 'children' }"
             block-node
@@ -737,14 +813,15 @@ function resetFilter() {
       </div>
 
       <!-- 收起/展开手柄 -->
-      <button type="button" class="tree-toggle" :class="{ 'at-left': treeCollapsed }" :aria-label="treeCollapsed ? '展开树' : '收起树'" :title="treeCollapsed ? '展开组织树' : '收起组织树'" @click="treeCollapsed = !treeCollapsed" />
+      <button v-if="canView" type="button" class="tree-toggle" :class="{ 'at-left': treeCollapsed }" :aria-label="treeCollapsed ? '展开树' : '收起树'" :title="treeCollapsed ? '展开组织树' : '收起组织树'" @click="treeCollapsed = !treeCollapsed" />
     
 
       <div class="org-main">
 
 
     <!-- 列表（a-table：撑满 + 列间竖线 + 列设置） -->
-    <a-table
+    <a-alert v-if="!canView" type="warning" show-icon message="当前账号没有人员目录查看权限；仍可使用已授权的新增操作。" />
+    <a-table v-else
       :columns="columns"
       :data-source="rows"
       :loading="loading"
@@ -770,15 +847,16 @@ function resetFilter() {
           <!-- 查看已删除时：恢复 + 彻底删除（物理删，释放角色占用）；正常列表：编辑/重置密码/删除 -->
           <div class="ops-btns">
             <template v-if="showDeleted">
-              <a-button type="primary" size="small" @click="restorePerson(record)">恢复</a-button>
-              <a-button danger size="small" @click="permanentDeletePerson(record)">彻底删除</a-button>
+              <PermissionGate permissions="system:person:edit"><a-button type="primary" size="small" @click="restorePerson(record)">恢复</a-button></PermissionGate>
+              <PermissionGate permissions="system:person:remove"><a-button danger size="small" @click="permanentDeletePerson(record)">彻底删除</a-button></PermissionGate>
             </template>
             <template v-else>
-              <a-button type="primary" size="small" @click="openEdit(record)">编辑</a-button>
-              <a-button v-if="can('system:person:categoryScope')" size="small"
-                @click="categoryScopePerson = { id: record.user_id_text, name: record.name }">分类权限</a-button>
-              <a-button v-if="can('system:person:resetPwd')" size="small" @click="resetPwd(record)">重置密码</a-button>
-              <a-button danger size="small" @click="removePerson(record)">删除</a-button>
+              <PermissionGate permissions="system:person:edit"><a-button type="primary" size="small" @click="openEdit(record)">编辑</a-button></PermissionGate>
+              <a-button v-if="!canEdit" size="small" @click="openView(record)">查看</a-button>
+              <PermissionGate permissions="system:person:categoryScope"><a-button size="small"
+                @click="categoryScopePerson = { id: record.user_id_text, name: record.name }">分类权限</a-button></PermissionGate>
+              <PermissionGate permissions="system:person:resetPwd"><a-button size="small" @click="resetPwd(record)">重置密码</a-button></PermissionGate>
+              <PermissionGate permissions="system:person:remove"><a-button danger size="small" @click="removePerson(record)">删除</a-button></PermissionGate>
             </template>
           </div>
         </template>
@@ -789,6 +867,42 @@ function resetFilter() {
 
     <PersonCategoryScope v-if="categoryScopePerson" :user-id="categoryScopePerson.id"
       :name="categoryScopePerson.name" @close="categoryScopePerson = undefined" />
+
+    <a-modal v-model:open="detailVisible" title="查看人员" width="820px" :footer="null">
+      <a-alert v-if="detailData.sensitiveFieldsMasked" type="info" show-icon message="敏感字段已隐藏；查看或编辑敏感信息需单独授权。" style="margin-bottom: 16px" />
+      <a-descriptions bordered size="small" :column="2">
+        <a-descriptions-item label="工号">{{ detailValue('user_name') }}</a-descriptions-item>
+        <a-descriptions-item label="姓名">{{ detailValue('nick_name') }}</a-descriptions-item>
+        <a-descriptions-item label="性别">{{ detailValue('gender') === '1' ? '男' : detailValue('gender') === '2' ? '女' : '—' }}</a-descriptions-item>
+        <a-descriptions-item label="手机号">{{ detailValue('phone_number') }}</a-descriptions-item>
+        <a-descriptions-item label="邮箱">{{ detailValue('email') }}</a-descriptions-item>
+        <a-descriptions-item label="组织">{{ detailValue('org_name') }}</a-descriptions-item>
+        <a-descriptions-item label="岗位">{{ (detailData.postIds || []).map(postNameById).join('、') || '—' }}</a-descriptions-item>
+        <a-descriptions-item label="角色">{{ (detailData.roleIds || []).map(roleNameById).join('、') || '—' }}</a-descriptions-item>
+        <a-descriptions-item label="业务职责">{{ (detailData.businessDuties || []).join('、') || '—' }}</a-descriptions-item>
+        <a-descriptions-item label="婚姻状况">{{ detailValue('marital_status') }}</a-descriptions-item>
+        <a-descriptions-item label="证件类型">{{ detailValue('cert_type') }}</a-descriptions-item>
+        <a-descriptions-item label="证件号码">{{ detailValue('cert_no') }}</a-descriptions-item>
+        <a-descriptions-item label="民族">{{ detailValue('nation') }}</a-descriptions-item>
+        <a-descriptions-item label="出生日期">{{ detailValue('birth_date') }}</a-descriptions-item>
+        <a-descriptions-item label="学历">{{ detailValue('education') }}</a-descriptions-item>
+        <a-descriptions-item label="毕业院校">{{ detailValue('graduate_school') }}</a-descriptions-item>
+        <a-descriptions-item label="籍贯">{{ detailValue('native_place') }}</a-descriptions-item>
+        <a-descriptions-item label="详细地址">{{ detailValue('address') }}</a-descriptions-item>
+        <a-descriptions-item label="证件到期日">{{ detailValue('cert_expire_date') }}</a-descriptions-item>
+        <a-descriptions-item label="入职日期">{{ detailValue('hire_date') }}</a-descriptions-item>
+        <a-descriptions-item label="员工性质">{{ detailValue('emp_type') }}</a-descriptions-item>
+        <a-descriptions-item label="在职状态">{{ detailValue('emp_status') }}</a-descriptions-item>
+        <a-descriptions-item label="员工卡">{{ detailValue('card_no') }}</a-descriptions-item>
+        <a-descriptions-item label="离职日期">{{ detailValue('leave_date') }}</a-descriptions-item>
+        <a-descriptions-item label="银行卡号">{{ detailValue('bank_card_no') }}</a-descriptions-item>
+        <a-descriptions-item label="社保金额">{{ detailValue('social_amount') }}</a-descriptions-item>
+        <a-descriptions-item label="社保补助">{{ detailValue('social_subsidy') }}</a-descriptions-item>
+        <a-descriptions-item label="商业保险">{{ detailValue('commercial_type') }}</a-descriptions-item>
+        <a-descriptions-item label="钉钉号">{{ detailValue('dingtalk_account') }}</a-descriptions-item>
+        <a-descriptions-item label="备注" :span="2">{{ detailValue('remark') }}</a-descriptions-item>
+      </a-descriptions>
+    </a-modal>
 
     <!-- 新增/编辑（a-modal + a-form 校验/分组） -->
     <a-modal
@@ -803,6 +917,9 @@ function resetFilter() {
       cancel-text="取消"
       @ok="save"
     >
+      <a-alert v-if="!canViewSensitive && !canEditSensitive" type="info" show-icon message="敏感信息当前已隐藏，且没有敏感信息编辑权限；敏感字段不可查看、不可修改。" style="margin-bottom: 12px" />
+      <a-alert v-else-if="isEdit && !canViewSensitive && canEditSensitive" type="info" show-icon message="当前没有敏感信息查看权限；敏感字段现值已隐藏，本次未修改的字段会保留原值。" style="margin-bottom: 12px" />
+      <a-alert v-else-if="!canEditSensitive" type="info" show-icon message="敏感信息编辑权限未授权，敏感字段为只读。" style="margin-bottom: 12px" />
       <a-form ref="formRef" :model="form" :rules="rules" layout="vertical">
         <!-- 基本信息 -->
         <a-tabs v-model:activeKey="activeTab" class="person-tabs">
@@ -812,19 +929,19 @@ function resetFilter() {
           <a-col :span="8"><a-form-item label="姓名" name="name"><a-input v-model:value="form.name" placeholder="请输入" /></a-form-item></a-col>
           <a-col v-if="!isEdit" :span="8"><a-form-item label="登录密码"><a-input v-model:value="form.password" type="password" placeholder="留空需在创建后重置密码" autocomplete="new-password" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="性别"><a-select v-model:value="form.gender"><a-select-option value="1">男</a-select-option><a-select-option value="2">女</a-select-option></a-select></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="婚姻状况"><a-select v-model:value="form.ext.maritalStatus" allow-clear><a-select-option value="">请选择</a-select-option><a-select-option value="未婚">未婚</a-select-option><a-select-option value="已婚">已婚</a-select-option><a-select-option value="离异">离异</a-select-option></a-select></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="证件类型"><a-select v-model:value="form.ext.certType"><a-select-option value="身份证">身份证</a-select-option><a-select-option value="护照">护照</a-select-option><a-select-option value="其他">其他</a-select-option></a-select></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="证件号码"><a-input v-model:value="form.ext.certNo" placeholder="请输入" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="民族"><a-input v-model:value="form.ext.nation" placeholder="请输入" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="婚姻状况"><a-select v-model:value="form.ext.maritalStatus" :disabled="!canEditSensitive" allow-clear @update:value="markSensitiveDirty('ext.maritalStatus')"><a-select-option value="">请选择</a-select-option><a-select-option value="未婚">未婚</a-select-option><a-select-option value="已婚">已婚</a-select-option><a-select-option value="离异">离异</a-select-option></a-select></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="证件类型"><a-select v-model:value="form.ext.certType" :disabled="!canEditSensitive" @update:value="markSensitiveDirty('ext.certType')"><a-select-option value="身份证">身份证</a-select-option><a-select-option value="护照">护照</a-select-option><a-select-option value="其他">其他</a-select-option></a-select></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="证件号码"><a-input v-model:value="form.ext.certNo" :disabled="!canEditSensitive" placeholder="请输入" @update:value="markSensitiveDirty('ext.certNo')" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="民族"><a-input v-model:value="form.ext.nation" :disabled="!canEditSensitive" placeholder="请输入" @update:value="markSensitiveDirty('ext.nation')" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="学历"><a-select v-model:value="form.ext.education" allow-clear><a-select-option value="">请选择</a-select-option><a-select-option value="初中">初中</a-select-option><a-select-option value="高中">高中</a-select-option><a-select-option value="中专">中专</a-select-option><a-select-option value="大专">大专</a-select-option><a-select-option value="本科">本科</a-select-option></a-select></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="出生日期"><a-input v-model:value="form.ext.birthDate" type="date" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="出生日期"><a-input v-model:value="form.ext.birthDate" :disabled="!canEditSensitive" type="date" @update:value="markSensitiveDirty('ext.birthDate')" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="毕业院校"><a-input v-model:value="form.ext.graduateSchool" placeholder="请输入" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="籍贯"><a-input v-model:value="form.ext.nativePlace" placeholder="请输入" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="证件到期日"><a-input v-model:value="form.ext.certExpireDate" type="date" /></a-form-item></a-col>
-          <a-col :span="16"><a-form-item label="详细地址"><a-input v-model:value="form.ext.address" placeholder="请输入" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="手机号(登录)"><a-input v-model:value="form.phoneNumber" :maxlength="11" placeholder="11位，第二登录标识" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="籍贯"><a-input v-model:value="form.ext.nativePlace" :disabled="!canEditSensitive" placeholder="请输入" @update:value="markSensitiveDirty('ext.nativePlace')" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="证件到期日"><a-input v-model:value="form.ext.certExpireDate" :disabled="!canEditSensitive" type="date" @update:value="markSensitiveDirty('ext.certExpireDate')" /></a-form-item></a-col>
+          <a-col :span="16"><a-form-item label="详细地址"><a-input v-model:value="form.ext.address" :disabled="!canEditSensitive" placeholder="请输入" @update:value="markSensitiveDirty('ext.address')" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="手机号(登录)"><a-input v-model:value="form.phoneNumber" :disabled="!canEditSensitive" :maxlength="11" placeholder="11位，第二登录标识" @update:value="markSensitiveDirty('phoneNumber')" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="钉钉号"><a-input v-model:value="form.ext.dingTalkAccount" :maxlength="128" allow-clear placeholder="请输入钉钉号（选填）" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="邮箱"><a-input v-model:value="form.email" placeholder="请输入" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="邮箱"><a-input v-model:value="form.email" :disabled="!canEditSensitive" placeholder="请输入" @update:value="markSensitiveDirty('email')" /></a-form-item></a-col>
           <a-col :span="24"><a-form-item label="备注"><a-input v-model:value="form.remark" placeholder="请输入" /></a-form-item></a-col>
         </a-row>
         </a-tab-pane>
@@ -867,7 +984,7 @@ function resetFilter() {
 
         <a-tab-pane key="contract" tab="合同薪酬">
         <a-row :gutter="12">
-          <a-col :span="8"><a-form-item label="银行卡号"><a-input v-model:value="form.ext.bankCardNo" placeholder="敏感，脱敏" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="银行卡号"><a-input v-model:value="form.ext.bankCardNo" :disabled="!canEditSensitive" placeholder="敏感，脱敏" @update:value="markSensitiveDirty('ext.bankCardNo')" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="签约主体"><a-input v-model:value="form.ext.signEntity" placeholder="合同签约公司" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="合同年限"><a-input-number v-model:value="form.ext.contractYears" :min="0" style="width:100%" placeholder="年" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="合同签订日期"><a-input v-model:value="form.ext.contractStart" type="date" /></a-form-item></a-col>
@@ -877,12 +994,12 @@ function resetFilter() {
 
         <a-tab-pane key="social" tab="社保保险登记">
         <a-row :gutter="12">
-          <a-col :span="8"><a-form-item label="是否缴纳社保"><a-select v-model:value="form.ext.hasSocial"><a-select-option value="0">否</a-select-option><a-select-option value="1">是</a-select-option></a-select></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="社保缴纳金额(元/月)"><a-input-number v-model:value="form.ext.socialAmount" :min="0" style="width:100%" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="社保补助(元/月)"><a-input-number v-model:value="form.ext.socialSubsidy" :min="0" style="width:100%" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="是否缴纳商业险"><a-select v-model:value="form.ext.hasCommercial"><a-select-option value="0">否</a-select-option><a-select-option value="1">是</a-select-option></a-select></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="商业险种"><a-input v-model:value="form.ext.commercialType" placeholder="如 意外险/雇主责任险" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="社保核对日期"><a-input v-model:value="form.ext.socialCheckDate" type="date" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="是否缴纳社保"><a-select v-model:value="form.ext.hasSocial" :disabled="!canEditSensitive" @update:value="markSensitiveDirty('ext.hasSocial')"><a-select-option value="0">否</a-select-option><a-select-option value="1">是</a-select-option></a-select></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="社保缴纳金额(元/月)"><a-input-number v-model:value="form.ext.socialAmount" :disabled="!canEditSensitive" :min="0" style="width:100%" @update:value="markSensitiveDirty('ext.socialAmount')" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="社保补助(元/月)"><a-input-number v-model:value="form.ext.socialSubsidy" :disabled="!canEditSensitive" :min="0" style="width:100%" @update:value="markSensitiveDirty('ext.socialSubsidy')" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="是否缴纳商业险"><a-select v-model:value="form.ext.hasCommercial" :disabled="!canEditSensitive" @update:value="markSensitiveDirty('ext.hasCommercial')"><a-select-option value="0">否</a-select-option><a-select-option value="1">是</a-select-option></a-select></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="商业险种"><a-input v-model:value="form.ext.commercialType" :disabled="!canEditSensitive" placeholder="如 意外险/雇主责任险" @update:value="markSensitiveDirty('ext.commercialType')" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="社保核对日期"><a-input v-model:value="form.ext.socialCheckDate" :disabled="!canEditSensitive" type="date" @update:value="markSensitiveDirty('ext.socialCheckDate')" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="是否住宿(只登记)"><a-select v-model:value="form.ext.isDorm"><a-select-option value="0">否</a-select-option><a-select-option value="1">是</a-select-option></a-select></a-form-item></a-col>
         </a-row>
         </a-tab-pane>

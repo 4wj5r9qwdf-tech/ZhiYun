@@ -19,7 +19,7 @@
 import { parseCsv } from './csv'
 export type WarehouseImportSource = { warehouse_id: string; warehouse_code: string; status: string }
 export type LocationImportSource = { location_id: string; warehouse_id: string; parent_location_id?: string | null; location_level: number; location_code: string; location_status: string; external_location_code?: string | null }
-export type LocationPayload = { warehouseId: string; parentLocationId?: string; locationLevel: number; locationCode: string; locationName: string; locationStatus: string; remark: string; agvReachable: boolean; capacityLimit?: string; capacityUnit: string; externalLocationCode: string; entrySource: string }
+export type LocationPayload = { warehouseId: string; parentLocationId?: string; locationLevel: number; locationCode: string; locationName: string; locationStatus: string; remark: string; agvReachable: boolean; capacityLimit?: string; capacityUnit: string; externalLocationCode: string }
 export type LocationImportRow = { line: number; code: string; name: string; error: string; warehouseCode: string; zoneCode: string; rackCode: string; source: string[]; payload?: LocationPayload; outcome: 'pending' | 'success' | 'failed' }
 const names: Record<number, string> = { 1: '库区', 2: '货架', 3: '货位' }
 export function importHeaders(level: number): string[] {
@@ -76,7 +76,7 @@ export function prepareLocationImport(text: string, level: number, warehouses: W
       if (seenExternal.has(key) || locations.some(item => item.warehouse_id === warehouse.warehouse_id && normalized(item.external_location_code || '') === normalized(external))) errors.push('外部位置映射码已存在或在文件中重复')
       seenExternal.add(key)
     }
-    const payload: LocationPayload = { warehouseId: warehouse?.warehouse_id || '', parentLocationId: level === 3 ? rack?.location_id : zone?.location_id, locationLevel: level, locationCode: code, locationName: name, locationStatus: status || 'active', remark: get('备注'), agvReachable: ['是', '可达'].includes(reachable), capacityLimit: capacity, capacityUnit: get('容量单位'), externalLocationCode: external, entrySource: 'csv_import' }
+    const payload: LocationPayload = { warehouseId: warehouse?.warehouse_id || '', parentLocationId: level === 3 ? rack?.location_id : zone?.location_id, locationLevel: level, locationCode: code, locationName: name, locationStatus: status || 'active', remark: get('备注'), agvReachable: ['是', '可达'].includes(reachable), capacityLimit: capacity, capacityUnit: get('容量单位'), externalLocationCode: external }
     return { line: record.line, code, name, error: errors.join('；'), warehouseCode: get('仓库编码'), zoneCode: get('库区编码'), rackCode: get('货架编码'), source: record.fields, payload, outcome: 'pending' as const }
   })
   return { headers, rows }

@@ -51,7 +51,7 @@ public class CountryRegionController {
     @SaCheckLogin
     @GetMapping("/options")
     public R<List<Map<String, Object>>> options() {
-        return R.ok(jdbc.queryForList("SELECT country_code,name_zh,name_en,status FROM sys_country_region ORDER BY CASE WHEN country_code='CN' THEN 0 ELSE 1 END,name_zh,country_code"));
+        return R.ok(jdbc.queryForList("SELECT country_code,name_zh,name_en,status FROM sys_country_region WHERE del_flag='0' ORDER BY CASE WHEN country_code='CN' THEN 0 ELSE 1 END,name_zh,country_code"));
     }
 
     /** 基础资料管理页读取完整目录；搜索在客户端对小规模基础资料进行。 */
@@ -87,7 +87,7 @@ public class CountryRegionController {
         String error = validateNames(zh, en);
         if (error != null) return R.fail(error);
         var auditBefore = auditSnapshot(code,true);
-        if (jdbc.update("UPDATE sys_country_region SET name_zh=?,name_en=?,update_by=?,update_time=now() WHERE country_code=?", zh, en, LoginHelper.getUserId(), code) == 0) return R.fail("国家/地区不存在");
+        if (jdbc.update("UPDATE sys_country_region SET name_zh=?,name_en=?,update_by=?,update_time=now() WHERE country_code=? AND del_flag='0'", zh, en, LoginHelper.getUserId(), code) == 0) return R.fail("国家/地区不存在");
         BusinessAudit.record("修改国家或地区",code,"名称",auditBefore,auditSnapshot(code,false));
         return R.ok();
     }
@@ -101,8 +101,35 @@ public class CountryRegionController {
         String status = value(body, "status");
         if (!Set.of("0", "1").contains(status)) return R.fail("状态无效");
         var auditBefore = auditSnapshot(code,true);
-        if (jdbc.update("UPDATE sys_country_region SET status=?,update_by=?,update_time=now() WHERE country_code=?", status, LoginHelper.getUserId(), code) == 0) return R.fail("国家/地区不存在");
+        if (jdbc.update("UPDATE sys_country_region SET status=?,update_by=?,update_time=now() WHERE country_code=? AND del_flag='0'", status, LoginHelper.getUserId(), code) == 0) return R.fail("国家/地区不存在");
         BusinessAudit.record("变更国家或地区状态",code,"名称",auditBefore,auditSnapshot(code,false));
+        return R.ok();
+    }
+
+    /** 删除前锁定国家、检查业务引用与下级地区；软删除保证初始化不会恢复被删除记录。 */
+    @SaCheckPermission("system:country:remove")
+    @Log(title="删除国家地区", businessType=BusinessType.DELETE)
+    @org.springframework.transaction.annotation.Transactional(rollbackFor=Exception.class)
+    @DeleteMapping("/{code}")
+    public R<Void> delete(@PathVariable String code) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(1765012201)",Object.class);
+        var countries=jdbc.queryForList("SELECT name_zh,name_en,status FROM sys_country_region WHERE country_code=? AND del_flag='0' FOR UPDATE",code);
+        if(countries.isEmpty()) return R.fail("国家/地区不存在");
+        var country=countries.getFirst();
+        // 旧地址可能只存名称；匹配到的历史值同样阻止删除，避免引用丢失。
+        Boolean used=jdbc.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM customer_master WHERE country_region_code=? OR (nullif(btrim(country_region_code),'') IS NULL AND nullif(lower(btrim(country_region)),'') IN (lower(nullif(?,'')),lower(nullif(?,'')))))
+                OR EXISTS(SELECT 1 FROM customer_address WHERE country_region_code=? OR (nullif(btrim(country_region_code),'') IS NULL AND nullif(lower(btrim(country_region)),'') IN (lower(nullif(?,'')),lower(nullif(?,'')))))
+            """,Boolean.class,code,country.get("name_zh"),country.get("name_en"),code,country.get("name_zh"),country.get("name_en"));
+        if(Boolean.TRUE.equals(used)) return R.fail("该国家/地区已被客户或地址使用，请先处理引用");
+        // 行政区表尚未迁移的环境也可独立使用国家删除功能。
+        String regionTable=jdbc.queryForObject("SELECT to_regclass('public.sys_administrative_region')::text",String.class);
+        if(regionTable!=null && Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM sys_administrative_region WHERE country_code=?)",Boolean.class,code))) return R.fail("该国家/地区存在下级行政区，请先处理下级地区");
+        // 客户订单的目的地区域保存在单据快照中，删除前检查其结构化编码。
+        if(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM biz_customer_order WHERE jsonb_path_exists(document, '$.**.destinationRegion ? (@.countryCode == $country)'::jsonpath, jsonb_build_object('country',?::text)))",Boolean.class,code))) return R.fail("该国家/地区已被订单引用，不能删除");
+        var before=auditSnapshot(code,false);
+        jdbc.update("UPDATE sys_country_region SET del_flag='1',update_by=?,update_time=now() WHERE country_code=?",LoginHelper.getUserId(),code);
+        BusinessAudit.record("删除国家或地区",code,"名称",before,Map.of());
         return R.ok();
     }
 

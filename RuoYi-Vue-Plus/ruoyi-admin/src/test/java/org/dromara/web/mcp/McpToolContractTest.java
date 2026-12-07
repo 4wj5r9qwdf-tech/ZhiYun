@@ -11,12 +11,12 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-29
- * 修改标记：ZY-ERP-20261121-MCP调用前置契约；ZY-ERP-20261127-登记部件资料工具并校验数量与写确认契约；ZY-ERP-20261129-登记裁片资料工具
- * 最近测试时间：2026-11-29
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261201-基础目录新增编辑删除权限契约
+ * 最近测试时间：2026-12-01
  * 测试人员：Codex（开发自测）
- * 测试状态：MCP 工具契约测试通过，共10项；仅验证静态注解契约，不代表运行服务中的认证工具发现或业务读写
- * 测试范围与记录位置：全部写工具确认描述、款式/审批/分类契约、部件及裁片资料工具注册；Maven Surefire 报告
+ * 测试状态：MCP 工具契约测试通过，共11项；仅验证静态注解契约，不代表运行服务中的认证工具发现或业务读写
+ * 测试范围与记录位置：全部写工具确认描述、款式/审批/分类契约、三类基础资料操作权限与只读分类；Maven Surefire 报告
  */
 package org.dromara.web.mcp;
 
@@ -57,6 +57,7 @@ class McpToolContractTest {
         StyleMcpTools.class,
         WarehouseMcpTools.class,
         StyleCutCatalogMcpTools.class,
+        StyleCutTypeMcpTools.class,
         StyleCutPieceMcpTools.class,
         McpDemoServerTool.class
     );
@@ -100,7 +101,7 @@ class McpToolContractTest {
     /** Optional string parameters use a non-null MCP schema; their descriptions must not promise that JSON null is accepted. */
     @Test
     void styleCatalogOptionalStringsMustNotAdvertiseJsonNullAsAnAcceptedValue() {
-        for (Class<?> toolClass : List.of(StyleCutCatalogMcpTools.class, StyleCutPieceMcpTools.class)) {
+        for (Class<?> toolClass : List.of(StyleCutCatalogMcpTools.class, StyleCutTypeMcpTools.class, StyleCutPieceMcpTools.class)) {
             for (Method method : toolClass.getDeclaredMethods()) {
                 if (method.getAnnotation(McpTool.class) == null) continue;
                 for (Parameter parameter : method.getParameters()) {
@@ -131,7 +132,7 @@ class McpToolContractTest {
                 assertEquals(true, names.add(tool.name()), "Duplicate MCP tool name: " + tool.name());
             }
         }
-        assertEquals(173, annotatedMethods, "Update the expected tool total when MCP registration intentionally changes");
+        assertEquals(179, annotatedMethods, "Update the expected tool total when MCP registration intentionally changes");
     }
 
     /** 款式写工具须声明调用前展示实际目标和影响并取得本次确认。 / Style write tools must require a pre-call review and one-time employee confirmation. */
@@ -181,7 +182,8 @@ class McpToolContractTest {
         assertTrue(tool.description().contains("调用前"));
         assertTrue(tool.description().contains("完整规格、用料规则和版本变化"));
         assertTrue(tool.description().contains("保存草稿"));
-        assertTrue(tool.description().contains("发布必须另行明确确认并设置 release=true"));
+        assertTrue(tool.description().contains("审核须调用 style_bom_review 并另行明确确认"));
+        assertNotNull(findTool("style_bom_review"));
     }
 
     /** 设置绑定必须从列表选择 flowCode；解除绑定只依赖业务类型且禁止解除反审核流程。 / Set and remove bindings have distinct inputs and prerequisites. */
@@ -195,7 +197,7 @@ class McpToolContractTest {
         assertTrue(set.description().contains("flowCode"));
         assertTrue(remove.description().contains("approval_binding_list"));
         assertTrue(remove.description().contains("不需要 flowCode"));
-        assertTrue(remove.description().contains("反审核流程不允许解绑"));
+        assertTrue(remove.description().contains("审核或反审核流程绑定"));
     }
 
     /** 确认代码目录中已实现的物料、人员及通用分类写工具，避免把权限过滤误报为功能缺失。 / Keep backend registration distinct from a permission-filtered runtime catalog. */
@@ -208,10 +210,52 @@ class McpToolContractTest {
             "component_catalog_set_status", "component_catalog_delete", "component_code_rule_get", "component_code_rule_set")) {
             assertNotNull(findTool(name), "Expected backend MCP registration for " + name);
         }
+        for (String name : List.of("cut_type_catalog_list", "cut_type_catalog_create", "cut_type_catalog_update",
+            "cut_type_catalog_set_status", "cut_type_catalog_delete")) {
+            assertNotNull(findTool(name), "Expected backend MCP registration for " + name);
+        }
         for (String name : List.of("pattern_piece_catalog_list", "pattern_piece_catalog_create", "pattern_piece_catalog_update",
             "pattern_piece_catalog_set_status", "pattern_piece_catalog_delete", "pattern_piece_code_rule_get", "pattern_piece_code_rule_set")) {
             assertNotNull(findTool(name), "Expected backend MCP registration for " + name);
         }
+    }
+
+    /** 三类基础目录的新增、编辑/启停和删除使用不同权限码；所有 MCP 写动作都要求逐次确认。 */
+    @Test
+    void catalogToolsUseSeparateAddEditRemovePermissions() {
+        for (String[] catalog : List.of(
+            new String[] {"component", "component_catalog"},
+            new String[] {"cut-type", "cut_type_catalog"},
+            new String[] {"pattern-piece", "pattern_piece_catalog"})) {
+            String scope = "rd:" + catalog[0] + ":";
+            String toolPrefix = catalog[1];
+            McpTool list = findTool(toolPrefix + "_list");
+            assertNotNull(list);
+            assertTrue(list.description().contains(scope + "list"));
+            assertTrue(SnailAiMcpToolPolicy.isReadOnlyName(list.name()));
+
+            assertCatalogWritePermission(toolPrefix + "_create", scope, "add");
+            assertCatalogWritePermission(toolPrefix + "_update", scope, "edit");
+            assertCatalogWritePermission(toolPrefix + "_set_status", scope, "edit");
+            assertCatalogWritePermission(toolPrefix + "_delete", scope, "remove");
+        }
+    }
+
+    private static void assertCatalogWritePermission(String name, String permissionScope, String operation) {
+        McpTool tool = findTool(name);
+        assertNotNull(tool, "Missing MCP tool " + name);
+        String operationPermission = permissionScope + operation;
+        assertTrue(tool.description().contains(permissionScope + "list"), name);
+        assertTrue(tool.description().contains(operationPermission), name);
+        for (String otherOperation : List.of("add", "edit", "remove")) {
+            if (!otherOperation.equals(operation)) {
+                assertFalse(tool.description().contains(permissionScope + otherOperation), name);
+            }
+        }
+        assertTrue(tool.description().contains("调用前"), name);
+        assertTrue(tool.description().contains("展示"), name);
+        assertTrue(tool.description().contains("本次明确确认"), name);
+        assertFalse(SnailAiMcpToolPolicy.isReadOnlyName(name), name);
     }
 
     /** 客户分类查询工具须指出通用分类树维护入口及独立权限边界。 / Explain that customer taxonomy maintenance uses the generic category tools and separate permissions. */

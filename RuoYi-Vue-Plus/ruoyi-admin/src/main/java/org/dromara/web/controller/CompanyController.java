@@ -95,7 +95,8 @@ public class CompanyController {
     /**
      * 查询公司详情。
      */
-    @SaCheckPermission("system:company:query")
+    // 列表查看权限涵盖详情；兼容原先只授予 query 的调用方。
+    @SaCheckPermission(value = {"system:company:list", "system:company:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/{companyId}")
     public R<Map<String, Object>> getInfo(@PathVariable Long companyId) {
         Map<String, Object> row = jdbcTemplate.queryForMap(
@@ -118,6 +119,8 @@ public class CompanyController {
     @PostMapping
     public R<Void> add(@RequestBody Map<String, Object> body) {
         boolean makeDefault = "1".equals(body.get("isDefault"));
+        // 新增时切换默认公司会影响既有公司，必须与独立设置默认入口一致校验编辑权限。
+        if (makeDefault) cn.dev33.satoken.stp.StpUtil.checkPermission("system:company:edit");
         if (makeDefault) lockDefaultSwitch();
         var previousDefaults = makeDefault ? defaultCompanies() : null;        Long companyId = System.currentTimeMillis();
         jdbcTemplate.update(

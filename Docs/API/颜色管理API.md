@@ -30,6 +30,8 @@ AI辅助工具：Codex（智能体）
 | 方法与路径 | 用途 | 权限 | 幂等/副作用/前置 |
 |---|---|---|---|
 | GET `/system/color/list` | 管理目录全量查询 | `system:color:list` | 只读；页面在完整结果集筛选分页 |
+| GET `/system/color/export` | 导出数据源 | `system:color:list` 与 `system:color:export` | 返回完整目录供页面按当前筛选生成 CSV；记录导出操作；开发中，待账号验证 |
+| POST `/system/color/import` | 导入一行颜色 | `system:color:import` 与 `system:color:add` | 每行独立校验及写入，非幂等，记录新增审计；请求字段同新增，开发中，待账号验证 |
 | GET `/system/color/options` | 业务颜色选项，包含停用项和 `selectable` | 已登录 | 只读；停用项仅用于历史显示，不可新选 |
 | GET `/system/color/next-code` | 获取下一条颜色编码建议 | `system:color:add` | 只读预览；自动生成关闭时返回空编码；保存仍由服务端重新分配未修改的建议 |
 | POST `/system/color` | 新增颜色 | `system:color:add` | 非幂等；写档案与业务审计；编码/名称唯一；智能体须先确认 |

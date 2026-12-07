@@ -1,7 +1,7 @@
 <!--
 文件用途：款式 BOM 的 REST、MCP 字段契约及调用边界
 文件版本：1.1.0
-功能目的：使员工与智能体准确提交款式 BOM 草稿、完整规则和发布请求。
+功能目的：使员工与智能体准确提交款式 BOM 草稿、完整规则和审核请求。
 设计思路：以服务端保存 DTO 和校验逻辑为依据，逐字段定义类型、空值、来源、约束和示例。
 实现方法：按 REST 请求、MCP 包装、根字段、规则明细和调用示例分层维护，并与对应 Skill 对齐。
 依赖与引用：Docs/规范/API文档规范.md；Docs/Skills/款式BOM/SKILL.md；StyleBomController.java；StyleBomMcpTools.java
@@ -16,7 +16,7 @@ AI辅助工具：Codex（智能体）
 -->
 # 款式 BOM API
 
-一期已于 2026-11-13 通过用户验收。路径前缀为 `/rd/style-bom`。请求使用当前员工身份，ID 使用正十进制字符串以避免 bigint 精度丢失。查询需要 `rd:bom:list`，生成建议单号、保存和发布还需要 `rd:bom:edit`。
+一期已于 2026-11-13 通过用户验收。路径前缀为 `/rd/style-bom`。请求使用当前员工身份，ID 使用正十进制字符串以避免 bigint 精度丢失。查询需要 `rd:bom:list`，生成建议单号及新增草稿需要 `rd:bom:add`，编辑草稿需要 `rd:bom:edit`；审核已保存草稿需要 `rd:bom:review`。历史数据库状态 `released` 表示已审核。
 
 输入精度边界最近核对于 2026-11-21。
 
@@ -29,7 +29,8 @@ AI辅助工具：Codex（智能体）
 | GET /next-code | 取得可编辑的建议单号 |
 | GET /{id} | 读取单据、完整规则和 revision |
 | GET /material/{id}/colors | 查询可用物料颜色 |
-| POST / | 保存草稿或发布，返回 BOM ID |
+| POST / | 保存草稿，返回 BOM ID；`release=true` 不再接受 |
+| POST /{id}/review | 传入最新 `revision`，审核已保存草稿 |
 | GET /{id}/coverage | 核对有效颜色尺码的用料覆盖 |
 | GET /{id}/preview | 用量试算，传 count；单款按适用规格传 colorId、sizeId，套装传 setSpecId |
 
@@ -43,7 +44,7 @@ AI辅助工具：Codex（智能体）
 
 | 字段路径 | JSON 类型/示例 | 必填与省略 | `null` / 空值行为 | 用法、约束与来源 |
 |---|---|---|---|---|
-| `id` | string，`"123456789012345679"` | 新建省略；编辑必填 | `null` 与省略相同，表示新建；`""`/纯空格也会被转成 `null`，因此会创建新单；非空值须为 ID 字符串 | 编辑时从 `style_bom_list`/`style_bom_detail` 复制草稿 ID；已发布版本不可覆盖。新建不要传 `id` |
+| `id` | string，`"123456789012345679"` | 新建省略；编辑必填 | `null` 与省略相同，表示新建；`""`/纯空格也会被转成 `null`，因此会创建新单；非空值须为 ID 字符串 | 编辑时从 `style_bom_list`/`style_bom_detail` 复制草稿 ID；已审核版本不可覆盖。新建不要传 `id` |
 | `styleId` | string，`"123456789012345678"` | 必填 | `null`、省略、`""`/纯空格最终均拒绝 | 从 `style_list` 或 BOM 款式选项复制有权访问的款式 ID；决定单款/套装规则归属 |
 | `preparerId` | string，`"223456789012345678"` | 可选 | 省略、`null`、`""`/纯空格最终均使用当前登录员工 | 传入时须指向在职员工；ID 从人员查询结果复制 |
 | `revision` | string，`"2026-11-21 10:30:00.123"` | 新建省略；编辑必填 | 新建可省略或 `null`；编辑传 `null`/空串会触发版本不匹配；该字段是 String，不会把空串转换为 `null` | 编辑时复制最新详情中的 revision；草稿变化后必须重新读取 |
@@ -52,8 +53,8 @@ AI辅助工具：Codex（智能体）
 | `version` | integer，`2` | 新建可选；编辑可选 | 新建省略/`null`/`""` 表示自动分配；编辑省略/`null`/`""` 保留当前版本 | 必须为 1 至 2147483647 的整数，并且同一款式下唯一 |
 | `suggestedVersion` | integer，`2` | 可选，仅用于新建建议值比较 | 省略/`null`/`""` 不参与比较 | 新建时 `version` 省略或等于建议值，服务端锁内重新分配版本号；编辑时不用于自动重分配 |
 | `remark` | string，`"春季基础用料"` | 可选 | 省略、`null` 或空串均保存为空字符串；纯空格 trim 后为空 | 首尾去空格，最多 500 字符，作为版本说明 |
-| `rules` | array，`[{"slot":"主面料"}]` | 必填 | `null`/省略拒绝；`[]` 可保存空草稿，但会清空现有草稿全部规则；发布时必须至少有一条有效规则 | 最多 1000 行；这是最终全量集合，不是增量补丁。数组元素结构见下表 |
-| `release` | boolean，`false` | 可选 | 省略、`null`、`""`、纯空格、`false` 均保存草稿；`true` 执行发布 | 发布前检查所有适用颜色尺码/套装规格覆盖；发布后不可修改。MCP 发布须另行展示发布影响并取得本次明确确认 |
+| `rules` | array，`[{"slot":"主面料"}]` | 必填 | `null`/省略拒绝；`[]` 可保存空草稿，但会清空现有草稿全部规则；审核时必须至少有一条有效规则 | 最多 1000 行；这是最终全量集合，不是增量补丁。数组元素结构见下表 |
+| `release` | boolean，`false` | 可选 | 省略、`null`、`false` 保存草稿；`true` 拒绝 | 审核须通过独立接口，基于已保存草稿检查规格覆盖 |
 
 ### 查询参数
 
@@ -166,48 +167,13 @@ AI辅助工具：Codex（智能体）
 }
 ```
 
-### 编辑草稿并发布
+### 审核已保存草稿
 
-以下是完整 MCP arguments 示例。`id`、`revision`、`preparerId`、`styleId`、`bomCode`、`remark` 和规则关联 ID 均须从当前员工最新详情/选项复制；`version` 省略表示保留当前版本。只有完成覆盖检查并另行取得发布确认后，才可传 `release:true`。
-
-```json
-{
-  "name": "style_bom_save",
-  "arguments": {
-    "body": {
-      "id": "123456789012345679",
-      "styleId": "123456789012345678",
-      "preparerId": "223456789012345678",
-      "revision": "2026-11-21 10:30:00.123",
-      "bomCode": "BOM202611210001",
-      "remark": "已核对的最终 BOM",
-      "rules": [
-        {
-          "childId": "123456789012345678",
-          "slotId": "550e8400-e29b-41d4-a716-446655440000",
-          "slot": "主面料",
-          "usageType": "面布",
-          "colorId": null,
-          "sizeId": null,
-          "materialId": "523456789012345678",
-          "materialVariantId": null,
-          "materialColorId": null,
-          "usage": "1.25",
-          "omitted": false,
-          "remark": "",
-          "usageUnitId": null,
-          "conversionFactor": null
-        }
-      ],
-      "release": true
-    }
-  }
-}
-```
+先查询草稿详情并取得最新 `id` 和 `revision`，确认内容后调用 `POST /rd/style-bom/{id}/review`，请求体为 `{"revision":"详情返回的修订标识"}`；MCP 调用 `style_bom_review` 并传入同样的 `id`、`revision`。审核需要 `rd:bom:review`，审核人不能通过请求修改草稿内容。
 
 ### 清空草稿全部规则
 
-`rules:[]` 表示将该草稿的规则整体替换为空集合，不是“本次没有改规则”。保存后原草稿所有用料行都会被清除。仅当员工明确要求清空并确认影响后调用；该空规则草稿不能发布。
+`rules:[]` 表示将该草稿的规则整体替换为空集合，不是“本次没有改规则”。保存后原草稿所有用料行都会被清除。仅当员工明确要求清空并确认影响后调用；该空规则草稿不能审核。
 
 ```json
 {
@@ -231,4 +197,4 @@ AI辅助工具：Codex（智能体）
 
 单规格及批量填写共用单据层 CSV 导入导出，使用款号、成衣色码、物料编码、物料规格编码、颜色和单位名称。导入先确认替换草稿用料，保存时统一走以上接口及审计。
 
-MCP 工具包括 `style_bom_list`、`style_bom_detail`、`style_bom_coverage`、`style_bom_preview`、`style_bom_save`，沿用同一业务授权和审计。`style_bom_preview` 的可选套装规格、颜色和尺码 ID 可省略或传空串；传入非空值时必须为正十进制字符串。保存请求必须为字段表定义的 `body` 对象，空对象 `{}` 与 JSON `null` 都不能保存。MCP 写调用前置确认流程与 Skill 见[款式 BOM Skill](../Skills/款式BOM/SKILL.md)。
+MCP 工具包括 `style_bom_list`、`style_bom_detail`、`style_bom_coverage`、`style_bom_preview`、`style_bom_save`、`style_bom_review`，沿用同一业务授权和审计。`style_bom_preview` 的可选套装规格、颜色和尺码 ID 可省略或传空串；传入非空值时必须为正十进制字符串。保存请求必须为字段表定义的 `body` 对象，空对象 `{}` 与 JSON `null` 都不能保存。MCP 写调用前置确认流程与 Skill 见[款式 BOM Skill](../Skills/款式BOM/SKILL.md)。

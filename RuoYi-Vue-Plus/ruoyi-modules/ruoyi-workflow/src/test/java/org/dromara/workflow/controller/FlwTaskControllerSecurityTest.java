@@ -35,7 +35,8 @@ import static org.mockito.Mockito.*;
 /** 审批 HTTP 入口不能接受客户端传入的内部越权控制参数。 / Verify that HTTP callers cannot forge internal workflow authorization variables. */
 class FlwTaskControllerSecurityTest {
     private final IFlwTaskService service = mock(IFlwTaskService.class);
-    private final FlwTaskController controller = new FlwTaskController(service);
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+    private final FlwTaskController controller = new FlwTaskController(service, jdbc);
 
     /** 完成任务时逐项拒绝客户端伪造的引擎内部变量，并确认服务层未执行。 / Reject forged engine variables on task completion and verify that the service is untouched. */
     @ParameterizedTest
@@ -78,7 +79,52 @@ class FlwTaskControllerSecurityTest {
     void forwardsNormalTaskToWorkflow() {
         CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L); request.setMessage("同意");
         when(service.completeTask(any())).thenReturn(true);
-        assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
-        verify(service).completeTask(request);
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("1");
+            when(jdbc.queryForList(anyString(), eq("1"), eq(1L))).thenReturn(java.util.List.of());
+            assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
+            auth.verify(() -> cn.dev33.satoken.stp.StpUtil.checkPermission("approval:waiting:handle"));
+            verify(service).completeTask(request);
+        }
+    }
+    /** 业务待办按实际业务类型授权，办理人和单据权限同时满足才放行。 */
+    @Test
+    void businessTaskRequiresCorrectPermissionAndAssignment() {
+        CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("1");
+            when(jdbc.queryForList(anyString(), eq("1"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type","material_demand_plan", "state","pending", "assigned",true)));
+            auth.when(() -> cn.dev33.satoken.stp.StpUtil.checkPermission("order:material-demand-plan:review")).thenThrow(new SecurityException("无审核权限"));
+            org.junit.jupiter.api.Assertions.assertThrows(SecurityException.class, () -> controller.completeTask(request));
+            verifyNoInteractions(service);
+        }
+    }
+    @Test
+    void assignedPermissionDoesNotAllowAnotherPersonsTask() {
+        CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("1");
+            when(jdbc.queryForList(anyString(), eq("1"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type","customer_order_unapprove", "state","pending", "assigned",false)));
+            org.junit.jupiter.api.Assertions.assertThrows(org.dromara.common.core.exception.ServiceException.class, () -> controller.completeTask(request));
+            verifyNoInteractions(service);
+        }
+    }
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "customer_order,order:customer-order:review",
+        "customer_order_unapprove,order:customer-order:unapprove",
+        "material_demand_plan,order:material-demand-plan:review",
+        "material_demand_plan_unapprove,order:material-demand-plan:unapprove"
+    })
+    void assignedTaskUsesExactBusinessPermission(String type, String permission) {
+        CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("1");
+            when(jdbc.queryForList(anyString(), eq("1"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type",type,"state","pending","assigned",true)));
+            when(service.completeTask(any())).thenReturn(true);
+            assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
+            auth.verify(() -> cn.dev33.satoken.stp.StpUtil.checkPermission(permission));
+            verify(service).completeTask(request);
+        }
     }
 }

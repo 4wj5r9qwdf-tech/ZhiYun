@@ -119,11 +119,11 @@ public class ApprovalCenterMcpTools {
     }
 
     /** 通过当前待办；调用前必须展示单据、节点、意见并取得本次确认。 / Approve a current task only after presenting its document, node and opinion and receiving confirmation. */
-    @McpTool(name = "approval_task_approve", description = "通过当前审批待办；调用前必须先读取待办和业务单据，向员工展示单据编号、单据类型、当前节点及审批意见，并取得本次明确确认；办理人由当前登录员工确定，需 approval:waiting:handle 权限")
+    @McpTool(name = "approval_task_approve", description = "通过当前审批待办；调用前必须先读取待办和业务单据，向员工展示单据编号、单据类型、当前节点及审批意见，并取得本次明确确认；办理人由当前登录员工确定，需 approval:waiting:list 及对应单据审核或反审核权限")
     public R<?> approve(
         @McpToolParam(description = "待办任务ID，十进制字符串") String taskId,
         @McpToolParam(description = "可选审批意见；省略时不填写，建议填写", required = false) String opinion) {
-        StpUtil.checkPermission("approval:waiting:handle");
+        StpUtil.checkPermission("approval:waiting:list");
         CompleteTaskBo request = new CompleteTaskBo();
         request.setTaskId(id(taskId, "待办任务ID"));
         request.setMessage(cleanOpinion(opinion));
@@ -132,12 +132,12 @@ public class ApprovalCenterMcpTools {
     }
 
     /** 退回当前待办；目标必须来自可退回节点查询。 / Return the current task to a node returned by the valid-back-node query. */
-    @McpTool(name = "approval_task_return", description = "退回当前审批待办；先调用 approval_task_back_nodes 并让员工选择目标节点；退回前向员工展示单据、当前节点、目标节点及退回意见并取得本次明确确认；需 approval:waiting:handle 权限")
+    @McpTool(name = "approval_task_return", description = "退回当前审批待办；先调用 approval_task_back_nodes 并让员工选择目标节点；退回前向员工展示单据、当前节点、目标节点及退回意见并取得本次明确确认；需 approval:waiting:list 及对应单据审核或反审核权限")
     public R<?> returnTask(
         @McpToolParam(description = "待办任务ID，十进制字符串") String taskId,
         @McpToolParam(description = "退回目标节点编码，必须来自 approval_task_back_nodes 返回值") String nodeCode,
         @McpToolParam(description = "退回意见，必填") String opinion) {
-        StpUtil.checkPermission("approval:waiting:handle");
+        StpUtil.checkPermission("approval:waiting:list");
         if (nodeCode == null || nodeCode.isBlank()) throw new ServiceException("请选择有效的退回节点");
         String message = cleanOpinion(opinion);
         if (message == null) throw new ServiceException("退回意见不能为空");
@@ -165,10 +165,10 @@ public class ApprovalCenterMcpTools {
         return bindingController.save(businessType, new ApprovalBindingController.BindingRequest(flowCode));
     }
 
-    /** 解除允许解绑的常规流程绑定；反审核流程不能解绑。 / Remove a supported normal approval binding; reversal workflows are mandatory and cannot be unbound. */
-    @McpTool(name = "approval_binding_remove", description = "解除客户订单或物料需求计划的常规审批流程绑定；调用前先读取 approval_binding_list 确认当前绑定，向员工展示业务类型、当前流程及之后提交单据不再使用该审批流程的影响，并取得本次明确确认；本工具只接收 businessType，不需要 flowCode；反审核流程不允许解绑，需 approval:binding:edit 权限")
+    /** 解除审核或反审核流程绑定；已发起实例继续办理。 / Remove a review or reversal binding while retaining existing instances. */
+    @McpTool(name = "approval_binding_remove", description = "解除客户订单或物料需求计划的审核或反审核流程绑定；调用前先读取 approval_binding_list 确认当前绑定，向员工展示业务类型、当前流程及之后提交单据不再使用该审批流程的影响，并取得本次明确确认；本工具只接收 businessType，不需要 flowCode；需 approval:binding:edit 权限")
     public R<?> bindingRemove(
-        @McpToolParam(description = "仅支持 customer_order 或 material_demand_plan") String businessType) {
+        @McpToolParam(description = "支持 customer_order、material_demand_plan、customer_order_unapprove 或 material_demand_plan_unapprove") String businessType) {
         StpUtil.checkPermission("approval:binding:edit");
         return bindingController.remove(businessType);
     }

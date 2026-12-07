@@ -18,7 +18,7 @@ description: 查询和维护织云 ERP 仓库档案、仓库类型及仓库自�
 | MCP 工具 | 用途 | 权限 |
 |---|---|---|
 | `warehouse_list` | 按关键词/状态/类型查询仓库 | `inventory:warehouse:list` |
-| `warehouse_get` | 查询仓库详情与类型标签 | `inventory:warehouse:query` |
+| `warehouse_get` | 查询仓库详情与类型标签 | `inventory:warehouse:list` 或 `inventory:warehouse:query`（权限变更待运行时验证） |
 | `warehouse_form_options` | 查询建筑和负责人选项 | 登录 |
 | `warehouse_next_code` | 查看下一个仓库编码建议 | `inventory:warehouse:add` |
 | `warehouse_create` | 新增仓库 | `inventory:warehouse:add` |

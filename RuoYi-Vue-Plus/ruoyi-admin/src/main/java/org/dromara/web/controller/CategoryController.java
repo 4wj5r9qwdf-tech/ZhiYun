@@ -55,6 +55,14 @@ public class CategoryController {
     /** 单体系完整节点列表，支持前端构树和全量筛选。 / Load all nodes belonging to one scheme. */
     @GetMapping("/list") @SaCheckPermission("system:category:list")
     public R<List<Map<String,Object>>> list(@RequestParam Long schemeId) {return R.ok(service.categories(schemeId));}
+    /** 逐类型读取导出数据，要求查看与导出权限并记录操作。 */
+    @GetMapping("/export") @SaCheckPermission({"system:category:list","system:category:export"})
+    @Log(title="分类导出",businessType=BusinessType.EXPORT,isSaveResponseData=false)
+    public R<List<Map<String,Object>>> exportCategories(@RequestParam Long schemeId) {return R.ok(service.categories(schemeId));}
+    /** 导入单行复用分类新增校验，导入权限与新增权限必须同时具备。 */
+    @PostMapping("/import") @SaCheckPermission({"system:category:import","system:category:add"})
+    @Log(title="分类导入",businessType=BusinessType.INSERT,isSaveRequestData=false,isSaveResponseData=false)
+    public R<String> importCategory(@RequestBody Map<String,Object> body) {return R.data(service.saveCategory(null,body));}
     /** 历史标签保留，新增选择须同时满足体系与祖先启用。 / Return node options with effective ancestor availability. */
     @GetMapping("/options") @SaCheckLogin
     public R<List<Map<String,Object>>> options(@RequestParam Long schemeId) {return R.ok(service.categoryOptions(schemeId));}

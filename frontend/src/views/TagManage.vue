@@ -25,6 +25,7 @@ import { SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import { addTag, addTagGroup, deleteTag, deleteTagGroup, editTag, editTagGroup, getTagGroups, getTagList, getTagModules } from '../api/tag'
+import api from '../api'
 import { MODULES, MODULE_FUNCTIONS } from '../config/modules'
 import { can } from '../utils/perms'
 
@@ -43,6 +44,7 @@ const status = ref('')
 const rows = ref<TagRow[]>([])
 const loading = ref(false)
 const visible = ref(false)
+const viewOnly = ref(false)
 const editing = ref(false)
 /** 选择已有模块或手动新建模块，避免同一名称出现两个输入框。 */
 const creatingModule = ref(false)
@@ -404,6 +406,7 @@ function showTotalText(count: number) { return `共 ${count} 条` }
 
 /** 新增时默认使用当前树节点；保存后允许切换到表单选定的模块查看新标签。 */
 async function openAdd() {
+  viewOnly.value = false
   editing.value = false
   creatingModule.value = moduleOptions.value.length === 0
   const selectedFunctionKey = moduleKey.value.startsWith('function:') ? moduleKey.value.slice('function:'.length) : ''
@@ -421,6 +424,7 @@ async function openAdd() {
 
 /** 编辑只维护当前标签属性；功能归属在对话框中展示为不可修改。 */
 async function openEdit(row: TagRow) {
+  viewOnly.value = !can('system:tag:edit')
   editing.value = true
   creatingModule.value = false
   await loadGroups(row.moduleKey)
@@ -571,9 +575,17 @@ async function saveBatchEdit() {
 }
 
 /** 导出当前模块及当前筛选结果为 UTF-8 BOM CSV，供 Excel 正常识别中文。 */
-function exportCsv() {
+async function exportCsv() {
+  let exportRows: TagRow[]
+  try {
+    const modules = [...new Set(rows.value.map(row => row.moduleKey))]
+    const responses: any[] = await Promise.all(modules.map(moduleKey => api.get('/system/tag/export', { params: { moduleKey } })))
+    if (responses.some(res => res.code !== 200)) throw new Error('标签导出失败')
+    const visible = new Set(rows.value.map(row => String(row.tagId)))
+    exportRows = responses.flatMap(res => res.data || []).filter((row: TagRow) => visible.has(String(row.tagId)))
+  } catch (error: any) { message.error(error?.response?.data?.msg || error?.message || '标签导出失败'); return }
   const quote = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`
-  const lines = [['功能名称', '标签分组', '标签名称', '常用提示', '状态'], ...rows.value.map(row => [
+  const lines = [['功能名称', '标签分组', '标签名称', '常用提示', '状态'], ...exportRows.map(row => [
     row.moduleName, row.groupName, row.tagName, row.isCommon === '1' ? '是' : '否', row.status === '0' ? '启用' : '停用',
   ])].map(line => line.map(quote).join(','))
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
@@ -618,12 +630,12 @@ onBeforeUnmount(() => widthObserver?.disconnect())
       </div>
     </div>
     <div class="filter-bar">
-      <a-button type="primary" @click="openAdd">＋新增标签</a-button>
+      <a-button v-if="can('system:tag:add')" type="primary" @click="openAdd">＋新增标签</a-button>
       <a-button type="primary" @click="searchRows">查询</a-button>
       <a-button @click="resetFilter">重置</a-button>
       <span class="filter-spacer"></span>
-      <a-button :disabled="!selectedRowKeys.length" @click="openBatchEdit">批量编辑{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}</a-button>
-      <a-button @click="exportCsv">↓ 导出</a-button>
+      <a-button v-if="can('system:tag:edit')" :disabled="!selectedRowKeys.length" @click="openBatchEdit">批量编辑{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}</a-button>
+      <a-button v-if="can('system:tag:export')" @click="exportCsv">↓ 导出</a-button>
       <a-button v-if="selectedManageModule" @click="openGroupManager">管理当前功能分组</a-button>
       <a-dropdown v-model:open="colSetOpen" :trigger="['click']">
         <a-button>⚙ 列设置</a-button>
@@ -674,10 +686,10 @@ onBeforeUnmount(() => widthObserver?.disconnect())
             <template v-if="column.key === 'index'">{{ (pageNum - 1) * pageSize + index + 1 }}</template>
             <template v-else-if="column.dataIndex === 'isCommon'">{{ record.isCommon === '1' ? '是' : '否' }}</template>
             <template v-else-if="column.dataIndex === 'status'">
-              <a-switch :checked="record.status === '0'" checked-children="启用" un-checked-children="停用" @change="(value: any) => toggleStatus(asTagRow(record), value)" />
+              <a-switch :checked="record.status === '0'" :disabled="!can('system:tag:edit')" checked-children="启用" un-checked-children="停用" @change="(value: any) => toggleStatus(asTagRow(record), value)" />
             </template>
             <template v-else-if="column.key === 'action'">
-              <div class="ops-btns"><a-button type="primary" size="small" @click="openEdit(asTagRow(record))">编辑</a-button>
+              <div class="ops-btns"><a-button v-if="!can('system:tag:edit')" size="small" @click="openEdit(asTagRow(record))">查看</a-button><a-button v-if="can('system:tag:edit')" type="primary" size="small" @click="openEdit(asTagRow(record))">编辑</a-button>
                 <a-button v-if="can('system:tag:remove')" danger size="small" @click="confirmDelete(asTagRow(record))">删除</a-button></div>
             </template>
           </template>
@@ -690,8 +702,8 @@ onBeforeUnmount(() => widthObserver?.disconnect())
       </main>
     </div>
     <!-- 新增允许选择功能归属；编辑锁定功能，避免迁移标签导致历史关联语义改变。 -->
-    <a-modal v-model:open="visible" :title="editing ? '编辑标签' : '新增标签'" :mask-closable="false" :keyboard="false" @ok="save">
-      <a-form layout="vertical">
+    <a-modal v-model:open="visible" :title="viewOnly ? '查看标签' : editing ? '编辑标签' : '新增标签'" :mask-closable="false" :keyboard="false" :footer="viewOnly ? null : undefined" @ok="save">
+      <a-form layout="vertical" :disabled="viewOnly">
         <a-form-item label="功能归属" required>
           <a-input v-if="editing || creatingModule" v-model:value="form.moduleName" :disabled="editing" placeholder="请输入新功能名称" :maxlength="100" />
           <a-select v-else v-model:value="form.moduleKey" show-search option-filter-prop="label" placeholder="选择已有功能" @change="selectFormModule(String($event))">
@@ -701,7 +713,7 @@ onBeforeUnmount(() => widthObserver?.disconnect())
         </a-form-item>
         <a-form-item v-if="!editing" label="功能标识" required><a-input v-model:value="form.moduleKey" :disabled="!creatingModule" placeholder="英文标识，如 customer_master" /><div class="field-hint">供对应业务功能调用，使用小写字母、数字和下划线；选择已有功能时会自动沿用。</div></a-form-item>
         <a-form-item label="标签分组" required>
-          <a-select v-model:value="form.groupId" :disabled="creatingModule" placeholder="请选择标签分组">
+          <a-select v-model:value="form.groupId" :disabled="viewOnly || creatingModule" placeholder="请选择标签分组">
             <a-select-option v-for="item in formGroups" :key="item.groupId" :value="item.groupId">{{ item.groupName }}</a-select-option>
           </a-select>
           <div v-if="creatingModule" class="field-hint">新功能和标签将先归入默认分组，创建后可在分组管理中调整。</div>
@@ -719,15 +731,15 @@ onBeforeUnmount(() => widthObserver?.disconnect())
     <a-modal v-model:open="groupDialogOpen" :title="`管理功能分组${managedModule ? ' · ' + managedModule.label : ''}`" :footer="null" destroy-on-close>
       <div class="group-manager-head">
         <span class="field-hint">分组只在当前业务功能内生效。默认分组不可删除或重命名；其他分组需先移空才能删除。</span>
-        <a-button type="primary" @click="openGroupAdd">新增分组</a-button>
+        <a-button v-if="can('system:tag:add')" type="primary" @click="openGroupAdd">新增分组</a-button>
       </div>
       <a-list :data-source="managedGroups" bordered>
         <template #renderItem="{ item }">
           <a-list-item>
             <span>{{ item.groupName }}<a-tag v-if="item.isDefault === '1'" color="blue" class="default-group-tag">默认</a-tag></span>
             <template #actions>
-              <a v-if="item.isDefault !== '1'" @click="openGroupEdit(item)">重命名</a>
-              <a v-if="item.isDefault !== '1'" class="danger-link" @click="confirmDeleteGroup(item)">删除</a>
+              <a v-if="item.isDefault !== '1' && can('system:tag:edit')" @click="openGroupEdit(item)">重命名</a>
+              <a v-if="item.isDefault !== '1' && can('system:tag:remove')" class="danger-link" @click="confirmDeleteGroup(item)">删除</a>
             </template>
           </a-list-item>
         </template>

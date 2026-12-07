@@ -36,8 +36,8 @@ const rows = computed(() => Object.entries(types.value).map(([id, name]) => {
   const binding = bindings.value.find(item => item.businessType === id)
   const flow = flows.value.find(item => item.flowCode === binding?.flowCode)
   const available = ['customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove'].includes(id)
-  const mandatory = id.endsWith('_unapprove')
-  return { id, name, available, mandatory, flowCode: binding?.flowCode || '', flowName: flow?.flowName || (binding ? '流程不可用，请重新配置' : mandatory ? '必须绑定反审核审批流程' : available ? '未绑定（按单据审核权限审核）' : '待接入'), updateTime: binding?.updateTime || '—' }
+  const mandatory = false
+  return { id, name, available, mandatory, flowCode: binding?.flowCode || '', flowName: flow?.flowName || (binding ? '流程不可用，请重新配置' : mandatory ? '必须绑定反审核审批流程' : available ? '未绑定（按对应操作权限处理）' : '待接入'), updateTime: binding?.updateTime || '—' }
 }))
 const columns = [{ key: 'name', title: '业务单据', width: 180 }, { key: 'flowName', title: '审批流程', width: 240 }, { key: 'flowCode', title: '流程编码', width: 180 }, { key: 'updateTime', title: '更新时间', width: 180 }]
 const availableFlows = computed(() => flows.value.filter(flow => flow.businessType === editing.value))
@@ -56,7 +56,7 @@ function edit(row: any) { editing.value = row.id; selection.value = row.flowCode
 /** 解除指定业务对象的流程绑定，并保留已发起实例。 / Remove a future workflow binding without changing existing instances. */
 function removeBinding(row:any) {
   if (row.mandatory) { message.warning('反审核必须经过审批流程，不能解除绑定'); return }
-  Modal.confirm({ title:'解除流程绑定', content:`解除后，新提交的${row.name}由具有单据审核权限的人员审核；已发起的审批继续按原流程办理。`, okText:'确认解除', cancelText:'取消', onOk: async () => {
+  Modal.confirm({ title:'解除流程绑定', content:`解除后，新提交的${row.name}由具有对应操作权限的人员处理；已发起的审批继续按原流程办理。`, okText:'确认解除', cancelText:'取消', onOk: async () => {
     const result:any = await api.delete(`/system/approval-bindings/${row.id}`)
     if (result.code !== 200) throw new Error(result.msg || '解除失败')
     message.success('已解除流程绑定'); await load()
@@ -77,7 +77,7 @@ onMounted(load)
 </script>
 <template>
   <StandardListLayout>
-    <template #filters><a-alert type="info" show-icon message="客户订单、物料需求计划及其反审核分别绑定流程。普通审核流程未绑定时按单据审核权限处理；反审核必须绑定独立流程，审批通过后才改变原单状态，不能解除绑定。生产任务单将在对应功能实施时接入。" /></template>
+    <template #filters><a-alert type="info" show-icon message="客户订单、物料需求计划及其反审核分别绑定流程。未绑定流程时按对应审核或反审核权限操作。生产任务单将在对应功能实施时接入。" /></template>
     <FoundationTable storage-key="approval_binding_list" :columns="columns" :rows="rows" :loading="loading" :action-width="120">
       <template #actions><a-button @click="load">刷新</a-button></template>
       <template #cell="{ column, row }">{{ row[column.key] || '—' }}</template>
@@ -85,7 +85,7 @@ onMounted(load)
     </FoundationTable>
   </StandardListLayout>
   <a-modal :open="!!editing" :title="`设置${types[editing] || ''}审批流程`" :confirm-loading="saving" :mask-closable="false" @ok="save" @cancel="editing = ''">
-    <p>选择该事项已发布并启用的流程。保存后，新发起的审批使用所选流程；已发起的审批继续按原流程办理。反审核流程为必选配置，审批通过前原单状态不变。</p>
+    <p>选择该事项已发布并启用的流程。保存后，新发起的审批使用所选流程；已发起的审批继续按原流程办理。已绑定的反审核流程通过前原单状态不变。</p>
     <a-select v-model:value="selection" style="width:100%" placeholder="请选择审批流程" show-search option-filter-prop="label" :options="availableFlows.map(flow => ({ value: flow.flowCode, label: `${flow.flowName}（版本 ${flow.version}）` }))" />
     <p v-if="!availableFlows.length" class="hint">该单据没有可用流程，请先到流程定义新增并发布。</p>
   </a-modal>

@@ -11,12 +11,12 @@
  * 当前责任人：JY（项目维护责任）
  * 最近修改人员：JY
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-MCP只读白名单收紧；仅精确登记的读取工具免确认，未知名称默认写操作
- * 最近测试时间：2026-11-21
+ * 最近修改时间：2026-12-06
+ * 修改标记：ZY-ERP-20261121-MCP只读白名单收紧；ZY-ERP-20261201-基础目录工具精确归类与组织查看权限OR适配；ZY-ERP-20261205-国家地区只读工具登记
+ * 最近测试时间：2026-12-01
  * 测试人员：Codex（智能体）
- * 测试状态：通过（3 项工具分类测试）
- * 测试范围与记录位置：已知读写工具、后缀冲突及未知读式名称；SnailAiMcpToolPolicyTest 和 Maven Surefire 报告
+ * 测试状态：历史 OrganizationPermissionPolicyTest 1 项通过（覆盖 3 个组织只读工具）；本次增加的国家/地区只读工具登记未做运行时验证
+ * 测试范围与记录位置：组织工具测试记录见 Maven Surefire 报告；国家/地区运行时发现和员工权限验证见 Docs/API/国家地区API.md
  */
 package org.dromara.ai.snailai;
 
@@ -59,6 +59,7 @@ public final class SnailAiMcpToolPolicy {
         Map.entry("style_bom_coverage", Set.of("rd:bom:list")),
         Map.entry("style_bom_preview", Set.of("rd:bom:list")),
         Map.entry("style_bom_save", Set.of("rd:bom:list", "rd:bom:edit")),
+        Map.entry("style_bom_review", Set.of("rd:bom:list", "rd:bom:review")),
         Map.entry("material_category_options", Set.of()),
         Map.entry("material_options", Set.of()),
         Map.entry("material_spec_templates", Set.of()),
@@ -98,7 +99,9 @@ public final class SnailAiMcpToolPolicy {
         "warehouse_layout_get", "warehouse_layout_list", "warehouse_layout_next_code",
         "warehouse_layout_options", "warehouse_layout_tree", "warehouse_list", "warehouse_next_code",
         "approval_my_todo_document", "approval_my_done_document", "approval_my_initiated_document",
-        "approval_task_back_nodes", "style_tags", "read_chat_document", "read_zhiyun_skill"
+        "approval_task_back_nodes", "style_tags", "component_catalog_list", "cut_type_catalog_list",
+        "pattern_piece_catalog_list", "country_region_list", "administrative_region_list",
+        "administrative_region_code_rule_get", "read_chat_document", "read_zhiyun_skill"
     );
 
     /** 静态策略类不允许实例化。 / Prevent instances of this static policy utility. */
@@ -109,6 +112,35 @@ public final class SnailAiMcpToolPolicy {
     public static boolean isAllowed(ToolCallback callback, Set<String> permissions) {
         ToolDefinition definition = callback.getToolDefinition();
         String name = normalizeName(definition.name());
+        // 公司详情沿用旧 query 权限，也允许页面查看权限；与 MCP/REST 的 OR 校验一致。
+        if ("company_get".equals(name)) {
+            return permissions.contains("*:*:*") || permissions.contains("system:company:list") || permissions.contains("system:company:query");
+        }
+        // 岗位详情同样支持 list 或历史 query；不把 OR 误解析成两项必需。
+        if ("post_get".equals(name)) {
+            return permissions.contains("*:*:*") || permissions.contains("system:post:list") || permissions.contains("system:post:query");
+        }
+        // 建筑详情与 REST/MCP 一致，查看和历史 query 任一权限均可。
+        if ("building_get".equals(name)) {
+            return permissions.contains("*:*:*") || permissions.contains("system:building:list") || permissions.contains("system:building:query");
+        }
+        // 组织详情、管辖关系及统计与 REST/MCP 一致，任一当前查看权限即可；不能把描述中的两个权限误判为同时必需。
+        if ("org_get".equals(name) || "org_manages_get".equals(name) || "org_manage_counts".equals(name)) {
+            return permissions.contains("*:*:*") || permissions.contains("system:org:list") || permissions.contains("system:org:query");
+        }
+        // 人员安全投影详情只需目录查看或历史 query 任一权限；MCP 投影始终剔除敏感字段。
+        if ("person_get".equals(name)) {
+            return permissions.contains("*:*:*") || permissions.contains("system:person:list") || permissions.contains("system:person:query");
+        }
+        // BOM 保存工具根据输入区分新增与编辑，发现阶段允许两者之一；实际调用继续检查具体操作。
+        if ("style_bom_save".equals(name)) {
+            return permissions.contains("*:*:*") || permissions.contains("rd:bom:list") && (permissions.contains("rd:bom:add") || permissions.contains("rd:bom:edit"));
+        }
+        // 工具发现仅检查待办与任一单据办理权限；实际办理按任务类型再次精确校验。
+        if ("approval_task_approve".equals(name) || "approval_task_return".equals(name)) {
+            return permissions.contains("*:*:*") || permissions.contains("approval:waiting:list") &&
+                java.util.Set.of("order:customer-order:review", "order:customer-order:unapprove", "order:material-demand-plan:review", "order:material-demand-plan:unapprove").stream().anyMatch(permissions::contains);
+        }
         Set<String> required = requiredPermissions(name, definition.description());
         if (required == null) {
             return false;

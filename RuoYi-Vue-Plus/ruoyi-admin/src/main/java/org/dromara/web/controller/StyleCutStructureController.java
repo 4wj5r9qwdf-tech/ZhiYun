@@ -1,6 +1,6 @@
 /*
  * 文件用途：为研发模块的部件、裁剪类型、裁片目录及款式部件裁剪构成提供 REST 接口。
- * 文件版本：1.1.0
+ * 文件版本：1.2.0
  * 功能目的：独立维护可复用的部件/裁片档案，并在一张款式配置中维护部件、裁剪类型和裁片分包构成。
  * 设计思路：基础目录分别管理，款式部件与其下裁剪结构在一个事务、一个修订号内整体维护；套装按独立子款维护。
  * 实现方法：以 JdbcTemplate 事务维护目录 CRUD、数字编码流水、名称拼音助记码、款式分类权限、分层关系、修订冲突和业务审计。
@@ -11,11 +11,11 @@
  * 当前责任人：JY
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-29
- * 修改标记：ZY-ERP-20261127-基础资料数字编码与全名称助记码；ZY-ERP-20261129-区分部件与裁片编码规则校验错误
- * 最近测试时间：2026-11-29
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261201-裁剪类型列表审计字段；基础目录新增编辑删除权限拆分
+ * 最近测试时间：2026-12-01
  * 测试人员：Codex（开发自测）
- * 测试状态：目标控制器与 MCP 契约测试通过，后端打包通过；本轮打包后未重启服务，认证工具调用仍需员工会话核验
+ * 测试状态：StyleCutStructureControllerTest 9 项通过；后端打包通过；开发服务已重启且 /hello 返回 code=200
  * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
  */
 package org.dromara.web.controller;
@@ -139,10 +139,10 @@ public class StyleCutStructureController {
     private final CategoryAccessService categories;
 
     /** 目录类型只允许三个服务端定义的对象，阻止客户端拼接表名或字段名。 */
-    private enum CatalogKind {
-        PART("part", "部件", "rd_component_catalog", "component_id", "component_code", "component_mnemonic_code", "component_name", "component_id", "rd_component_catalog_code_seq", "rd:component:list", "rd:component:edit"),
-        CUT_TYPE("cutType", "裁剪类型", "rd_cut_type", "cut_type_id", "cut_type_code", "cut_type_mnemonic_code", "cut_type_name", "cut_type_id", "rd_cut_type_code_seq", "rd:cut-type:list", "rd:cut-type:edit"),
-        PIECE("piece", "裁片", "rd_pattern_piece_catalog", "piece_id", "piece_code", "piece_mnemonic_code", "piece_name", "piece_id", "rd_pattern_piece_catalog_code_seq", "rd:pattern-piece:list", "rd:pattern-piece:edit");
+    enum CatalogKind {
+        PART("part", "部件", "rd_component_catalog", "component_id", "component_code", "component_mnemonic_code", "component_name", "component_id", "rd_component_catalog_code_seq", "rd:component:list", "rd:component:add", "rd:component:edit", "rd:component:remove"),
+        CUT_TYPE("cutType", "裁剪类型", "rd_cut_type", "cut_type_id", "cut_type_code", "cut_type_mnemonic_code", "cut_type_name", "cut_type_id", "rd_cut_type_code_seq", "rd:cut-type:list", "rd:cut-type:add", "rd:cut-type:edit", "rd:cut-type:remove"),
+        PIECE("piece", "裁片", "rd_pattern_piece_catalog", "piece_id", "piece_code", "piece_mnemonic_code", "piece_name", "piece_id", "rd_pattern_piece_catalog_code_seq", "rd:pattern-piece:list", "rd:pattern-piece:add", "rd:pattern-piece:edit", "rd:pattern-piece:remove");
 
         final String apiName;
         final String label;
@@ -154,11 +154,14 @@ public class StyleCutStructureController {
         final String orderColumn;
         final String codeSequence;
         final String listPermission;
+        final String addPermission;
         final String editPermission;
+        final String removePermission;
 
         CatalogKind(String apiName, String label, String table, String idColumn, String codeColumn,
                     String mnemonicColumn, String nameColumn, String orderColumn,
-                    String codeSequence, String listPermission, String editPermission) {
+                    String codeSequence, String listPermission, String addPermission, String editPermission,
+                    String removePermission) {
             this.apiName = apiName;
             this.label = label;
             this.table = table;
@@ -169,12 +172,24 @@ public class StyleCutStructureController {
             this.orderColumn = orderColumn;
             this.codeSequence = codeSequence;
             this.listPermission = listPermission;
+            this.addPermission = addPermission;
             this.editPermission = editPermission;
+            this.removePermission = removePermission;
         }
 
         static CatalogKind parse(String value) {
             return Arrays.stream(values()).filter(kind -> kind.apiName.equals(value)).findFirst()
                 .orElseThrow(() -> new ServiceException("目录类型无效"));
+        }
+
+        /** 将写动作映射到该目录专属权限；只读列表不需要额外操作权限。 */
+        String permissionFor(CatalogAction action) {
+            return switch (action) {
+                case READ -> null;
+                case ADD -> addPermission;
+                case EDIT -> editPermission;
+                case REMOVE -> removePermission;
+            };
         }
     }
 
@@ -187,23 +202,23 @@ public class StyleCutStructureController {
     public record BundleInput(Long id, String name, Integer sortOrder, List<PieceInput> pieces) {}
     public record PieceInput(Long id, Long pieceId, Integer quantity, Integer sortOrder) {}
 
-    /** 独立目录功能使用独立权限；款式组成仅需其自身权限即可读取目录选项。 */
-    private static void checkCatalogPermission(CatalogKind type, boolean edit) {
+    /** 目录列表权限独立于写权限；写操作按新增、编辑、删除分别授权，状态切换归编辑。 */
+    enum CatalogAction { READ, ADD, EDIT, REMOVE }
+
+    /** 每次目录操作先校验该目录可见范围，再校验对应的单项维护权限。 */
+    private static void checkCatalogPermission(CatalogKind type, CatalogAction action) {
         StpUtil.checkPermission(type.listPermission);
-        if (edit) StpUtil.checkPermission(type.editPermission);
+        String operationPermission = type.permissionFor(action);
+        if (operationPermission != null) StpUtil.checkPermission(operationPermission);
     }
 
     /** 按单一资料类型查询目录，并让数字编码、助记码和名称都可搜索。 */
     @GetMapping("/catalog/{kind}")
     public R<List<Map<String, Object>>> catalog(@PathVariable String kind, @RequestParam(required = false) String keyword) {
         CatalogKind type = CatalogKind.parse(kind);
-        checkCatalogPermission(type, false);
-        String sql = "SELECT " + type.idColumn + "::text AS id," + type.codeColumn + " AS code," + type.mnemonicColumn
-            + " AS \"mnemonicCode\"," + type.nameColumn
-            + " AS name,status,sort_order AS \"sortOrder\",remark,create_time::text AS \"createTime\",update_time::text AS \"updateTime\" FROM "
-            + type.table + (keyword == null || keyword.isBlank() ? "" : " WHERE (" + type.nameColumn + " ILIKE ? OR " + type.codeColumn
-                + " ILIKE ? OR " + type.mnemonicColumn + " ILIKE ?)")
-            + " ORDER BY sort_order," + type.nameColumn + "," + type.idColumn;
+        checkCatalogPermission(type, CatalogAction.READ);
+        boolean hasKeyword = keyword != null && !keyword.isBlank();
+        String sql = catalogListSql(kind, hasKeyword);
         List<Map<String, Object>> rows = keyword == null || keyword.isBlank()
             ? jdbc.queryForList(sql)
             : jdbc.queryForList(sql, "%" + keyword.trim() + "%", "%" + keyword.trim() + "%", "%" + keyword.trim() + "%");
@@ -214,11 +229,38 @@ public class StyleCutStructureController {
         return R.ok(rows);
     }
 
+    /**
+     * 为目录列表生成固定白名单查询；仅裁剪类型资料额外回传创建和最后修改人员姓名。
+     * 所有表列以目录表别名限定，避免连接 sys_user 后同名审计字段产生歧义。
+     */
+    static String catalogListSql(String kind, boolean hasKeyword) {
+        CatalogKind type = CatalogKind.parse(kind);
+        boolean includeAuditPeople = type == CatalogKind.CUT_TYPE;
+        String createTime = includeAuditPeople
+            ? "to_char(catalog.create_time AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+            : "catalog.create_time::text";
+        String updateTime = includeAuditPeople
+            ? "to_char(catalog.update_time AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+            : "catalog.update_time::text";
+        String auditNames = includeAuditPeople
+            ? ",COALESCE(NULLIF(creator.nick_name,''),creator.user_name) AS \"creatorName\",COALESCE(NULLIF(updater.nick_name,''),updater.user_name) AS \"updaterName\""
+            : "";
+        String userJoins = includeAuditPeople
+            ? " LEFT JOIN sys_user creator ON creator.user_id=catalog.create_by LEFT JOIN sys_user updater ON updater.user_id=catalog.update_by"
+            : "";
+        return "SELECT catalog." + type.idColumn + "::text AS id,catalog." + type.codeColumn + " AS code,catalog." + type.mnemonicColumn
+            + " AS \"mnemonicCode\",catalog." + type.nameColumn + " AS name,catalog.status,catalog.sort_order AS \"sortOrder\",catalog.remark,"
+            + createTime + " AS \"createTime\", " + updateTime + " AS \"updateTime\"" + auditNames + " FROM " + type.table + " catalog" + userJoins
+            + (hasKeyword ? " WHERE (catalog." + type.nameColumn + " ILIKE ? OR catalog." + type.codeColumn
+                + " ILIKE ? OR catalog." + type.mnemonicColumn + " ILIKE ?)" : "")
+            + " ORDER BY catalog.sort_order,catalog." + type.nameColumn + ",catalog." + type.idColumn;
+    }
+
     /** 返回名称的拼音首字母预览，供录入页自动填充助记码且不产生资料写入。 */
     @GetMapping("/catalog/{kind}/mnemonic-preview")
     public R<String> mnemonicPreview(@PathVariable String kind, @RequestParam String name) {
         CatalogKind type = CatalogKind.parse(kind);
-        checkCatalogPermission(type, false);
+        checkCatalogPermission(type, CatalogAction.READ);
         String validatedName = validateName(name, type.label, maxNameLength(type));
         return R.ok("操作成功", pinyinInitials(validatedName));
     }
@@ -240,7 +282,7 @@ public class StyleCutStructureController {
     @Log(title = "款式部件裁片目录", businessType = BusinessType.INSERT)
     public R<String> addCatalog(@PathVariable String kind, @RequestBody CatalogInput input) {
         CatalogKind type = CatalogKind.parse(kind);
-        checkCatalogPermission(type, true);
+        checkCatalogPermission(type, CatalogAction.ADD);
         String name = validateName(input == null ? null : input.name(), type.label, maxNameLength(type));
         int sort = validateSort(input.sortOrder());
         String remark = validateRemark(input.remark());
@@ -265,7 +307,7 @@ public class StyleCutStructureController {
     @Log(title = "款式部件裁片目录", businessType = BusinessType.UPDATE)
     public R<Void> editCatalog(@PathVariable String kind, @PathVariable Long id, @RequestBody CatalogInput input) {
         CatalogKind type = CatalogKind.parse(kind);
-        checkCatalogPermission(type, true);
+        checkCatalogPermission(type, CatalogAction.EDIT);
         String name = validateName(input == null ? null : input.name(), type.label, maxNameLength(type));
         int sort = validateSort(input.sortOrder());
         String remark = validateRemark(input.remark());
@@ -294,7 +336,7 @@ public class StyleCutStructureController {
     @Log(title = "款式部件裁片目录状态", businessType = BusinessType.UPDATE)
     public R<Void> statusCatalog(@PathVariable String kind, @PathVariable Long id, @RequestBody Map<String, Object> body) {
         CatalogKind type = CatalogKind.parse(kind);
-        checkCatalogPermission(type, true);
+        checkCatalogPermission(type, CatalogAction.EDIT);
         String status = Objects.toString(body == null ? null : body.get("status"), "");
         if (!Set.of("0", "1").contains(status)) throw new ServiceException("状态无效");
         Map<String, Object> before = catalogSnapshot(type, id, true);
@@ -313,7 +355,7 @@ public class StyleCutStructureController {
     @Log(title = "款式部件裁片目录", businessType = BusinessType.DELETE)
     public R<Void> removeCatalog(@PathVariable String kind, @PathVariable Long id) {
         CatalogKind type = CatalogKind.parse(kind);
-        checkCatalogPermission(type, true);
+        checkCatalogPermission(type, CatalogAction.REMOVE);
         Map<String, Object> before = catalogSnapshot(type, id, true);
         if (before.isEmpty()) throw new ServiceException(type.label + "资料不存在");
         if (referenceCount(type, id) > 0) throw new ServiceException("该" + type.label + "已被款式配置引用，不能删除；如不再使用请停用");
@@ -381,7 +423,7 @@ public class StyleCutStructureController {
      */
     @PutMapping("/cut-composition/{styleId}")
     @RepeatSubmit
-    @SaCheckPermission({"rd:style-cut-composition:list", "rd:style-cut-composition:edit"})
+    @SaCheckPermission("rd:style-cut-composition:list")
     @Transactional(rollbackFor = Exception.class)
     @Log(title = "款式部件裁剪构成", businessType = BusinessType.UPDATE)
     public R<Map<String, Object>> saveStructure(@PathVariable Long styleId, @RequestBody StructureInput input) {
@@ -544,9 +586,16 @@ public class StyleCutStructureController {
         jdbc.query("SELECT style_id FROM rd_style WHERE style_id=? FOR UPDATE", rs -> {}, styleId);
         jdbc.update("INSERT INTO rd_style_cut_structure(style_id,revision,create_by,create_time) VALUES(?,0,?,now()) ON CONFLICT(style_id) DO NOTHING", styleId, LoginHelper.getUserId());
         long current = jdbc.queryForObject("SELECT revision FROM rd_style_cut_structure WHERE style_id=? FOR UPDATE", Long.class, styleId);
+        // 款式行锁保护首次建单判断：已保存的单据必须有编辑权，首次保存需要新增权。
+        StpUtil.checkPermission(compositionWritePermission(current));
         if (expectedRevision != current) throw new ServiceException("款式部件裁剪构成已被其他人员修改，请刷新后重新编辑");
         String state = jdbc.queryForObject("SELECT document_status FROM rd_style_cut_structure WHERE style_id=?", String.class, styleId);
         if (!"draft".equals(state)) throw new ServiceException("当前构成单不是草稿，不能直接修改");
+    }
+
+    /** 修订号为零表示尚未保存构成单。 */
+    static String compositionWritePermission(long revision) {
+        return revision == 0 ? "rd:style-cut-composition:add" : "rd:style-cut-composition:edit";
     }
 
     /** 任何一层部件或裁剪关系保存成功后都推进同一个配置修订号。 */

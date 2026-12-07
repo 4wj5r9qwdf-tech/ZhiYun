@@ -110,10 +110,10 @@ public class TagMcpTools {
     }
 
     /** 软停用标签并保留历史业务关联。 / Disable a tag while preserving historical business relations. */
-    @McpTool(name = "tag_disable", description = "停用标签；执行前读取并展示功能、分组、标签名称和当前/目标状态，说明保留历史关系并阻止业务新选，取得员工本次明确确认，需要 system:tag:remove 权限")
+    @McpTool(name = "tag_disable", description = "停用标签；执行前读取并展示功能、分组、标签名称和当前/目标状态，说明保留历史关系并阻止业务新选，取得员工本次明确确认，需要 system:tag:edit 权限")
     public R<?> tagDisable(
         @McpToolParam(description = "标签ID十进制字符串") String tagId) {
-        StpUtil.checkPermission("system:tag:remove");
+        StpUtil.checkPermission("system:tag:edit");
         return tagController.disable(McpInputValidator.requirePositiveId(tagId, "标签ID"));
     }
 

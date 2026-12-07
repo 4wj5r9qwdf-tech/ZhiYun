@@ -101,6 +101,17 @@ public class MaterialController {
         return R.ok(rows);
     }
 
+    /** 导出复用当前员工分类范围过滤，另需导出权限并记录操作。 */
+    @GetMapping("/export") @SaCheckPermission({"inventory:material:list","inventory:material:export"})
+    @Log(title="物料档案导出",businessType=BusinessType.EXPORT,isSaveResponseData=false)
+    public R<List<Map<String,Object>>> exportMaterials() { return list(null,null,null,null); }
+
+    /** 导入逐行复用物料新增及分类校验，同时要求导入和新增权限。 */
+    @PostMapping("/import") @SaCheckPermission({"inventory:material:import","inventory:material:add"})
+    @Transactional(rollbackFor=Exception.class)
+    @Log(title="物料档案导入",businessType=BusinessType.INSERT,isSaveRequestData=false,isSaveResponseData=false)
+    public R<String> importMaterial(@RequestBody Map<String,Object> body) { return save(null,body); }
+
     /** 供物料页面安全构建分类树；仅返回授权节点与用于展示路径的祖先名称。 / Return authorized taxonomy nodes and path-only ancestors. */
     @GetMapping("/category-options") @SaCheckLogin
     public R<Map<String,Object>> categoryOptions() {

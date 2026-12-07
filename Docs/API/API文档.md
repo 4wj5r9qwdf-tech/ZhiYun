@@ -11,16 +11,16 @@
 最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
 既有测试记录（2026-11-24）：代码生成 API 路由和权限静态核对通过；涉及文档的 diff 与本地链接核对通过
-最近修改时间：2026-11-27
-修改标记：ZY-ERP-20261125-款式部件裁片基础资料；ZY-ERP-20261127-部件资料验收及 MCP/Skill 运行时收尾
-最近测试时间：2026-11-27
-测试人员：Codex（开发自测）
-测试状态：部件资料用户验收通过；开发服务部件 MCP 7/7 发现、schema、开发管理员目录读写和审计回读通过，员工聊天 Skill ToolCallback 读取通过；普通员工权限及编码规则写工具待核；裁剪类型、裁片和款式构成待验收
+最近修改时间：2026-12-06
+修改标记：ZY-ERP-20261206-国家地区MCP与Skill静态复核；ZY-ERP-20261201-裁剪类型资料Skill及MCP接入
+最近测试时间：2026-12-06
+测试人员：待确认（本轮由AI辅助完成静态核对）
+测试状态：国家/地区12个MCP工具与API、Skill名称及JSON示例静态核对通过；运行时发现、员工权限和真实写入待验证。其他功能状态未因此复验
 -->
 # API 文档（总索引）
 
 > 版本：v1.2
-> 更新日期：2026-11-27
+> 更新日期：2026-12-06
 > 说明：功能 API/MCP 契约总索引。先在此定位功能分组与接口，再进分组文档看完整契约。普通 REST 已实现不等于 MCP 已注册；每组需明确运行时状态。**分组文档一律放 `Docs/API/` 目录。**
 
 > MCP 调用方请先阅读[智能体 Skill 索引](../Skills/README.md)及[通用 MCP 调用指南](../Skills/MCP调用指南.md)。字段表编写遵守[API 文档规范](../规范/API文档规范.md)：逐字段说明省略、`null`、空白、空数组/对象的行为、用法和示例；功能分组文档是 REST、MCP 与 Skill 共用的字段语义来源。每个功能 Skill 包含工具名和可复制的 `arguments` 示例；运行时 `tools/list` 的 `inputSchema` 决定其已公开 schema 的类型与必填项，`Map` 对象的内部字段以 API 字段表为准。
@@ -71,13 +71,14 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 
 | 功能分组 | 英文键 | 分组文档 | 状态 | 验收日期 |
 |---|---|---|---|---|
+| 国家/地区 | country_region | [国家地区API.md](国家地区API.md) | 基础功能当前阶段用户验收通过（2026-12-05）；12个 MCP 工具与 Skill 已登记，运行时发现和员工权限验证待做 | 2026-12-05 |
 | 标签管理 | `tag` | [标签管理API.md](标签管理API.md) | 2026-11-20 用户验收通过；REST、权限、主建表、Skill 已接入；开发服务 `tools/list` 已发现 11 个工具，普通员工权限和读写审计待核 | 2026-11-20 |
 | 计量单位 | `unit` | [计量单位API.md](计量单位API.md) | REST/MCP已实现；工具发现、单位读写及低权限拒绝已验证 | 用户验收通过（2026-11-05） |
 | 分类管理 | `category` | [分类管理API.md](分类管理API.md) | 体系与节点 REST/MCP 已实现，已有发现及读写验证记录 | 2026-11-06 用户验收通过 |
 | 颜色管理 | `color` | [颜色管理API.md](颜色管理API.md) | 用户验收通过（2026-11-07）；8个MCP工具发现，目录/选项/编码建议及颜色CRUD/启停真实调用通过 | 2026-11-07 |
 | 物料档案 | `material` | [物料档案API.md](物料档案API.md) | 一期、二期用户验收通过；运行时发现 9/9 MCP 工具；临时档案新增、列表、修改、启停、删除均已实调；普通账号权限与 SnailAI 确认卡待核 | 2026-11-20 |
 | 物料需求计划 | `material_demand_plan` | [物料需求计划API.md](物料需求计划API.md) | REST 与审批业务联动已实现；前后端构建通过、开发库迁移已应用；待用户验收；MCP/Skill 尚未接入 | — |
-| 款式部件裁片 | `style_cut` | [款式部件裁片API.md](款式部件裁片API.md) | 部件、裁片资料用户验收通过（2026-11-27）；裁片7个 MCP 工具及 Skill 已登记，静态测试和后端打包通过，认证发现/实调待员工会话；裁剪类型、款式构成和角色权限页面分别待验收 | 2026-11-27（部件、裁片资料） |
+| 款式部件裁片 | `style_cut` | [款式部件裁片API.md](款式部件裁片API.md) | 部件、裁片资料（2026-11-27）和裁剪类型资料（2026-12-01）用户验收通过；部件/裁片/裁剪类型 MCP 与 Skill 均已登记；裁剪类型5工具静态契约通过，认证发现、目录实调及审计回读待员工会话；款式构成和角色权限页面待验收 | 2026-12-01 |
 | 尺码管理 | `size` | [尺码管理API.md](尺码管理API.md) | REST/MCP 已实现；本轮补齐 9 个工具，运行时验证见测试清单 | 2026-11-04 |
 | 尺码组管理 | `size_group` | [尺码组管理API.md](尺码组管理API.md) | REST/MCP 已实现；本轮补齐 8 个工具，运行时验证见测试清单 | 2026-11-04 |
 | 客户档案 | `customer_master` | [客户档案API.md](客户档案API.md) | 本轮客户分类/默认类型/重置、联系人与地址详情及原主流程用户验收通过；REST/Skill/MCP 契约已更新；开发服务 `tools/list` 已发现 11 个客户工具（含分类选项），账号级权限过滤待核 | 2026-11-20 |
@@ -102,6 +103,8 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 | 方法 + 路径 | 说明 | 读/写 |
 |---|---|---|
 | `GET /system/color/list` | 查询颜色管理目录 | 只读 |
+| `GET /system/color/export` | 获取导出数据，需查看及导出权限 | 只读；开发中待验证 |
+| `POST /system/color/import` | 导入一条颜色，需导入及新增权限 | 写；开发中待验证 |
 | `GET /system/color/options` | 查询业务颜色选项，停用项带 `selectable=false` | 只读 |
 | `GET /system/color/next-code` | 获取下一颜色编码可编辑建议 | 只读 |
 | `POST /system/color` | 新增颜色 | 写 |
@@ -110,13 +113,15 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 | `DELETE /system/color/{id}` | 删除未被外键引用的颜色 | 写 |
 | `POST /system/color/code-rule` | 修改颜色编码自动生成参数 | 写 |
 
-> 权限码：`system:color:list/add/edit/remove`；编码规则复用 `system:config:edit`。MCP 工具：`color_list/options/next_code/create/update/set_status/delete/set_code_rule`；见[完整颜色管理契约](颜色管理API.md)。
+> 权限码：`system:color:list/add/edit/remove/import/export`；导入同时要求新增权限、导出同时要求查看权限；编码规则复用 `system:config:edit`。导入/导出权限及只读详情为本次开发改动，待员工账号验证。MCP 工具：`color_list/options/next_code/create/update/set_status/delete/set_code_rule`；见[完整颜色管理契约](颜色管理API.md)。
 
 ### 物料档案 material（`/inventory/material`）
 
 | 方法 + 路径 | 说明 | 读/写 |
 |---|---|---|
 | `GET /inventory/material/list` | 按员工分类权限查询物料目录 | 只读 |
+| `GET /inventory/material/export` | 按员工分类权限读取导出数据 | 只读 |
+| `POST /inventory/material/import` | 校验分类范围后逐条导入物料 | 写 |
 | `GET /inventory/material/category-options` | 查询当前员工可见分类及树路径节点 | 只读 |
 | `GET /inventory/material/default-category` | 查询当前员工可见范围内的页面默认分类类型 | 只读 |
 | `GET /inventory/material/options` | 查询授权范围内启用物料 | 只读 |
@@ -128,7 +133,7 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 | `DELETE /inventory/material/{id}` | 删除无业务引用物料 | 写 |
 | `POST /system/config/material-code-rule` | 保存物料编码规则 | 写 |
 
-> 权限码：`inventory:material:list/add/edit/remove`；编码及默认分类参数复用 `system:config:edit`。MCP 工具：`material_list/material_category_options/material_spec_templates/material_options/material_next_code/material_create/material_update/material_set_status/material_delete`；运行时已发现 9/9 工具，分类数据范围由服务端执行。物料档案一期、二期均已通过用户验收；详见[物料档案 API](物料档案API.md)。
+> 权限码：`inventory:material:list/add/edit/remove/import/export`；导入同时要求新增权，导出同时要求查看权。编码及默认分类参数复用 `system:config:edit`。MCP 工具：`material_list/material_category_options/material_spec_templates/material_options/material_next_code/material_create/material_update/material_set_status/material_delete`；运行时已发现 9/9 工具，分类数据范围由服务端执行。物料档案一期、二期曾通过用户验收，本轮权限改动待复验；详见[物料档案 API](物料档案API.md)。
 
 ### 组织架构 org（`/system/org` 复用；档案类型 org_category 由用户自选，仅展示标识）
 
@@ -215,6 +220,7 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 |---|---|---|
 | `GET /system/customer/category-options` | 当前人员可见分类树、默认分类类型和受限标识 | 只读 |
 | `GET /system/customer/list` | 客户档案分页查询；支持分类节点和分类类型筛选 | 只读 |
+| `GET /system/customer/export` | 导出当前筛选页，须具备客户查看和导出权限 | 只读；本轮改动待验证 |
 | `GET /system/customer/category-counts` | 当前人员可见客户总数及标签统计 | 只读 |
 | `GET /system/customer/{id}` | 当前人员可见的客户主档、联系人、地址和标签 | 只读 |
 | `GET /system/customer/duplicates`、`/sales-options`、`/options` | 同名提示、业务员筛选、启用客户选项 | 只读 |
@@ -239,7 +245,9 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 
 客户订单 PO 支持 `offlineDate` 默认下线日期；`GET /order/customer-orders/options` 返回 `offlineLeadDays`，由系统参数 `order.customer.offlineLeadDays` 设置，未设置时为 0 个自然日。前端按 PO 默认交期计算建议日期，允许手动修改，保存后作为订单快照。`POST /system/config/order-offline-lead-days` 接收整数 `days`（0–3650），需要系统参数编辑权限。款式规格行支持 `unitPrice` 加工单价（可空、非负、最多两位小数），服务端以精确十进制计算 `processingAmount`；空单价代表待填写，不等同零。单款单价按件，套装单价按套。订单总额按各规格金额汇总，缺失单价时标记金额未完整。
 
-客户订单 `POST /order/customer-orders/{id}/transition` 的 `action=unsubmit` 可将待审核订单退回草稿，需要制单权限，清除需求快照，并检查当前修订号。已审核订单的反审核改走 `POST /order/customer-orders/{id}/reverse-approval`，请求体为 `{"revision":4,"reason":"反审核原因"}`，需要订单编辑权限和已绑定的 `customer_order_unapprove` 审批流程；流程未绑定时拒绝申请，不回退为直接审核权限。发起后原订单仍保持已审核，审批退回/终止时也不改变原单；审批通过后订单退回草稿并清除需求快照，再次提交时重新启动客户订单普通审批。申请时和审批通过回调时均锁定订单并检查版本及未取消的物料需求计划；关联计划必须先反审核并取消。其他下游单据接入后仍须补充引用检查。
+客户订单价格权限改造（开发中）：`order:customer-order:price:view` 控制价格和金额返回；`order:customer-order:price:edit` 与查看权限共同控制价格填写和修改，仍需单据编辑权限。无查看权限时订单列表、详情、写操作响应及审批详情不返回 `unitPrice` 和 `processingAmount`；无价格编辑资格时按稳定明细键保留旧价、拒绝未经授权变更以及移除已定价规格。订单关键字查询不搜索包含价格的整份 JSON；订单操作日志的详细载荷按价格查看权限控制。价格权限迁移见 `sql/客户订单价格权限_20261201.sql`，角色需由管理员分配；普通员工真实会话及接口旁路验证待完成。
+
+客户订单操作权限分别为 `order:customer-order:list`、`add`、`edit`、`submit`、`review`、`cancel`、`unapprove`，价格权限另行控制。新增权限点由管理员配置，迁移脚本为 `sql/客户订单操作权限拆分_20261202.sql`。配置普通审批流程时使用提审权限提交；未配置流程时审核人员可直接审核草稿。`action=unsubmit` 需要提审权限并清除需求快照。`POST /order/customer-orders/{id}/reverse-approval` 需要反审核权限和原因：配置反审核流程时发起审批，未配置时直接退回草稿并清除需求快照。两种方式均检查版本和未取消的物料需求计划；关联计划必须先处理。其他下游单据接入后仍须补充引用检查。
 
 客户订单提交和审核不以 BOM 完成作为前置条件；草稿中的用料试算是临时预览。已审核订单可调用 `POST /order/customer-orders/{id}/demand/calculate`，提交当前 `revision`；已有快照时还须明确传入 `recalculate=true`。接口要求订单列表及制单权限和订单数据访问范围。关联的需求计划若仍是未调整草稿，会在同一事务内同步新的完整算料快照；计划存在人工调整、已提交或已审核状态时，重新算料会被拒绝，避免覆盖计划工作。BOM 缺失或用料不完整时返回 `saved=false` 和带缺失原因的 `plans`，不写入正式快照；全部完整时返回 `saved=true`、`plans` 和最新 `order`，事务内归档旧用料快照、保存新快照并记录业务审计。订单列表 `demandState` 区分未算料、已算料、BOM 更新、BOM 不可用和待核对。历史表增量见 `sql/订单算料快照历史_20261114.sql`。独立物料需求计划接口、字段、审批、权限和迁移状态见[物料需求计划 API 契约](物料需求计划API.md)；前后端构建与 WSL 开发库迁移已通过，待用户验收；MCP/Skill 尚未接入。
 
@@ -297,18 +305,21 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 - 联系方式只有客户维护权限可读原值；操作日志不保存客户请求与响应正文。
 - 停用标签原关联可保留且显示名称，新增关联服务端拒绝。
 
-## 国家/地区基础资料（2026-11-03）
+客户订单草稿的订单默认、PO 和交付批次均支持结构化目的地：服务端检查地区状态与归属，并保存当时国家名称、地区路径与快照标识。未变更地区保留原名称快照，旧目的地文本继续回显；空国家对象显式清除地区，PO 未指定地区时页面跟随订单。区域和国家删除时检查已保存订单快照中的引用。客户地址使用当前所选行政区节点 ID（可停在任意层级）；已停用原值可保留。客户地址和订单目的地联动已开发，员工账号和业务联动仍需验收。
 
-- GET `/system/country-region/options`：登录后获取编码、中英文名称及启停状态；包含停用项以显示已有引用，前端禁止新增选择停用项。
-- GET `/system/country-region/list`：目录管理查询，需 `system:country:list`。
-- POST `/system/country-region`：新增编码和名称，需 `system:country:add`；编码创建后不可更改。
-- PUT `/system/country-region/{code}`：修改名称；PUT `/system/country-region/{code}/status`：启停；均需 `system:country:edit`。不提供物理删除。
-- 客户主档与地址分别提交 `country_region_code`；名称 `country_region` 由服务端按编码保存快照。已停用编码仅允许原记录保留；未能唯一匹配的旧手填值可原样保留或清除，修改为其他地区时必须选择有效编码。
-- 客户列表 `country_display` 优先显示标准资料的当前中文名；详情中的 `country_region` 是保存时名称或未匹配旧值。订单目的地和实际发货目的地不读取客户所在地区作为事实。
+行政区 /system/administrative-regions 以 ID 和 parentId 保存用户维护的任意深度层级；列表为平铺记录，由 parentId 还原树。编码是最多50字符的业务字符串，同一国家内不区分大小写唯一并保留前导零。新增未传编码时按国家或直属上级编码为前缀、同一直属上级范围独立递增，默认每级两位；手工、修改和删除过的编码保留历史，自动生成不回收编号。自动编码关闭时必须手动填写；上级未编码时须先补齐。有下级的行政区不能直接调整上级或修改已有编码。客户地址关联员工所选行政区节点 ID，可停在任意层级；客户订单、PO及交付批次目的地另存结构化地区 ID 和单据快照。
+
+## 国家/地区与行政区
+
+- 国家/地区及行政区 REST、权限、自动编码、删除保护、MCP、Skill 和客户地址字段契约见[国家地区API.md](国家地区API.md)。
+- GET /system/country-region/options 仅要求登录并包含停用项供历史显示；目录列表和行政区管理查询需 system:country:list。
+- 国家/地区编码创建后固定；国家/地区删除采用软删除，且服务端检查客户主档、地址、订单目的地和下级行政区引用。
+- 行政区树由用户维护；系统不预置省市县，不设层级上限。行政区自动编码默认每级两位，按国家编码或直属上级编码逐级生成，并保留已用历史。
+- 客户地址的行政区字段使用行政区 ID；旧省、市、区文本字段只作兼容。客户订单、PO和交付批次的目的地与客户所在地分别保存。
 
 - [款式档案 API](款式档案API.md)：单款、套装、规格、附件及 MCP 契约。
 - [款式 BOM API](款式BOMAPI.md)：BOM 版本、用料规则、覆盖核对、试算及 MCP。
-- [款式部件裁片 API](款式部件裁片API.md)：三个基础目录及一张款式部件裁剪构成配置的完整关系树契约；部件、裁片资料已验收并补齐 MCP/Skill；裁片认证运行时发现和实调仍待员工会话，裁剪类型、款式构成和角色权限页面仍待分别验收。
+- [款式部件裁片 API](款式部件裁片API.md)：三个基础目录及一张款式部件裁剪构成配置的完整关系树契约；部件、裁片和裁剪类型资料已验收，三类基础资料均已登记 MCP/Skill；裁剪类型认证运行时发现和目录审计实调仍待员工会话，款式构成和角色权限页面仍待分别验收。
 
 人员分类权限设置的 REST、MCP 和授权结构详见[人员分类权限 API](人员分类权限API.md)。该设置需单独授予 `system:person:categoryScope`，不能通过普通角色并集隐式获得。
 

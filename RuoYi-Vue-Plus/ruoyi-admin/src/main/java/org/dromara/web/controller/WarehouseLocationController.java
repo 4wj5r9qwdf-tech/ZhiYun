@@ -102,7 +102,7 @@ public class WarehouseLocationController {
     }
 
     /** 查询单条仓储位置及其父级路径。 */
-    @SaCheckPermission("inventory:location:query")
+    @SaCheckPermission(value = {"inventory:location:list", "inventory:location:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/{id}")
     public R<Map<String, Object>> detail(@PathVariable Long id) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
@@ -124,6 +124,24 @@ public class WarehouseLocationController {
     @Transactional
     @PostMapping
     public R<String> add(@RequestBody Map<String, Object> body) {
+        // 普通新增的来源由服务端确定，客户端字段不能伪造导入审计。
+        return createLocation(body, false);
+    }
+
+    /** CSV 导入每一行均由专用入口校验新增和导入权限，并独立提交。 */
+    @SaCheckPermission({"inventory:location:add", "inventory:location:import"})
+    @Log(title = "导入仓库布局", businessType = BusinessType.INSERT)
+    @Transactional
+    @PostMapping("/import-row")
+    public R<String> importRow(@RequestBody Map<String, Object> body) {
+        // MCP 可直接调用此方法，显式校验避免依赖 HTTP 代理拦截。
+        cn.dev33.satoken.stp.StpUtil.checkPermission("inventory:location:add");
+        cn.dev33.satoken.stp.StpUtil.checkPermission("inventory:location:import");
+        return createLocation(body, true);
+    }
+
+    /** 复用新增校验；审计来源只由服务端入口决定。 */
+    private R<String> createLocation(Map<String, Object> body, boolean imported) {
         Long warehouseId = longValue(body.get("warehouseId"));
         lockWarehouse(warehouseId);
         Long parentId = longValue(body.get("parentLocationId"));
@@ -145,7 +163,7 @@ public class WarehouseLocationController {
             """, Long.class, warehouseId, parentId, value(body, "locationCode"), value(body, "locationName"), level,
             boolValue(body.get("agvReachable"), true), decimalValue(body.get("capacityLimit")), value(body, "capacityUnit"),
             status(body.get("locationStatus")), value(body, "externalLocationCode"), value(body, "remark"), LoginHelper.getUserId());
-        recordAudit("csv_import".equals(value(body, "entrySource")) ? "导入" : "新增", id, Map.of(), auditSnapshot(id));
+        recordAudit(imported ? "导入" : "新增", id, Map.of(), auditSnapshot(id));
         return R.data(code);
     }
 

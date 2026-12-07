@@ -15,6 +15,8 @@
 | GET `/system/category/scheme-options` | 公共分类类型选项 | 已登录 | 幂等、无副作用、包含停用项供历史显示、无需审批 |
 | GET `/system/category/next-code?schemeId=...&parentId=...` | 当前类型和父级下的下一个编码建议 | `system:category:add` | `parentId`可省略表示根分类；返回`enabled/code`；只读预览，正式保存仍由服务端重新分配；关闭自动生成时返回空code |
 | GET `/system/category/list?schemeId=...` | 单分类类型完整平铺树节点 | `system:category:list` | 幂等、无副作用、schemeId必填、无需审批 |
+| GET `/system/category/export?schemeId=...` | 读取分类类型的导出数据 | `system:category:list` 和 `system:category:export` | schemeId 必填，记录导出操作；员工账号运行验证待完成 |
+| POST `/system/category/import` | 导入单条分类 | `system:category:import` 和 `system:category:add` | 输入与新增分类一致，逐条校验并记录审计；员工账号运行验证待完成 |
 | GET `/system/category/options?schemeId=...` | 单分类类型业务选项 | 已登录 | 幂等、无副作用、schemeId必填、按整条父链及分类类型标记selectable、无需审批 |
 | POST `/system/category/schemes` | 新增分类类型 | `system:category:add` | 非幂等、写分类类型与审计、编码/名称唯一、无审批但智能体须确认 |
 | PUT `/system/category/schemes/{id}` | 完整更新/启停分类类型 | `system:category:edit` | 目标值幂等但写审计/时间、编码固定且深度不破坏现有树、须确认 |

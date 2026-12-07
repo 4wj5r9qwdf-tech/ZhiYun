@@ -9,14 +9,14 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-01
+修改标记：ZY-ERP-20261201-组织架构权限分项接入及只读详情
+最近测试时间：2026-12-01
+测试人员：Codex（智能体）
+测试状态：通过（vue-tsc 类型检查与 Vite 生产构建）
+测试范围与记录位置：组织查看/新增/编辑/删除入口与只读详情；`npm run build`；未做不同员工角色的浏览器实测
 -->
 <script setup lang="ts">
 import '../assets/standard-list-fill.css'
@@ -33,6 +33,8 @@ import message from 'ant-design-vue/es/message'
 import { SHOW_PARENT } from 'ant-design-vue/es/vc-tree-select'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
+import { can } from '../utils/perms'
+import PermissionGate from '../components/PermissionGate.vue'
 
 
 // ===== 列表 =====
@@ -63,9 +65,15 @@ const selectedSubtree = computed(() => {
 // 业务管辖：每个部门管辖了多少被管部门（orgId -> 数），列表展示
 // 表单里被管部门选择（管理范围多选）
 const managedIds = ref<string[]>([])
+// 列表权限负责进入组织目录，新增、编辑和删除分别独立判断；无编辑权限时复用详情表单只读展示。
+const canView = computed(() => can('system:org:list'))
+const canAdd = computed(() => can('system:org:add'))
+const canEdit = computed(() => can('system:org:edit'))
+const canRemove = computed(() => can('system:org:remove'))
 
 const manageNames = ref<Record<string, string[]>>({})
 async function loadManageCounts() {
+  if (!canView.value) { manageNames.value = {}; return }
   try {
     const res: any = await api.get('/system/org/manage-counts')
     if (res.code === 200) manageNames.value = res.data || {}
@@ -264,6 +272,8 @@ const pagedRows = computed(() => orgRows.value.slice((orgPage.value - 1) * orgPa
 watch([keyword, filterCategory, filterStatus, selectedOrgId], () => { orgPage.value = 1 })
 
 async function loadTree() {
+  // 前端权限隐藏不能替代接口鉴权；无列表查看权限时不发起必然被拒绝的查询。
+  if (!canView.value) { tree.value = []; return }
   loading.value = true
   try {
     const res: any = await api.get('/system/org/list')
@@ -321,6 +331,8 @@ async function loadBuildings() {
 
 // 状态切换（0 启用 / 1 停用），走编辑接口整行提交
 async function toggleStatus(row: any, checked: any) {
+  // 启停属于编辑权限，按钮禁用和请求前检查共同避免无意发起写请求。
+  if (!canEdit.value) return
   const res: any = await api.put('/system/org', {
     orgId: row.orgId, parentId: row.parentId, orgName: row.orgName,
     orgCategory: row.orgCategory, buildingId: row.buildingId ?? null, orderNum: row.orderNum,
@@ -357,6 +369,7 @@ function personFilter(input: string, option: any) { return String(option.label |
 
 const showDlg = ref(false)
 const isEdit = ref(false)
+const viewOnly = ref(false)
 const saving = ref(false)
 const formRef = ref()
 
@@ -424,6 +437,8 @@ function findNode(nodes: any[], id: string): any {
 
 
 function openAddTop() {
+  if (!canAdd.value) return
+  viewOnly.value = false
   isEdit.value = false
   form.value = emptyForm()
   managedIds.value = []
@@ -432,6 +447,8 @@ function openAddTop() {
 
 // 新增下级：parentId=当前部门；层级=父级深度+1
 function openAddChild(row: any) {
+  if (!canAdd.value) return
+  viewOnly.value = false
   isEdit.value = false
   form.value = emptyForm()
   form.value.parentId = String(row.orgId)
@@ -448,7 +465,9 @@ function onParentPicked(val: any) {
 }
 
 async function openEdit(row: any) {
+  if (!canView.value) return
   isEdit.value = true
+  viewOnly.value = !canEdit.value
   const res: any = await api.get(`/system/org/${row.orgId}`)
   if (res.code !== 200) { message.error('加载详情失败'); return }
   const d = res.data
@@ -488,25 +507,9 @@ async function loadManages(orgId: string) {
   } catch { managedIds.value = [] }
 }
 
-// 新增下级后：把新部门自动纳入直接上级的管辖范围（父的管辖列表追加新部门id）
-async function autoManageNewChild(parentId: string, childName: string) {
-  try {
-    await loadTree()   // 刷新，拿到新部门的 orgId
-    const parent = findNode(tree.value, String(parentId))
-    if (!parent) return
-    const child = (parent.children || []).find((n: any) => n.orgName === childName)
-    if (!child) return
-    const cur: any = await api.get(`/system/org/${parentId}/manages`)
-    const ids: string[] = cur.code === 200 ? (cur.data || []).map((x: any) => String(x)) : []
-    const cid = String(child.orgId)
-    if (!ids.includes(cid)) {
-      ids.push(cid)
-      await api.put(`/system/org/${parentId}/manages`, ids)
-    }
-  } catch { /* 自动纳入失败不影响保存 */ }
-}
-
 async function save() {
+  // 查看态不允许提交；新增和编辑分别使用各自权限码，状态切换仍归编辑授权。
+  if (viewOnly.value || !can(isEdit.value ? 'system:org:edit' : 'system:org:add')) return
   try {
     await formRef.value?.validate()
   } catch { return }
@@ -527,10 +530,8 @@ async function save() {
     }
     const res: any = isEdit.value ? await api.put('/system/org', payload) : await api.post('/system/org', payload)
     if (res.code === 200) {
-      // 编辑时同步保存管辖范围（新增部门先保存再编辑设置管辖）
+      // 编辑时提交用户明确调整的管辖范围；新增下级的默认管辖由新增接口在同一事务内建立。
       if (isEdit.value) await api.put(`/system/org/${payload.orgId}/manages`, managedIds.value)
-      // 新增下级时，自动把新部门纳入直接上级的管辖范围
-      if (!isEdit.value && payload.parentId) await autoManageNewChild(payload.parentId, payload.orgName)
       message.success('保存成功'); showDlg.value = false; loadTree(); loadManageCounts()
     }
     else message.error(res.msg || '保存失败')
@@ -540,6 +541,7 @@ async function save() {
 
 // 删除：后端会校验有无子部门/人员占用，失败时弹后端 msg
 function removeOrg(row: any) {
+  if (!canRemove.value) return
   Modal.confirm({
     title: '删除组织',
     content: `确认删除「${row.orgName}」？若有下级部门或已分配人员，后端将拒绝删除。`,
@@ -585,9 +587,9 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
 
     <!-- 按钮行：新增组织（最左）→ 查询 → 重置 …… 列设置（最右） -->
     <div class="filter-bar">
-      <a-button type="primary" @click="openAddTop"><PlusOutlined />新增组织</a-button>
-      <a-button type="primary" @click="loadTree">查询</a-button>
-      <a-button @click="resetFilters">重置</a-button>
+      <PermissionGate permissions="system:org:add"><a-button type="primary" @click="openAddTop"><PlusOutlined />新增组织</a-button></PermissionGate>
+      <PermissionGate permissions="system:org:list"><a-button type="primary" @click="loadTree">查询</a-button></PermissionGate>
+      <PermissionGate permissions="system:org:list"><a-button @click="resetFilters">重置</a-button></PermissionGate>
       <span class="filter-spacer"></span>
       <a-dropdown v-model:open="colSetOpen" :trigger="['click']">
         <a-button>⚙ 列设置</a-button>
@@ -636,7 +638,7 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
               </span>
             </template>
           </a-tree>
-          <a-empty v-else description="暂无组织，点右上'新增组织'创建顶层节点" />
+          <a-empty v-else :description="canView ? (canAdd ? '暂无组织，点右上新增组织创建顶层节点' : '暂无可查看的组织') : '当前账号没有组织查看权限'" />
         </div>
       </div>
 
@@ -649,7 +651,8 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
 
 
     <!-- 树表 -->
-    <a-table
+    <a-alert v-if="!canView" type="warning" show-icon message="当前账号没有组织查看权限；仍可使用已授权的新增操作。" />
+    <a-table v-else
       :columns="columns"
       :data-source="pagedRows"
       children-column-name="_flat_"
@@ -694,6 +697,7 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
         <template v-else-if="column.key === 'status'">
           <a-switch
             :checked="String(record.status) === '0'"
+            :disabled="!canEdit"
             checked-children="启用"
             un-checked-children="停用"
             @change="toggleStatus(record, $event)"
@@ -701,9 +705,9 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
         </template>
         <template v-else-if="column.key === 'ops'">
           <div class="ops-btns">
-            <a-button type="primary" size="small" @click="openEdit(record)">编辑</a-button>
-            <a-button size="small" @click="openAddChild(record)">新增下级</a-button>
-            <a-button danger size="small" @click="removeOrg(record)">删除</a-button>
+            <PermissionGate permissions="system:org:list"><a-button :type="canEdit ? 'primary' : 'default'" size="small" @click="openEdit(record)">{{ canEdit ? '编辑' : '查看' }}</a-button></PermissionGate>
+            <PermissionGate permissions="system:org:add"><a-button size="small" @click="openAddChild(record)">新增下级</a-button></PermissionGate>
+            <PermissionGate permissions="system:org:remove"><a-button danger size="small" @click="removeOrg(record)">删除</a-button></PermissionGate>
           </div>
         </template>
       </template>
@@ -716,24 +720,25 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
       :mask-closable="false"
       :keyboard="false"
       v-model:open="showDlg"
-      :title="isEdit ? '编辑组织' : '新增组织'"
+      :title="viewOnly ? '查看组织' : isEdit ? '编辑组织' : '新增组织'"
       width="800px"
       :confirm-loading="saving"
-      ok-text="保存"
-      cancel-text="取消"
-      @ok="save"
     >
+      <template #footer>
+        <a-button @click="showDlg = false">{{ viewOnly ? '关闭' : '取消' }}</a-button>
+        <PermissionGate :permissions="isEdit ? 'system:org:edit' : 'system:org:add'"><a-button v-if="!viewOnly" type="primary" :loading="saving" @click="save">保存</a-button></PermissionGate>
+      </template>
       <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" class="org-editor">
         <a-row :gutter="12">
           <a-col :span="24"><div class="org-section">基本信息</div></a-col>
           <a-col :xs="24" :sm="8">
             <a-form-item label="组织名称" name="orgName">
-              <a-input v-model:value="form.orgName" :maxlength="30" placeholder="请输入" />
+              <a-input v-model:value="form.orgName" :disabled="viewOnly" :maxlength="30" placeholder="请输入" />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="8">
             <a-form-item label="档案类型">
-              <a-select v-model:value="form.orgCategory">
+              <a-select v-model:value="form.orgCategory" :disabled="viewOnly">
                 <a-select-option value="部门">部门</a-select-option>
                 <a-select-option value="科室">科室</a-select-option>
                 <a-select-option value="小组">小组</a-select-option>
@@ -746,6 +751,7 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
                 v-model:value="form.parentId"
                 :tree-data="parentTree"
                 :field-names="{ label: 'orgName', value: 'orgId', children: 'children' }"
+                :disabled="viewOnly"
                 allow-clear
                 tree-default-expand-all
                 placeholder="不选 = 顶层"
@@ -758,19 +764,19 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
           <!-- 所在位置（渐进式：选楼→选层→填车间/房间，选到哪段算哪段，均可不填） -->
           <a-col :xs="24" :sm="8">
             <a-form-item label="所在建筑（哪栋楼，可不填）">
-              <a-select v-model:value="form.buildingId" allow-clear placeholder="请选择建筑（建筑档案）">
+              <a-select v-model:value="form.buildingId" :disabled="viewOnly" allow-clear placeholder="请选择建筑（建筑档案）">
                 <a-select-option v-for="b in buildings" :key="Number(b.plantId)" :value="Number(b.plantId)">{{ b.plantName }}</a-select-option>
               </a-select>
             </a-form-item>
           </a-col>
           <a-col v-if="form.buildingId" :xs="24" :sm="5">
             <a-form-item label="楼层（几层，可不填）">
-              <a-input-number v-model:value="form.floor" :min="1" :max="99" style="width:100%" placeholder="如 3" />
+              <a-input-number v-model:value="form.floor" :disabled="viewOnly" :min="1" :max="99" style="width:100%" placeholder="如 3" />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="form.buildingId ? 11 : 16">
             <a-form-item label="位置（车间/房间，可不填；如 裁剪车间 / 302室）">
-              <a-input v-model:value="form.location" :maxlength="100" placeholder="选到哪填到哪，不强制" />
+              <a-input v-model:value="form.location" :disabled="viewOnly" :maxlength="100" placeholder="选到哪填到哪，不强制" />
               <div v-if="composeLocation()" class="loc-preview">📍 {{ composeLocation() }}</div>
             </a-form-item>
           </a-col>
@@ -782,6 +788,7 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
                 v-model:value="managedIds"
                 :tree-data="manageTree"
                 :field-names="{ label: 'orgName', value: 'orgId', children: 'children' }"
+                :disabled="viewOnly"
                 multiple
                 allow-clear
                 tree-checkable
@@ -794,27 +801,27 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
           </a-col>
           <a-col :xs="12" :sm="4">
             <a-form-item label="排序">
-              <a-input-number v-model:value="form.orderNum" :min="0" style="width:100%" placeholder="数字越小越靠前" />
+              <a-input-number v-model:value="form.orderNum" :disabled="viewOnly" :min="0" style="width:100%" placeholder="数字越小越靠前" />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="8">
             <a-form-item label="负责人">
-              <a-select v-model:value="form.leader" allow-clear placeholder="选择负责人（可空）" show-search :filter-option="personFilter" :options="persons.filter(p => p.account_status === '0').map(p => ({ value: String(p.user_id_text ?? p.user_id), label: `${p.name || p.job_no}（${p.job_no}）` }))" />
+              <a-select v-model:value="form.leader" :disabled="viewOnly" allow-clear placeholder="选择负责人（可空）" show-search :filter-option="personFilter" :options="persons.filter(p => p.account_status === '0').map(p => ({ value: String(p.user_id_text ?? p.user_id), label: `${p.name || p.job_no}（${p.job_no}）` }))" />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="6">
             <a-form-item label="部门电话">
-              <a-input v-model:value="form.phone" :maxlength="11" placeholder="请输入部门电话" />
+              <a-input v-model:value="form.phone" :disabled="viewOnly" :maxlength="11" placeholder="请输入部门电话" />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="6">
             <a-form-item label="部门邮箱">
-              <a-input v-model:value="form.email" :maxlength="50" placeholder="请输入部门公共邮箱" />
+              <a-input v-model:value="form.email" :disabled="viewOnly" :maxlength="50" placeholder="请输入部门公共邮箱" />
             </a-form-item>
           </a-col>
           <a-col :xs="12" :sm="4">
             <a-form-item label="状态">
-              <a-switch v-model:checked="form.status" checked-value="0" un-checked-value="1" checked-children="启用" un-checked-children="停用" />
+              <a-switch v-model:checked="form.status" :disabled="viewOnly" checked-value="0" un-checked-value="1" checked-children="启用" un-checked-children="停用" />
             </a-form-item>
           </a-col>
           <a-col :span="24"><div class="org-editor-hint">档案类型用于标识组织；部门邮箱当前不自动发送审批通知。审批选择部门时匹配部门人员。</div></a-col>

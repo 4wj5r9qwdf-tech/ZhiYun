@@ -43,7 +43,8 @@ type Structure = { style: StyleOption; revision: string; parts: PartRow[]; remar
 type DraggedPiece = { cutType: CutTypeRow; piece: PieceRow } | undefined
 
 const endpoint = '/rd/style-cut'
-const canEdit = computed(() => can('rd:style-cut-composition:edit') && (!editing.value || !structure.value || structure.value.documentStatus === 'draft'))
+const canAdd = computed(() => can('rd:style-cut-composition:add'))
+const canEdit = computed(() => !!structure.value && structure.value.documentStatus === 'draft' && can(Number(structure.value.revision) === 0 ? 'rd:style-cut-composition:add' : 'rd:style-cut-composition:edit'))
 const canReview = computed(() => can('rd:style-cut-composition:review'))
 const canRemove = computed(() => can('rd:style-cut-composition:remove'))
 const editing = ref(false)
@@ -345,8 +346,8 @@ const quickPieceName = ref('')
 const quickPieceCode = ref('')
 const quickPieceSaving = ref(false)
 let quickPieceSelect: ((ids: string[]) => void) | undefined
-/** 沿用裁片资料的读写权限；新增后交给当前选择器的临时勾选状态。 */
-const canCreatePiece = computed(() => can('rd:pattern-piece:list') && can('rd:pattern-piece:edit') && canEdit.value)
+/** 快速创建同时要求构成编辑权、裁片目录读取权及独立新增权；新项随后仅进入当前选择器草稿。 */
+const canCreatePiece = computed(() => can('rd:pattern-piece:list') && can('rd:pattern-piece:add') && canEdit.value)
 function openQuickPiece(addSelected: (ids: string[]) => void) {
   quickPieceSelect = addSelected
   quickPieceName.value = ''
@@ -628,9 +629,9 @@ onMounted(loadBase)
 
     <template #default>
       <FoundationTable v-if="!editing" storage-key="style_cut_composition" :columns="columns" :rows="configuredStyles" :loading="loading" :action-width="260">
-        <template #actions><a-button v-if="canEdit" type="primary" @click="creating = true; editing = true; styleId = undefined; structure = undefined"><template #icon><PlusOutlined /></template>新增款式构成</a-button><a-button type="primary" @click="appliedKeyword=keyword.trim()">查询</a-button><a-button @click="keyword='';appliedKeyword=''">重置</a-button></template>
+        <template #actions><a-button v-if="canAdd" type="primary" @click="creating = true; editing = true; styleId = undefined; structure = undefined"><template #icon><PlusOutlined /></template>新增款式构成</a-button><a-button type="primary" @click="appliedKeyword=keyword.trim()">查询</a-button><a-button @click="keyword='';appliedKeyword=''">重置</a-button></template>
         <template #cell="{column,row}">{{ column.key==='documentStatus' ? (row.documentStatus==='draft' ? '草稿' : row.documentStatus==='approved' ? '已审核' : row.documentStatus) : (row[String(column.key)] ?? '—') }}</template>
-        <template #action="{row}"><a-space><a-button type="primary" size="small" @click="openStyle(row.id)">查看 / 编辑</a-button><a-button v-if="canReview && row.documentStatus==='draft'" size="small" @click="reviewDocument(row)">审核</a-button><a-button v-if="canRemove" danger size="small" :disabled="row.documentStatus!=='draft'" @click="deleteDocument(row)">删除</a-button></a-space></template>
+        <template #action="{row}"><a-space><a-button type="primary" size="small" @click="openStyle(row.id)">{{ can('rd:style-cut-composition:edit') && row.documentStatus==='draft' ? '编辑' : '查看' }}</a-button><a-button v-if="canReview && row.documentStatus==='draft'" size="small" @click="reviewDocument(row)">审核</a-button><a-button v-if="canRemove" danger size="small" :disabled="row.documentStatus!=='draft'" @click="deleteDocument(row)">删除</a-button></a-space></template>
       </FoundationTable>
       <section v-if="editing" class="editor-shell">
       <div class="editor-layout"><aside class="editor-nav"><div class="nav-kicker">款式裁剪构成</div><strong>{{ creating ? '新增构成' : '编辑构成' }}</strong><p>按顺序选择款式并配置裁片。</p><button type="button" @click="documentScroll('cut-basic')"><b>01</b><span>款式信息<small>选择款式与填写备注</small></span></button><button type="button" @click="documentScroll('cut-config')"><b>02</b><span>部件与裁片<small>查看类型、部件与裁片</small></span></button><button type="button" @click="openPackageSection"><b>03</b><span>裁片包构成<small>调整独立分包与合包</small></span></button></aside>

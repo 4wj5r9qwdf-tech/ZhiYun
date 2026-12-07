@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP RoleManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP RoleManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -9,14 +9,14 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-01
+修改标记：ZY-ERP-20261201-角色权限树改为节点独立勾选，支持纯查看授权
+最近测试时间：2026-12-01
+测试人员：Codex（开发自测）
+测试状态：前端 TypeScript 检查与 Vite 生产构建通过；角色权限树实际交互待员工会话验收
+测试范围与记录位置：角色分配权限树 checkStrictly 及保存祖先闭包；Docs/项目记录/测试与验收清单.md
 -->
 <script setup lang="ts">
 import '../assets/standard-list-fill.css'
@@ -306,6 +306,24 @@ const permChecked = ref<string[]>([])    // 已勾选（String id）
 const permHalf = ref<string[]>([])
 const permSaving = ref(false)
 
+// 权限节点保留各自的授权；半选仅表达子树未全部授权，不改变实际保存的节点。
+const permDisplay = computed(() => {
+  const granted = new Set(permChecked.value)
+  const checked: string[] = [], halfChecked: string[] = []
+  const visit = (node: any): { any: boolean, full: boolean } => {
+    const key = String(node.id)
+    const children = (node.children || []).map(visit)
+    const own = granted.has(key)
+    const any = own || children.some((child: any) => child.any)
+    const full = own && children.every((child: any) => child.full)
+    if (full) checked.push(key)
+    else if (any) halfChecked.push(key)
+    return { any, full }
+  }
+  permTree.value.forEach(visit)
+  return { checked, halfChecked }
+})
+
 /**
  * 祖先闭包：把 keys 中每个节点的所有祖先节点补进来。
  * 根因修复：严格模式(role.menu_check_strictly=1)回显的 checkedKeys 只含角色实际存了行的节点；
@@ -341,8 +359,9 @@ async function openPerm(row: any) {
     const res: any = await api.get(`/system/menu/roleMenuTreeselect/${row.roleId}`)
     if (res.code === 200) {
       permTree.value = res.data.menus || []
-      permChecked.value = (res.data.checkedKeys || []).map(String)
-      permHalf.value = (res.data.halfCheckedKeys || []).map(String)
+      // 严格勾选下，接口按角色配置只回传实际授权节点；补齐必要祖先以显示页面/目录入口，但不勾选兄弟操作权限。
+      permChecked.value = ancestorClosure(permTree.value, (res.data.checkedKeys || []).map(String))
+      permHalf.value = []
     } else message.error(res.msg || '加载菜单失败')
   } catch (e: any) { message.error(e?.response?.data?.msg || '加载菜单失败') }
 }
@@ -351,7 +370,7 @@ async function savePerm() {
   permSaving.value = true
   try {
     // 提交前补全祖先闭包：勾了按钮隐含所属页面/目录一起落库（否则"给了查询却进不了页面/列表403"）
-    const ids = new Set<string>([...permChecked.value, ...permHalf.value])
+    const ids = new Set<string>(permChecked.value)
     const menuIds = ancestorClosure(permTree.value, ids)
     const res: any = await api.put('/system/role/permission', {
       roleId: permDlg.value.roleId,
@@ -416,10 +435,26 @@ function extractKeys(v: any): string[] {
   return []
 }
 function onOrgCheck(keys: any) { orgChecked.value = extractKeys(keys) }
-function onPermCheck(keys: any, e: any) {
-  permChecked.value = extractKeys(keys)
-  const half = e?.halfCheckedKeys || e?.halfChecked
-  permHalf.value = Array.isArray(half) ? half.map(String) : []
+function onPermCheck(_keys: any, e: any) {
+  const key = String(e.node.key)
+  const granted = new Set(permChecked.value)
+  const find = (nodes: any[]): any => {
+    for (const node of nodes || []) {
+      if (String(node.id) === key) return node
+      const found = find(node.children)
+      if (found) return found
+    }
+  }
+  const node = find(permTree.value)
+  if (!node) return
+  const apply = (item: any, add: boolean) => {
+    if (add) granted.add(String(item.id)); else granted.delete(String(item.id))
+    for (const child of item.children || []) apply(child, add)
+  }
+  if (permDisplay.value.halfChecked.includes(key)) apply(node, true)
+  else if (granted.has(key)) apply(node, false)
+  else granted.add(key)
+  permChecked.value = ancestorClosure(permTree.value, granted)
 }
 
 onMounted(() => { loadList(); loadColState() })
@@ -581,16 +616,16 @@ onMounted(() => { loadList(); loadColState() })
       :confirm-loading="permSaving"
       @ok="savePerm"
     >
-      <div class="perm-tip">勾选该角色可用的功能（含页面与按钮级权限：查看/新增/编辑/删除；有审核的功能会以"审核"按钮出现）</div>
+      <div class="perm-tip">勾选功能可授予查看权限；下级权限部分勾选时显示半选，点击半选可全选下级权限。</div>
       <div class="perm-tree">
         <a-tree
           checkable
+          :check-strictly="true"
           default-expand-all
           :tree-data="permTree"
           :field-names="{ key: 'id', title: 'label', children: 'children' }"
-          :checked-keys="permChecked"
+          :checked-keys="permDisplay"
           @check="onPermCheck"
-          :half-checked-keys="permHalf"
           :selectable="false"
         />
       </div>

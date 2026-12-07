@@ -36,6 +36,16 @@ const definitionView = ref<'published'|'draft'>('published')
 const definitions = computed(() => props.kind === 'definition')
 const taskColumns = computed(() => [{key:'businessTypeLabel',title:'单据类型',width:120},{key:'businessCodeLabel',title:'单据编号',width:180},{key:'createByName',title:'发起人',width:120},{key:'flowName',title:'流程名称',width:160},{key:'nodeName',title:'审批节点',width:160},{key:'flowStatusName',title:'流程状态',width:120},{key:'createTime',title:'节点到达时间',width:180},...(props.kind==='finished'?[{key:'updateTime',title:'办理时间',width:180}]:[])])
 function rowBusinessType(row:any){if(['customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove'].includes(row.businessType))return row.businessType;const title=String(row.businessTitle||'');for(const [prefix,type] of [['客户订单反审核 ','customer_order_unapprove'],['物料需求计划反审核 ','material_demand_plan_unapprove'],['客户订单 ','customer_order'],['物料需求计划 ','material_demand_plan']])if(title.startsWith(prefix))return type;return ''}
+/** 待办办理按单据类型授予审核或反审核权限。 */
+function canHandleBusiness(type: string) {
+  const permissions: Record<string, string> = {
+    customer_order: 'order:customer-order:review',
+    material_demand_plan: 'order:material-demand-plan:review',
+    customer_order_unapprove: 'order:customer-order:unapprove',
+    material_demand_plan_unapprove: 'order:material-demand-plan:unapprove',
+  }
+  return !!permissions[type] && can(permissions[type]!)
+}
 function documentBusinessType(type:any){return String(type||'').replace('_unapprove','')}
 const businessTypeNames:Record<string,string>={customer_order:'客户订单',material_demand_plan:'物料需求计划',customer_order_unapprove:'客户订单反审核',material_demand_plan_unapprove:'物料需求计划反审核'}
 const businessTypePrefixes:Record<string,string>={customer_order:'客户订单 ',material_demand_plan:'物料需求计划 ',customer_order_unapprove:'客户订单反审核 ',material_demand_plan_unapprove:'物料需求计划反审核 '}
@@ -289,7 +299,7 @@ onMounted(load)
     <FoundationTable v-if="!definitions" page-toolbar :storage-key="`approval_${kind}_list`" :columns="taskColumns" :rows="taskRows" :loading="loading" :action-width="120" :server-total="total" :server-page="page" :server-page-size="pageSize" @page-change="(p,s)=>{page=p;pageSize=s;load()}">
       <template #actions><a-button type="primary" @click="query">查询</a-button><a-button @click="keyword='';query()">重置</a-button></template>
       <template #cell="{column,row}"><a v-if="column.key==='businessCodeLabel' && row.businessType" @click="openDocument(row)">{{ row.businessCodeLabel }}</a><span v-else>{{ (column.key === 'flowStatusName' ? (row.flowStatusName || ({waiting:'审批中',finish:'已完成',termination:'已终止',invalid:'已作废'} as Record<string,string>)[row.flowStatus]) : row[column.key]) || '—' }}</span></template>
-      <template #action="{row}"><a-button v-if="kind==='waiting' && row.businessType && can('approval:waiting:handle')" type="link" size="small" @click="openTask(row)">办理</a-button><a-button v-else-if="(kind==='finished' || kind==='copy') && row.businessType" type="link" size="small" @click="openTask(row)">查看进度</a-button><span v-else>—</span></template>
+      <template #action="{row}"><a-button v-if="kind==='waiting' && row.businessType" type="link" size="small" @click="openTask(row)">{{ canHandleBusiness(row.businessType) ? '办理' : '查看' }}</a-button><a-button v-else-if="(kind==='finished' || kind==='copy') && row.businessType" type="link" size="small" @click="openTask(row)">查看进度</a-button><span v-else>—</span></template>
     </FoundationTable>
     <div v-else class="list">
 
@@ -342,7 +352,7 @@ onMounted(load)
   <a-modal :open="!!current" :title="(kind === 'copy' ? '抄送的' : kind === 'waiting' ? '审批' : '查看') + (businessTypeNames[order?.businessType] || '业务单据') + ' ' + (order?.orderNo || order?.planNo || '')" :width="'min(1600px, 96vw)'" :closable="!processing" :mask-closable="false" :footer="null" @cancel="current = undefined">
     <div class="approval-layout"><section class="approval-history"><h3>审批进度</h3>
       <a-timeline><a-timeline-item v-for="(item,index) in order?.history || []" :key="index" :color="item.action === 'REJECT' ? 'red' : 'green'"><strong>{{ item.nodeName || '审批节点' }}</strong><div>{{ item.approver || '系统' }} · {{ item.action === 'REJECT' ? '退回' : item.nodeName === '申请人' ? '提交审批' : item.action === 'PASS' ? '通过' : '记录' }}</div><small>{{ item.updateTime ? new Date(item.updateTime).toLocaleString('zh-CN',{hour12:false}) : '' }}</small><div v-if="item.message" class="approval-opinion">{{ item.message }}</div></a-timeline-item>
-        <a-timeline-item v-if="kind === 'waiting' && can('approval:waiting:handle')" color="blue"><strong>{{ order?.nodeName || '当前节点' }} · 待处理</strong><a-form layout="vertical"><a-form-item label="审批意见"><a-textarea v-model:value="opinion" :maxlength="500" /></a-form-item><a-form-item v-if="backOptions.length && taskActionEnabled('back')" label="退回节点"><a-select v-model:value="backNode" :options="backOptions" placeholder="选择退回节点" /></a-form-item><a-form-item v-if="taskActionEnabled('copy')" label="通过时抄送">
+        <a-timeline-item v-if="kind === 'waiting' && canHandleBusiness(String(order?.businessType || current?.businessType || ''))" color="blue"><strong>{{ order?.nodeName || '当前节点' }} · 待处理</strong><a-form layout="vertical"><a-form-item label="审批意见"><a-textarea v-model:value="opinion" :maxlength="500" /></a-form-item><a-form-item v-if="backOptions.length && taskActionEnabled('back')" label="退回节点"><a-select v-model:value="backNode" :options="backOptions" placeholder="选择退回节点" /></a-form-item><a-form-item v-if="taskActionEnabled('copy')" label="通过时抄送">
           <a-button @click="chooseRuntimeAction('copy')">选择抄送人</a-button>
           <p>{{ (editCopies ? manualCopies : defaultCopies).map(user => user.nickName || user.userId).join('、') || '未选择' }}</p>
         </a-form-item>

@@ -86,12 +86,13 @@ public class BuildingController {
     }
 
     /** 查询单栋建筑档案，包含用途、面积、楼层和地址信息。 / Read one building with its usage, area, floor and address details. */
-    @SaCheckPermission("system:building:query")
+    // 查看权限覆盖详情；保留历史 query 授权，且详情和列表一样排除已删除记录。
+    @SaCheckPermission(value = {"system:building:list", "system:building:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/{plantId}")
     public R<Map<String, Object>> getInfo(@PathVariable Long plantId) {
-        Map<String, Object> row = jdbcTemplate.queryForMap(
-            "SELECT * FROM sys_building WHERE plant_id=?", plantId);
-        return R.ok(row);
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+            "SELECT * FROM sys_building WHERE plant_id=? AND del_flag='0'", plantId);
+        return rows.isEmpty() ? R.fail("建筑不存在") : R.ok(rows.get(0));
     }
 
     /**

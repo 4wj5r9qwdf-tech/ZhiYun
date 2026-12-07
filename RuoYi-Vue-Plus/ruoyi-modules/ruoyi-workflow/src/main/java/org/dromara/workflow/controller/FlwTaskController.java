@@ -58,11 +58,39 @@ import java.util.List;
 public class FlwTaskController extends BaseController {
 
     private final IFlwTaskService flwTaskService;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     private static final List<String> INTERNAL_VARIABLES=List.of("ignore", "ignoreDepute", "ignoreCooperate", "autoPass", "initiator", "initiatorOrgId", "businessId", "businessCode", "submit");
 
     /** 保留工作流内部变量由服务端设置，避免调用方伪造身份或绕过审批控制。 */
     private boolean hasInternalVariable(java.util.Map<String,Object> variables) {
         return INTERNAL_VARIABLES.stream().anyMatch(variables::containsKey);
+    }
+
+    /** 按任务关联的业务实例检查单据权限；普通工作流继续使用原有办理权限。 */
+    private void requireBusinessTaskPermission(Long taskId) {
+        cn.dev33.satoken.stp.StpUtil.checkPermission("approval:waiting:list");
+        var rows=jdbc.queryForList("""
+            SELECT a.business_type,a.state, EXISTS(SELECT 1 FROM flow_user u WHERE u.associated=t.id
+              AND u.processed_by=? AND u.type IN ('1','2','3') AND u.del_flag='0') AS assigned
+            FROM flow_task t JOIN sys_approval_business_instance a
+              ON a.instance_id=t.instance_id
+            WHERE t.id=? AND t.del_flag='0'
+            """,org.dromara.common.satoken.utils.LoginHelper.getUserIdStr(),taskId);
+        if (rows.size()>1) throw new org.dromara.common.core.exception.ServiceException("任务关联单据异常，请联系管理员");
+        if (rows.isEmpty()) {
+            cn.dev33.satoken.stp.StpUtil.checkPermission("approval:waiting:handle");
+            return;
+        }
+        if (!Boolean.TRUE.equals(rows.getFirst().get("assigned"))) throw new org.dromara.common.core.exception.ServiceException("该待办未分配给当前人员");
+        if (!"pending".equals(rows.getFirst().get("state"))) throw new org.dromara.common.core.exception.ServiceException("审批实例状态已变化，请刷新待办");
+        String permission=switch(java.util.Objects.toString(rows.getFirst().get("business_type"), "")) {
+            case "customer_order" -> "order:customer-order:review";
+            case "material_demand_plan" -> "order:material-demand-plan:review";
+            case "customer_order_unapprove" -> "order:customer-order:unapprove";
+            case "material_demand_plan_unapprove" -> "order:material-demand-plan:unapprove";
+            default -> throw new org.dromara.common.core.exception.ServiceException("该单据尚未配置审批权限");
+        };
+        cn.dev33.satoken.stp.StpUtil.checkPermission(permission);
     }
 
     /** 节点开关与角色权限共同限制办理操作。 / Enforce node settings in addition to role permissions. */
@@ -99,7 +127,6 @@ public class FlwTaskController extends BaseController {
      */
     @Log(title = "任务管理", businessType = BusinessType.INSERT)
     @RepeatSubmit()
-    @SaCheckPermission("approval:waiting:handle")
     @PostMapping("/completeTask")
     public R<Void> completeTask(@Validated(AddGroup.class) @RequestBody CompleteTaskBo completeTaskBo) {
         // HTTP 调用必须以当前登录人办理，不能由客户端传入内部权限绕过标记或伪造办理人。
@@ -108,6 +135,7 @@ public class FlwTaskController extends BaseController {
             return R.fail("办理人由当前登录账号确定");
         }
         if (hasInternalVariable(completeTaskBo.getVariables())) return R.fail("请求包含不允许的审批控制参数");
+        requireBusinessTaskPermission(completeTaskBo.getTaskId());
         if (completeTaskBo.getFlowCopyList() != null) requireNodeAction(completeTaskBo.getTaskId(), ButtonPermissionEnum.COPY);
         return toAjax(flwTaskService.completeTask(completeTaskBo));
     }
@@ -209,9 +237,9 @@ public class FlwTaskController extends BaseController {
      */
     @Log(title = "任务管理", businessType = BusinessType.INSERT)
     @RepeatSubmit()
-    @SaCheckPermission("approval:waiting:handle")
     @PostMapping("/terminationTask")
     public R<Boolean> terminationTask(@RequestBody FlowTerminationBo bo) {
+        requireBusinessTaskPermission(bo.taskId());
         requireNodeAction(bo.taskId(), ButtonPermissionEnum.TERMINATION);
         return R.ok(flwTaskService.terminationTask(bo));
     }
@@ -225,9 +253,9 @@ public class FlwTaskController extends BaseController {
      */
     @Log(title = "任务管理", businessType = BusinessType.UPDATE)
     @RepeatSubmit
-    @SaCheckPermission("approval:waiting:handle")
     @PostMapping("/taskOperation/{taskOperation}")
     public R<Void> taskOperation(@Validated @RequestBody TaskOperationBo bo, @PathVariable String taskOperation) {
+        requireBusinessTaskPermission(bo.getTaskId());
         ButtonPermissionEnum action = switch (taskOperation) {
             case "delegateTask" -> ButtonPermissionEnum.TRUST;
             case "transferTask" -> ButtonPermissionEnum.TRANSFER;
@@ -262,9 +290,9 @@ public class FlwTaskController extends BaseController {
      */
     @Log(title = "任务管理", businessType = BusinessType.INSERT)
     @RepeatSubmit()
-    @SaCheckPermission("approval:waiting:handle")
     @PostMapping("/backProcess")
     public R<Void> backProcess(@Validated({AddGroup.class}) @RequestBody BackProcessBo bo) {
+        requireBusinessTaskPermission(bo.getTaskId());
         if (hasInternalVariable(bo.getVariables())) return R.fail("请求包含不允许的审批控制参数");
         requireNodeAction(bo.getTaskId(), ButtonPermissionEnum.BACK);
         return toAjax(flwTaskService.backProcess(bo));

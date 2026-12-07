@@ -9,14 +9,14 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-MCP写工具确认契约；说明客户分类维护入口并补齐主数据写操作展示
- * 最近测试时间：2026-11-21
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261121-MCP写工具确认契约；ZY-ERP-20261201-组织查看权限兼容list与query
+ * 最近测试时间：2026-12-01
  * 测试人员：Codex（智能体）
- * 测试状态：通过（MCP 工具契约测试覆盖全部命名写工具、客户分类维护提示及工具注册）
- * 测试范围与记录位置：McpToolContractTest；Maven Surefire 报告
+ * 测试状态：通过（McpToolContractTest 11 项及 Maven reactor 测试构建）
+ * 测试范围与记录位置：MCP 工具契约与组织 list/query 校验编译；未做认证员工会话下的运行时调用
  */
 package org.dromara.web.mcp;
 
@@ -172,9 +172,9 @@ public class MasterDataMcpTools {
     }
 
     /** 读取单个公司档案详情。 / Read one company record by its identifier. */
-    @McpTool(name = "company_get", description = "按ID查询公司档案，需要 system:company:query")
+    @McpTool(name = "company_get", description = "按ID查询公司档案，需要 system:company:list 或 system:company:query")
     public R<?> companyGet(@McpToolParam(description = "公司ID，十进制字符串") String companyId) {
-        StpUtil.checkPermission("system:company:query");
+        StpUtil.checkPermissionOr("system:company:list", "system:company:query");
         return companyController.getInfo(requiredId(companyId, "公司ID"));
     }
 
@@ -189,7 +189,7 @@ public class MasterDataMcpTools {
     }
 
     /** 新增公司档案；文件与默认公司约束由公司控制器处理。 / Create a company while preserving controller-managed file and default-company rules. */
-    @McpTool(name = "company_create", description = "新增公司档案；body仅接受companyName、logoOssId、loginBgOssId、slogan、loginBgMode、nameColor、theme、isDefault；ID必须为十进制字符串，文件ID可用null清空；执行前展示公司名、文件、主题和默认状态并取得本次确认，需要 system:company:add")
+    @McpTool(name = "company_create", description = "新增公司档案；body仅接受companyName、logoOssId、loginBgOssId、slogan、loginBgMode、nameColor、theme、isDefault；ID必须为十进制字符串，文件ID可用null清空；执行前展示公司名、文件、主题和默认状态并取得本次确认，需要 system:company:add；设为默认还需公司编辑权限")
     public R<?> companyCreate(@McpToolParam(description = "公司新增字段对象；companyName必填，其余字段规则见公司API输入矩阵。文件ID只接受十进制字符串或null") Map<String, Object> body) {
         StpUtil.checkPermission("system:company:add");
         return companyController.add(companyBody(body, false));
@@ -227,9 +227,9 @@ public class MasterDataMcpTools {
     }
 
     /** 查询组织详情，并由控制器继续执行数据范围校验。 / Read organization details with controller-enforced data scope. */
-    @McpTool(name = "org_get", description = "按ID查询组织节点详情并检查数据范围，需要 system:org:query")
+    @McpTool(name = "org_get", description = "按ID查询组织节点详情并检查数据范围，需要 system:org:list 或 system:org:query")
     public R<?> orgGet(@McpToolParam(description = "组织ID，十进制字符串") String orgId) {
-        StpUtil.checkPermission("system:org:query");
+        checkOrgReadPermission();
         return orgController.getInfo(requiredId(orgId, "组织ID"));
     }
 
@@ -263,9 +263,9 @@ public class MasterDataMcpTools {
     }
 
     /** 查询组织当前管辖关系，不改变组织树本身。 / Read an organization's managed-organization links without changing its hierarchy. */
-    @McpTool(name = "org_manages_get", description = "查询某组织当前管辖的组织ID，需要 system:org:query")
+    @McpTool(name = "org_manages_get", description = "查询某组织当前管辖且调用人可见的组织ID，需要 system:org:list 或 system:org:query")
     public R<?> orgManagesGet(@McpToolParam(description = "管辖方组织ID，十进制字符串") String orgId) {
-        StpUtil.checkPermission("system:org:query");
+        checkOrgReadPermission();
         return orgController.listManages(requiredId(orgId, "组织ID"));
     }
 
@@ -281,10 +281,17 @@ public class MasterDataMcpTools {
     }
 
     /** 汇总返回各组织直接管辖信息，用于组织管理页面概况。 / Return managed-organization counts and names for organization summaries. */
-    @McpTool(name = "org_manage_counts", description = "查询各组织的被管辖数量和名称，需要 system:org:query")
+    @McpTool(name = "org_manage_counts", description = "查询调用人数据范围内各组织的被管辖数量和名称，需要 system:org:list 或 system:org:query")
     public R<?> orgManageCounts() {
-        StpUtil.checkPermission("system:org:query");
+        checkOrgReadPermission();
         return orgController.manageCounts();
+    }
+
+    /** 组织目录的新查看权限为 list；保留旧 query 以兼容已分配详情权限的角色。 / Accept the list view permission while preserving legacy detail-query grants. */
+    private void checkOrgReadPermission() {
+        if (!StpUtil.hasPermission("system:org:list") && !StpUtil.hasPermission("system:org:query")) {
+            StpUtil.checkPermission("system:org:list");
+        }
     }
 
     // 岗位管理 post / Job positions.
@@ -302,9 +309,9 @@ public class MasterDataMcpTools {
     }
 
     /** 查询岗位详情。 / Read one job-position record by identifier. */
-    @McpTool(name = "post_get", description = "按ID查询岗位详情，需要 system:post:query")
+    @McpTool(name = "post_get", description = "按ID查询岗位详情，需要 system:post:list 或 system:post:query")
     public R<?> postGet(@McpToolParam(description = "岗位ID，十进制字符串") String postId) {
-        StpUtil.checkPermission("system:post:query");
+        StpUtil.checkPermissionOr("system:post:list", "system:post:query");
         return postController.getInfo(requiredId(postId, "岗位ID"));
     }
 
@@ -370,9 +377,9 @@ public class MasterDataMcpTools {
     }
 
     /** 查询单个建筑档案详情。 / Read one building record by identifier. */
-    @McpTool(name = "building_get", description = "按ID查询建筑档案，需要 system:building:query")
+    @McpTool(name = "building_get", description = "按ID查询建筑档案，需要 system:building:list 或 system:building:query")
     public R<?> buildingGet(@McpToolParam(description = "建筑ID，十进制字符串") String plantId) {
-        StpUtil.checkPermission("system:building:query");
+        StpUtil.checkPermissionOr("system:building:list", "system:building:query");
         return buildingController.getInfo(requiredId(plantId, "建筑ID"));
     }
 

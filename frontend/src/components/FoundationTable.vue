@@ -9,14 +9,14 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-01
+修改标记：ZY-ERP-20261201-手动列宽溢出时按最小列宽自适应压缩
+最近测试时间：2026-12-01
+测试人员：Codex（开发自测）
+测试状态：前端生产构建通过；列宽溢出与恢复逻辑待页面验收
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md
 -->
 <script setup lang="ts">
 /**
@@ -25,7 +25,7 @@ AI辅助工具：Codex（智能体）
  */
 import '../assets/standard-list-fill.css'
 import { computed, inject, nextTick, onMounted, onBeforeUnmount, ref, watch, type Ref } from 'vue'
-export type FoundationColumn = { key: string; title: string; width?: number; numeric?: boolean; defaultVisible?: boolean }
+export type FoundationColumn = { key: string; title: string; width?: number; minWidth?: number; numeric?: boolean; defaultVisible?: boolean }
 const props = defineProps<{ storageKey: string; columns: FoundationColumn[]; rows: any[]; loading?: boolean; selectedKeys?: string[]; actionWidth?: number; pageToolbar?: boolean; serverTotal?: number; serverPage?: number; serverPageSize?: number }>()
 defineSlots<{ actions(): any; action(props: {row:any}): any; cell(props: {column:any;row:any}): any }>()
 // 标准列表可将表格工具栏放到左右分栏上方。 / Mount the table toolbar above the split layout.
@@ -37,6 +37,10 @@ const state = ref<{ key: string; visible: boolean; width: number }[]>([])
 const actionWidth = ref(props.actionWidth ?? 220)
 const tableRoot = ref<HTMLElement>()
 const manualWidths = ref(false)
+// 手动宽度作为用户偏好保留；视口不足时只压缩当前显示宽度，视口恢复后还原偏好。
+// Keep user widths as preferences; temporarily compress them to fit, then restore when space returns.
+const preferredWidths = ref<Record<string, number>>({})
+const preferredActionWidth = ref<number>()
 let widthObserver: ResizeObserver | undefined
 const page = ref(1), pageSize = ref(20), settings = ref(false), dragged = ref('')
 const preferenceKey = computed(() => `${props.storageKey}:${localStorage.getItem('userId') || 'anon'}`)
@@ -50,25 +54,78 @@ function restore() {
   const keys = new Set(props.columns.map(c => c.key))
   state.value = saved.filter(c => keys.delete(c.key)).map(c => ({ key: c.key, visible: c.visible !== false, width: Math.max(80, Number(c.width) || 160) }))
   props.columns.filter(c => keys.has(c.key)).forEach(c => state.value.push({ key: c.key, visible: c.defaultVisible !== false, width: c.width || 160 }))
+  preferredWidths.value = manualWidths.value ? Object.fromEntries(state.value.map(c => [c.key, c.width])) : {}
+  preferredActionWidth.value = manualWidths.value ? actionWidth.value : undefined
   void scheduleAutoFit()
 }
 /** 持久化仅保存视图设置，失败不影响业务。 / Persist non-sensitive per-user view preferences. */
-function persist() { try { localStorage.setItem(preferenceKey.value, JSON.stringify(manualWidths.value ? state.value : state.value.map(({key,visible})=>({key,visible})))) } catch { /* 存储不可用不阻塞业务。 / Storage is optional. */ } }
+function persist() {
+  try {
+    const saved = manualWidths.value
+      ? state.value.map(({ key, visible, width }) => ({ key, visible, width: preferredWidths.value[key] ?? width }))
+      : state.value.map(({ key, visible }) => ({ key, visible }))
+    localStorage.setItem(preferenceKey.value, JSON.stringify(saved))
+  } catch { /* 存储不可用不阻塞业务。 / Storage is optional. */ }
+}
 /** 按外层列表容器宽度自适应，避免读取被表格内容撑大的滚动体宽度。 / Fit to the outer list viewport, never to the content-expanded scroll body. */
 async function scheduleAutoFit() {
   await nextTick()
-  if(manualWidths.value)return
   // 滚动体可能按列宽扩展，不能用它测视口，否则会把已有溢出继续均分放大。
   // The scroll body may expand with its columns; measuring it would amplify existing overflow.
   const available=Math.max(0,(tableRoot.value?.clientWidth || 0)-20)
   if(!available)return
   const visible=state.value.filter(c=>c.visible)
-  const minWidth=(key:string)=>Math.max(90,Array.from(props.columns.find(c=>c.key===key)?.title||key).length*16+48)
-  const operation=props.actionWidth ?? 220
-  const required=(props.selectedKeys?48:0)+64+operation+visible.reduce((sum,c)=>sum+minWidth(c.key),0)
-  const extra=visible.length?Math.max(0,Math.floor((available-2-required)/visible.length)):0
-  state.value.forEach(c=>{c.width=minWidth(c.key)+(c.visible?extra:0)})
-  actionWidth.value=operation
+  const minWidth=(key:string)=>{
+    const definition=props.columns.find(c=>c.key===key)
+    return Math.max(90,definition?.minWidth||0,Array.from(definition?.title||key).length*16+48)
+  }
+  const fixed=(props.selectedKeys?48:0)+64
+  if(!manualWidths.value){
+    const operation=props.actionWidth ?? 220
+    const required=fixed+operation+visible.reduce((sum,c)=>sum+minWidth(c.key),0)
+    const extra=visible.length?Math.max(0,Math.floor((available-2-required)/visible.length)):0
+    state.value.forEach(c=>{c.width=minWidth(c.key)+(c.visible?extra:0)})
+    actionWidth.value=operation
+    return
+  }
+
+  // 用户的手动列宽优先保留；只在可见列超出视口时按各列可压缩空间同比收窄。
+  // Preserve custom widths unless visible columns overflow; then shrink proportionally to each column's slack.
+  const operationPreferred=Math.max(120,preferredActionWidth.value ?? actionWidth.value)
+  const widths=visible.map(c=>({
+    key:c.key,
+    preferred:Math.max(minWidth(c.key),preferredWidths.value[c.key] ?? c.width),
+    minimum:minWidth(c.key),
+  }))
+  const total=fixed+operationPreferred+widths.reduce((sum,c)=>sum+c.preferred,0)
+  if(total<=available){
+    widths.forEach(c=>{const item=state.value.find(s=>s.key===c.key);if(item)item.width=c.preferred})
+    actionWidth.value=operationPreferred
+    return
+  }
+
+  const operationMinimum=120
+  const shrinkables=[...widths.map(c=>({key:c.key,preferred:c.preferred,minimum:c.minimum})),{key:'__action',preferred:operationPreferred,minimum:operationMinimum}]
+  const capacity=shrinkables.reduce((sum,c)=>sum+Math.max(0,c.preferred-c.minimum),0)
+  const amount=Math.min(total-available,capacity)
+  let remaining=amount
+  shrinkables.forEach((column,index)=>{
+    const slack=Math.max(0,column.preferred-column.minimum)
+    const reduction=index===shrinkables.length-1
+      ? Math.min(slack,remaining)
+      : Math.min(slack,Math.floor(amount*(slack/Math.max(1,capacity))))
+    column.preferred-=reduction
+    remaining-=reduction
+  })
+  // 整数取整后如仍有少量溢出，按列顺序继续缩到各自下限。
+  for(const column of shrinkables){
+    if(remaining<=0)break
+    const reduction=Math.min(remaining,column.preferred-column.minimum)
+    column.preferred-=reduction
+    remaining-=reduction
+  }
+  widths.forEach(c=>{const item=state.value.find(s=>s.key===c.key);if(item)item.width=shrinkables.find(s=>s.key===c.key)?.preferred??c.minimum})
+  actionWidth.value=shrinkables.find(c=>c.key==='__action')?.preferred??operationMinimum
 }
 /** 重置到列定义默认值。 / Reset the current view to configured defaults. */
 function resetColumns() { try { localStorage.removeItem(preferenceKey.value); localStorage.removeItem(`${preferenceKey.value}:action-width`);localStorage.removeItem(`${preferenceKey.value}:manual-widths`) } catch { /* 继续恢复内存默认值。 / Continue with in-memory defaults. */ }; restore() }
@@ -79,11 +136,12 @@ function resize(key: string, event: MouseEvent) {
   const cell = event.currentTarget as HTMLElement
   if (event.clientX < cell.getBoundingClientRect().right - 14) return
   const item = state.value.find(c => c.key === key); if (!item) return
+  if(!manualWidths.value){preferredWidths.value=Object.fromEntries(state.value.map(c=>[c.key,c.width]));preferredActionWidth.value=actionWidth.value}
   manualWidths.value=true;try{localStorage.setItem(`${preferenceKey.value}:manual-widths`,'1')}catch{/* 存储不可用不阻塞拖动。 / Resizing works without storage. */}
   const origin = event.clientX, width = item.width
   const onMove = (e: MouseEvent) => { item.width = Math.max(80, width + e.clientX - origin) }
   stopResize?.()
-  const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); stopResize=undefined; suppressClickUntil=Date.now()+300; persist() }
+  const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); stopResize=undefined; suppressClickUntil=Date.now()+300; preferredWidths.value[key]=item.width;persist();void scheduleAutoFit() }
   stopResize=onUp
   document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp); event.preventDefault(); event.stopPropagation()
 }
@@ -91,11 +149,12 @@ function resize(key: string, event: MouseEvent) {
 function resizeAction(event: MouseEvent) {
   const cell=event.currentTarget as HTMLElement
   if(event.clientX<cell.getBoundingClientRect().right-14)return
+  if(!manualWidths.value){preferredWidths.value=Object.fromEntries(state.value.map(c=>[c.key,c.width]));preferredActionWidth.value=actionWidth.value}
   manualWidths.value=true;try{localStorage.setItem(`${preferenceKey.value}:manual-widths`,'1')}catch{/* 存储不可用不阻塞拖动。 / Resizing works without storage. */}
   const origin=event.clientX, width=actionWidth.value
   const onMove=(e:MouseEvent)=>{actionWidth.value=Math.max(120,width+e.clientX-origin)}
   stopResize?.()
-  const onUp=()=>{document.removeEventListener('mousemove',onMove);document.removeEventListener('mouseup',onUp);stopResize=undefined;persist();try{localStorage.setItem(`${preferenceKey.value}:action-width`,String(actionWidth.value))}catch{/* 不影响列表使用。 / Storage is optional. */}}
+  const onUp=()=>{document.removeEventListener('mousemove',onMove);document.removeEventListener('mouseup',onUp);stopResize=undefined;preferredActionWidth.value=actionWidth.value;persist();try{localStorage.setItem(`${preferenceKey.value}:action-width`,String(actionWidth.value))}catch{/* 不影响列表使用。 / Storage is optional. */}void scheduleAutoFit()}
   stopResize=onUp;document.addEventListener('mousemove',onMove);document.addEventListener('mouseup',onUp);event.preventDefault();event.stopPropagation()
 }
 const columns = computed(() => [

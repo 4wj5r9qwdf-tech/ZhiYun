@@ -922,7 +922,7 @@ onBeforeUnmount(() => {
       <section id="style-form-kind" class="form-section">
       <div class="section-heading"><div><strong>款式类型</strong><p>先选择单款或套装，套装再选择生产方式。</p></div></div>
       <a-form-item class="style-kind-field" label="款式类型" required>
-        <a-radio-group v-model:value="styleKind" :disabled="!!setDraft" class="style-kind-options">
+        <a-radio-group v-model:value="styleKind" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit) || !!setDraft" class="style-kind-options">
           <a-radio-button value="single">
             <span class="kind-icon">单</span>
             <span class="kind-copy"><strong>单款</strong><small>独立的服装款式，可设置颜色和尺码</small></span>
@@ -949,7 +949,7 @@ onBeforeUnmount(() => {
         <a-form-item label="款式名称" required><a-input v-model:value="form.name" :maxlength="120" /></a-form-item>
         <a-form-item label="客户"><a-select v-model:value="form.customerId" :options="customerOptions" show-search option-filter-prop="label" allow-clear placeholder="自主研发可留空" /></a-form-item>
         <a-form-item label="分类类型">
-          <a-select :value="defaultSchemeId ?? formSchemeId" :options="scopedSchemeOptions" :disabled="!!defaultSchemeId || categoryScopeUnavailable" allow-clear show-search option-filter-prop="label" placeholder="全部授权分类类型" @change="changeFormScheme" />
+          <a-select :value="defaultSchemeId ?? formSchemeId" :options="scopedSchemeOptions" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit) || !!defaultSchemeId || categoryScopeUnavailable" allow-clear show-search option-filter-prop="label" placeholder="全部授权分类类型" @change="changeFormScheme" />
         </a-form-item>
         <a-form-item label="款式分类" required>
           <a-tree-select v-model:value="form.categoryId" :tree-data="formCategoryTree" show-search tree-node-filter-prop="title" placeholder="请选择有权使用的分类" />
@@ -957,7 +957,7 @@ onBeforeUnmount(() => {
         <a-form-item label="季节"><a-select v-model:value="form.season" :options="seasonOptions" show-search allow-clear option-filter-prop="label" placeholder="选择季节" /></a-form-item>
       </div>
       <a-form-item class="style-tags-field" label="款式标签">
-        <TagSelect :key="String(!!setDraft) + (editId || 'new')" v-model="form.tagIds" :module-key="tagFeature" module-name="款式档案" :selected-options="selectedTagOptions" />
+        <span v-if="compositionRestricted || (!!editId && !canEdit)">{{ selectedTagOptions.map(item => item.label).join('、') || '—' }}</span><TagSelect v-else :key="String(!!setDraft) + (editId || 'new')" v-model="form.tagIds" :module-key="tagFeature" module-name="款式档案" :selected-options="selectedTagOptions" />
       </a-form-item>
       </section>
       <a-alert v-if="changingStyleKind" class="editor-tip" show-icon type="warning"
@@ -966,18 +966,18 @@ onBeforeUnmount(() => {
         <section id="style-form-spec" class="form-section"><div class="section-heading"><div><strong>可用规格</strong><p>可先保存款式，之后再补充颜色和尺码。</p></div></div>
         <div class="spec-grid">
           <a-form-item class="spec-panel" label="可用颜色">
-            <div class="selection-field"><a-button @click="colorPickerOpen = true">选择颜色</a-button><span v-if="!form.colorIds.length">尚未选择</span><a-tag v-for="id in form.colorIds" :key="id" closable @close.prevent="removeSpec('color', id)">{{ chosenLabels([id], specOptions.colors)[0] }}</a-tag></div>
+            <div class="selection-field"><a-button v-if="!compositionRestricted && (!editId || canEdit)" @click="colorPickerOpen = true">选择颜色</a-button><span v-if="!form.colorIds.length">尚未选择</span><a-tag v-for="id in form.colorIds" :key="id" :closable="!compositionRestricted && (!editId || canEdit)" @close.prevent="removeSpec('color', id)">{{ chosenLabels([id], specOptions.colors)[0] }}</a-tag></div>
           </a-form-item>
           <a-form-item class="spec-panel" label="可用尺码">
             <div class="selection-field">
-              <a-button @click="sizePickerOpen = true">选择尺码</a-button>
-              <a-select :value="undefined" :options="availableSizeGroups" show-search option-filter-prop="label"
+              <a-button v-if="!compositionRestricted && (!editId || canEdit)" @click="sizePickerOpen = true">选择尺码</a-button>
+              <a-select v-if="!compositionRestricted && (!editId || canEdit)" :value="undefined" :options="availableSizeGroups" show-search option-filter-prop="label"
                 aria-label="按尺码组带入" placeholder="按尺码组带入" not-found-content="暂无含启用尺码的尺码组"
                 class="size-group-select" @change="applySizeGroup" />
             </div>
             <div class="selection-field">
               <span v-if="!form.sizeIds.length">尚未选择</span>
-              <a-tag v-for="id in form.sizeIds" :key="id" closable @close.prevent="removeSpec('size', id)">{{ chosenLabels([id], specOptions.sizes)[0] }}</a-tag>
+              <a-tag v-for="id in form.sizeIds" :key="id" :closable="!compositionRestricted && (!editId || canEdit)" @close.prevent="removeSpec('size', id)">{{ chosenLabels([id], specOptions.sizes)[0] }}</a-tag>
             </div>
           </a-form-item>
         </div>
@@ -1012,7 +1012,7 @@ onBeforeUnmount(() => {
           <strong>还没有添加子款</strong><span>添加已有单款，或新建上衣、下装、帽子等子款。</span>
         </div>
         <div v-for="(member, index) in form.members" :key="index" class="member-card">
-          <div class="member-heading"><strong>子款 {{ index + 1 }}</strong><a-space><a-button :disabled="index === 0" size="small" @click="moveMember(index, -1)">上移</a-button><a-button :disabled="index === form.members.length - 1" size="small" @click="moveMember(index, 1)">下移</a-button><a-button danger size="small" @click="form.members.splice(index, 1)">移除</a-button></a-space></div>
+          <div class="member-heading"><strong>子款 {{ index + 1 }}</strong><a-space v-if="!compositionRestricted && (!editId || canEdit)"><a-button :disabled="index === 0" size="small" @click="moveMember(index, -1)">上移</a-button><a-button :disabled="index === form.members.length - 1" size="small" @click="moveMember(index, 1)">下移</a-button><a-button danger size="small" @click="form.members.splice(index, 1)">移除</a-button></a-space></div>
           <div class="member-row">
           <a-form-item :label="'子款 ' + (index + 1)" required>
             <a-select v-model:value="member.childId" :options="memberOptions(member)" show-search option-filter-prop="label" placeholder="选择已有单款" @change="value => selectMember(member, value)" />
@@ -1046,7 +1046,7 @@ onBeforeUnmount(() => {
                 <a-form-item label="备注"><a-input v-model:value="spec.remark" :maxlength="500" /></a-form-item>
               </div>
               <a-alert v-if="setSpecNeedsAlignment(spec)" type="warning" message="套装组成已变化，请同步子款后补齐配套。">
-                <template #action><a-button size="small" @click="alignSetSpec(spec)">同步子款</a-button></template>
+                <template v-if="!compositionRestricted && (!editId || canEdit)" #action><a-button size="small" @click="alignSetSpec(spec)">同步子款</a-button></template>
               </a-alert>
               <div v-for="item in spec.items" :key="item.childId" class="member-row">
                 <a-form-item label="子款">
@@ -1058,10 +1058,10 @@ onBeforeUnmount(() => {
                 </a-form-item>
                 <a-form-item label="子款尺码" required>
                   <a-select v-model:value="item.sizeId" :options="childSpecOptions(item, 'size')" :loading="loadingChildSpecs"
-                    show-search option-filter-prop="label" :disabled="!item.colorId" />
+                    show-search option-filter-prop="label" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit) || !item.colorId" />
                 </a-form-item>
               </div>
-              <a-space>
+              <a-space v-if="!compositionRestricted && (!editId || canEdit)">
                 <a-button :disabled="form.setSpecs.length >= 100" @click="addSetSpec(spec)">复制配套</a-button>
                 <a-button danger @click="form.setSpecs.splice(index, 1)">移除套装规格</a-button>
               </a-space>

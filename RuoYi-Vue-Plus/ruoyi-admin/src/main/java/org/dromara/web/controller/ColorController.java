@@ -58,6 +58,19 @@ public class ColorController {
         return R.ok(jdbc.queryForList("SELECT color_id::text AS id,color_code AS code,color_name AS name,color_value,sort_order,status,remark FROM base_color ORDER BY sort_order,color_code,color_id"));
     }
 
+    /** 导出复用目录读取，同时独立检查导出和查看权限并记录操作。 */
+    @SaCheckPermission({"system:color:list", "system:color:export"})
+    @Log(title = "颜色目录导出", businessType = BusinessType.EXPORT, isSaveResponseData = false)
+    @GetMapping("/export")
+    public R<List<Map<String, Object>>> exportColors() { return list(); }
+
+    /** 导入逐行走原新增校验及事务；导入和新增权限必须同时具备。 */
+    @SaCheckPermission({"system:color:import", "system:color:add"})
+    @Log(title = "颜色导入", businessType = BusinessType.INSERT, isSaveRequestData = false, isSaveResponseData = false)
+    @Transactional(rollbackFor = Exception.class)
+    @PostMapping("/import")
+    public R<String> importColor(@RequestBody Map<String, Object> body) { return add(body); }
+
     /** 业务选项保留停用记录并标记不可新选，供历史引用显示。 / Keep disabled options for history. */
     @SaCheckLogin
     @GetMapping("/options")

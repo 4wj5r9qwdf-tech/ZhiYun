@@ -3,7 +3,7 @@
  * 文件版本：1.0.0
  * 功能目的：让有权限的员工通过智能体查询、维护裁片主档及其自动编码参数。
  * 设计思路：仅开放已通过用户验收的裁片资料范围，不暴露部件、裁剪类型或款式构成；沿用 REST 控制器的权限、事务、编码校验和业务审计。
- * 实现方法：每个工具按当前员工身份校验权限，校验十进制字符串 ID 后调用既有目录控制器方法。
+ * 实现方法：查询使用 list 权限，新增、编辑/启停、删除分别使用 add、edit、remove 权限；校验十进制字符串 ID 后调用既有目录控制器方法。
  * 关键约束：写入前智能体必须向员工展示目标和影响并取得本次明确确认；被款式构成引用的裁片不可物理删除。
  * 依赖与引用：Docs/API/款式部件裁片API.md；Docs/Skills/裁片资料/SKILL.md；Docs/AI/织云AI集成总体规划.md
  * 初始开发人员：Codex（智能体）
@@ -11,11 +11,11 @@
  * 当前责任人：JY
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-29
- * 修改标记：ZY-ERP-20261127-裁片资料验收后MCP接入；ZY-ERP-20261129-补齐编码字符串与助记码大小写契约
- * 最近测试时间：2026-11-29
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261201-目录新增编辑删除权限拆分
+ * 最近测试时间：2026-12-01
  * 测试人员：Codex（智能体）
- * 测试状态：MCP 静态契约、Spring AI Skill 回调测试及后端打包通过；开发服务健康检查早于本轮打包，当前包未重启，认证 tools/list 与写调用待员工会话核验
+ * 测试状态：MCP 静态契约、Spring AI Skill 回调测试及后端打包通过；开发服务已重启且 /hello 正常；认证 tools/list 与写调用仍待员工会话核验
  * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
  */
 package org.dromara.web.mcp;
@@ -44,7 +44,7 @@ public class StyleCutPieceMcpTools {
     }
 
     /** 新增裁片；未提供编码时使用裁片自动编码规则。 / Create a piece, using its saved auto-code rule when code is blank. */
-    @McpTool(name = "pattern_piece_catalog_create", description = "新增裁片资料；调用前展示业务编码（字符串，手工值或将生成的规则）、名称、助记码、排序和备注并取得员工本次明确确认；需要 rd:pattern-piece:list 与 rd:pattern-piece:edit 权限")
+    @McpTool(name = "pattern_piece_catalog_create", description = "新增裁片资料；调用前展示业务编码（字符串，手工值或将生成的规则）、名称、助记码、排序和备注并取得员工本次明确确认；需要 rd:pattern-piece:list 与 rd:pattern-piece:add 权限")
     public R<?> create(
         @McpToolParam(description = "必填裁片名称；最多100字，同目录不区分大小写唯一") String name,
         @McpToolParam(description = "可选业务编码字符串；省略或空串时按裁片自动编码规则生成；自动编码关闭时必须填写；1至20位字母、数字、点、下划线或短横线，保留前导零", required = false) String code,
@@ -52,7 +52,7 @@ public class StyleCutPieceMcpTools {
         @McpToolParam(description = "可选排序；省略时默认0，范围0至1000000", required = false) Integer sortOrder,
         @McpToolParam(description = "可选备注；省略或空串保存为空；MCP 参数不传JSON null；最多500字", required = false) String remark) {
         StpUtil.checkPermission("rd:pattern-piece:list");
-        StpUtil.checkPermission("rd:pattern-piece:edit");
+        StpUtil.checkPermission("rd:pattern-piece:add");
         return controller.addCatalog("piece", new StyleCutStructureController.CatalogInput(
             name, mnemonicCode, sortOrder, remark, code));
     }
@@ -86,11 +86,11 @@ public class StyleCutPieceMcpTools {
     }
 
     /** 删除未被款式构成引用的裁片；被引用时服务端拒绝。 / Delete an unreferenced piece; the server rejects referenced records. */
-    @McpTool(name = "pattern_piece_catalog_delete", description = "物理删除未被款式构成引用的裁片；调用前展示编码、名称和引用数并取得员工本次明确确认；引用数大于0时删除会被拒绝，需要 rd:pattern-piece:list 与 rd:pattern-piece:edit 权限")
+    @McpTool(name = "pattern_piece_catalog_delete", description = "物理删除未被款式构成引用的裁片；调用前展示编码、名称和引用数并取得员工本次明确确认；引用数大于0时删除会被拒绝，需要 rd:pattern-piece:list 与 rd:pattern-piece:remove 权限")
     public R<?> delete(
         @McpToolParam(description = "裁片ID，正十进制字符串；从 pattern_piece_catalog_list 结果复制") String id) {
         StpUtil.checkPermission("rd:pattern-piece:list");
-        StpUtil.checkPermission("rd:pattern-piece:edit");
+        StpUtil.checkPermission("rd:pattern-piece:remove");
         return controller.removeCatalog("piece", McpInputValidator.requirePositiveId(id, "裁片ID"));
     }
 

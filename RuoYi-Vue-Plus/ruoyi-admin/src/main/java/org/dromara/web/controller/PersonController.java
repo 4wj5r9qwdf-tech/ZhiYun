@@ -9,21 +9,21 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
- * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261201-人员权限接入；服务端落实查看、操作及敏感字段独立授权
+ * 最近测试时间：2026-12-01
+ * 测试人员：Codex（智能体）
+ * 测试状态：2026-12-01 后端人员权限契约测试通过；开发库迁移重复执行幂等。普通员工角色组合及审计回读待运行验证
+ * 测试范围与记录位置：人员 REST 权限、手机号搜索侧信道、敏感字段读写与审计；Docs/API/人员信息API.md
  */
 package org.dromara.web.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.crypto.digest.BCrypt;
 import lombok.RequiredArgsConstructor;
-import cn.dev33.satoken.stp.StpUtil;
 import org.dromara.system.service.ISysRoleService;
 import org.dromara.system.service.ISysUserService;
 import org.dromara.common.core.domain.R;
@@ -67,7 +67,7 @@ public class PersonController {
         "PLANNER", "计划员", "WAREHOUSE", "仓管员", "QUALITY", "质检员");
 
     /** 返回人员维护界面可选的业务职责枚举，不授予任何单据操作权限。 / Return selectable business duties without granting document permissions. */
-    @SaCheckPermission("system:person:list")
+    @SaCheckPermission(value = {"system:person:list", "system:person:add", "system:person:edit"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/business-duty-options")
     public R<List<Map<String, String>>> businessDutyOptions() {
         return R.ok(List.of(
@@ -226,8 +226,12 @@ public class PersonController {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
             selectSql() + where.toString() + " ORDER BY " + order + " LIMIT ? OFFSET ?",
             args.toArray());
+        boolean canViewSensitive = canViewSensitiveData();
         for (Map<String, Object> r : rows) {
-            r.put("phone_masked", mask(str(r.get("phone_number"))));
+            String phone = str(r.get("phone_number"));
+            r.put("phone_masked", canViewSensitive ? phone : mask(phone));
+            // 不需要显示明文的列表响应不保留原始列，避免前端忽略脱敏字段后仍能读取原值。
+            if (!canViewSensitive) r.remove("phone_number");
         }
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         result.put("rows", rows);
@@ -238,7 +242,8 @@ public class PersonController {
     /**
      * 导出人员（CSV 带 BOM，Excel 可开；全量按筛选；敏感字段脱敏）。
      */
-    @SaCheckPermission("system:person:export")
+    @SaCheckPermission({"system:person:list", "system:person:export"})
+    @Log(title = "人员信息导出", businessType = BusinessType.EXPORT, isSaveResponseData = false)
     @GetMapping("/export")
     public R<Map<String, Object>> export(@RequestParam(required = false) String keyword,
                                          @RequestParam(required = false) String empStatus,
@@ -256,8 +261,10 @@ public class PersonController {
         applyDataScope(where, args);
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
             selectSql() + where.toString() + " ORDER BY u.user_id DESC", args.toArray());
+        boolean canViewSensitive = canViewSensitiveData();
         for (Map<String, Object> r : rows) {
-            r.put("phone_masked", mask(str(r.get("phone_number"))));
+            String phone = str(r.get("phone_number"));
+            r.put("phone_masked", canViewSensitive ? phone : mask(phone));
         }
         StringBuilder sb = new StringBuilder("﻿工号,姓名,性别,手机号,部门,岗位,角色,业务职责,状态,员工卡\r\n");
         for (Map<String, Object> r : rows) {
@@ -369,7 +376,7 @@ public class PersonController {
      * 组织树人数角标：每个节点统计本节点及下级的在册人员，口径与点选组织节点后的列表筛选一致。
      * Organization-tree badge counts include active employees in the node and descendants, matching the list filter.
      */
-    @SaCheckPermission("system:person:query")
+    @SaCheckPermission(value = {"system:person:list", "system:person:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/org-counts")
     public R<Map<String, Long>> orgCounts() {
         // 人数角标与人员列表使用同一数据范围和系统账号过滤。
@@ -457,9 +464,14 @@ public class PersonController {
     private void applyFilters(StringBuilder where, java.util.List<Object> args,
                               String keyword, String empStatus, Long orgId, String gender, String posts, String roles, String businessDuty) {
         if (keyword != null && !keyword.isBlank()) {
-            where.append(" AND (u.user_name LIKE ? OR u.nick_name LIKE ? OR u.phone_number LIKE ?)");
+            // 无敏感查看权时不允许通过手机号关键字反推出某号码属于哪名员工。
+            boolean maySearchPhone = canViewSensitiveData();
+            where.append(maySearchPhone
+                ? " AND (u.user_name LIKE ? OR u.nick_name LIKE ? OR u.phone_number LIKE ?)"
+                : " AND (u.user_name LIKE ? OR u.nick_name LIKE ?)");
             String kw = "%" + keyword.trim() + "%";
-            args.add(kw); args.add(kw); args.add(kw);
+            args.add(kw); args.add(kw);
+            if (maySearchPhone) args.add(kw);
         }
         if (empStatus != null && !empStatus.isBlank()) { where.append(" AND e.emp_status=?"); args.add(empStatus); }
         if (orgId != null) { where.append(" AND u.org_id=?"); args.add(orgId); }
@@ -507,7 +519,7 @@ public class PersonController {
      * 读取当前人员数据范围内的完整档案及岗位、角色、业务职责；移除密码散列，保留授权编辑所需的档案字段。
      * Read a full in-scope personnel profile with post, role and duty links; omit password hashes while retaining fields needed by authorized editors.
      */
-    @SaCheckPermission("system:person:query")
+    @SaCheckPermission(value = {"system:person:list", "system:person:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/{userId}")
     public R<Map<String, Object>> getInfo(@PathVariable Long userId) {
         // 详情不能绕过列表的数据范围，密码散列也不应返回给前端。
@@ -516,10 +528,16 @@ public class PersonController {
         detailArgs.add(userId);
         applyDataScope(detailWhere, detailArgs);
         List<Map<String, Object>> matches = jdbcTemplate.queryForList(
-            "SELECT u.*, e.* FROM sys_user u LEFT JOIN sys_person_ext e ON u.user_id=e.user_id" + detailWhere, detailArgs.toArray());
+            "SELECT u.*, e.*, d.org_name FROM sys_user u LEFT JOIN sys_person_ext e ON u.user_id=e.user_id " +
+                "LEFT JOIN sys_org d ON d.org_id=u.org_id" + detailWhere, detailArgs.toArray());
         if (matches.isEmpty()) return R.fail("人员不存在或无权查看");
         Map<String, Object> row = matches.get(0);
         row.remove("password");
+        boolean canViewSensitive = canViewSensitiveData();
+        // MCP 安全投影可读取脱敏副本；REST 页面仍按原权限决定敏感字段是否有明文。
+        row.put("phone_masked", mask(str(row.get("phone_number"))));
+        if (!canViewSensitive) PersonSensitiveDataPolicy.redactDatabaseFields(row);
+        row.put("sensitiveFieldsMasked", !canViewSensitive);
         List<Long> postIds = jdbcTemplate.queryForList(
             "SELECT post_id FROM sys_user_post WHERE user_id=?", Long.class, userId);
         List<Long> roleIds = jdbcTemplate.queryForList(
@@ -542,6 +560,23 @@ public class PersonController {
     @org.springframework.transaction.annotation.Transactional
     @PostMapping
     public R<Void> add(@RequestBody Map<String, Object> body) {
+        return createPerson(body);
+    }
+
+    /** 人员批量导入的单行写入入口；逐行要求导入和新增权限并复用同一业务校验、数据审计。 / Create one imported person row with both import and add permissions and the standard validation/audit path. */
+    @SaCheckPermission({"system:person:import", "system:person:add"})
+    @Log(title = "人员信息导入", businessType = BusinessType.IMPORT, isSaveRequestData = false)
+    @org.springframework.transaction.annotation.Transactional
+    @PostMapping("/import-row")
+    public R<Void> importRow(@RequestBody Map<String, Object> body) {
+        return createPerson(body);
+    }
+
+    /** 新增人员的共享事务业务逻辑；敏感字段另需敏感编辑权限。 / Shared person-creation logic; private fields require sensitive-edit permission. */
+    private R<Void> createPerson(Map<String, Object> body) {
+        if (PersonSensitiveDataPolicy.hasSensitiveInput(body, false) && !canEditSensitiveData()) {
+            return R.fail("新增敏感个人信息需要敏感信息编辑权限");
+        }
         String jobNo = str(body.get("jobNo"));
         if (jobNo == null || jobNo.length() != 6 || !jobNo.matches("\\d{6}")) {
             return R.fail("工号必须是6位数字");
@@ -566,7 +601,7 @@ public class PersonController {
             userId, orgIdOrNull(body.get("orgId")), jobNo, str(body.get("name")), "00",
             str(body.get("email")), str(body.get("phoneNumber")), str(body.get("gender")),
             BCrypt.hashpw(password), str(body.getOrDefault("status", "0")), str(body.get("remark")));
-        saveExt(userId, body);
+        saveExt(userId, body, false);
         saveDingTalkAccount(userId, body);
         saveRelations(userId, body);
         recordPersonAudit(userId, "新增人员", java.util.Map.of(), personAuditSnapshot(userId), false);
@@ -577,12 +612,15 @@ public class PersonController {
      * 修改人员及其档案关系；工号和密码不在此接口修改，工号变更使用专用接口。
      * Update an employee and related profile links; job number and password changes use dedicated endpoints.
      */
-    @SaCheckPermission("system:person:edit")
+    @SaCheckPermission({"system:person:list", "system:person:edit"})
     @Log(title = "人员信息", businessType = BusinessType.UPDATE, isSaveRequestData = false)
     @org.springframework.transaction.annotation.Transactional
     @PutMapping
     public R<Void> edit(@RequestBody Map<String, Object> body) {
         Long userId = Long.valueOf(str(body.get("userId")));
+        if (PersonSensitiveDataPolicy.hasSensitiveInput(body, true) && !canEditSensitiveData()) {
+            return R.fail("修改敏感个人信息需要敏感信息编辑权限");
+        }
         StringBuilder editWhere = new StringBuilder(" WHERE u.user_id=? AND u.del_flag='0'");
         java.util.List<Object> editArgs = new java.util.ArrayList<>();
         editArgs.add(userId);
@@ -595,12 +633,16 @@ public class PersonController {
         // 档案编辑与账号改密分别授权，防止通用编辑入口绕过密码权限。
         // Keep profile editing and password changes behind separate permissions.
         if (body.containsKey("password")) return R.fail("请使用专用的重置密码功能");
-        jdbcTemplate.update(
-            "UPDATE sys_user SET org_id=?, nick_name=?, email=?, phone_number=?, gender=?, status=?, remark=?, update_time=now() WHERE user_id=?",
-            orgIdOrNull(body.get("orgId")), str(body.get("name")), str(body.get("email")),
-            str(body.get("phoneNumber")), str(body.get("gender")),
-            str(body.getOrDefault("status", "0")), str(body.get("remark")), userId);
-        saveExt(userId, body);
+        // 敏感联系人字段采用补丁写入；未获敏感编辑权或本次未触及字段时，保留库内原值。
+        StringBuilder updateSql = new StringBuilder("UPDATE sys_user SET org_id=?, nick_name=?, gender=?, status=?, remark=?, update_time=now()");
+        java.util.List<Object> updateArgs = new java.util.ArrayList<>(java.util.Arrays.asList(
+            orgIdOrNull(body.get("orgId")), str(body.get("name")), str(body.get("gender")),
+            str(body.getOrDefault("status", "0")), str(body.get("remark"))));
+        if (body.containsKey("email")) { updateSql.append(", email=?"); updateArgs.add(str(body.get("email"))); }
+        if (body.containsKey("phoneNumber")) { updateSql.append(", phone_number=?"); updateArgs.add(str(body.get("phoneNumber"))); }
+        updateSql.append(" WHERE user_id=?"); updateArgs.add(userId);
+        jdbcTemplate.update(updateSql.toString(), updateArgs.toArray());
+        saveExt(userId, body, true);
         saveDingTalkAccount(userId, body);
         saveRelations(userId, body);
         recordPersonAudit(userId, "修改人员", before, personAuditSnapshot(userId), false);
@@ -611,7 +653,7 @@ public class PersonController {
      * 由持有重置权限的人员设置新密码，并写入人员变更审计。
      * Set a new employee password with the dedicated permission and record the personnel audit event.
      */
-    @SaCheckPermission("system:person:resetPwd")
+    @SaCheckPermission({"system:person:list", "system:person:resetPwd"})
     @Log(title = "人员信息", businessType = BusinessType.UPDATE, isSaveRequestData = false)
     @org.springframework.transaction.annotation.Transactional
     @PutMapping("/{userId}/reset-password")
@@ -641,7 +683,7 @@ public class PersonController {
      * 软删除人员账号并停用登录；保留人员及历史关联以支持追溯和恢复，不在此接口物理删除。
      * Soft-delete and disable login while retaining profile links for history and recovery; this endpoint never physically deletes the account.
      */
-    @SaCheckPermission("system:person:remove")
+    @SaCheckPermission({"system:person:list", "system:person:remove"})
     @Log(title = "人员信息", businessType = BusinessType.DELETE, isSaveRequestData = false)
     @org.springframework.transaction.annotation.Transactional
     @DeleteMapping("/{userId}")
@@ -662,7 +704,7 @@ public class PersonController {
      * 恢复软删除人员；仅当原工号未被其他在职人员占用时恢复账号状态。
      * Restore a soft-deleted employee only when the original job number is not used by another active account.
      */
-    @SaCheckPermission("system:person:edit")
+    @SaCheckPermission({"system:person:list", "system:person:edit"})
     @Log(title = "人员信息", businessType = BusinessType.UPDATE, isSaveRequestData = false)
     @org.springframework.transaction.annotation.Transactional
     @PutMapping("/{userId}/restore")
@@ -692,7 +734,7 @@ public class PersonController {
      * 永久删除仅允许已软删除人员；清理账号关联数据，超管账号禁止删除，历史审计与登录日志保留。
      * Permanently delete only a soft-deleted employee and its account links; protect super admins and retain audit and login logs.
      */
-    @SaCheckPermission("system:person:remove")
+    @SaCheckPermission({"system:person:list", "system:person:remove"})
     @Log(title = "人员信息", businessType = BusinessType.DELETE, isSaveRequestData = false)
     @org.springframework.transaction.annotation.Transactional
     @DeleteMapping("/{userId}/permanent")
@@ -745,7 +787,8 @@ public class PersonController {
         var changes = new java.util.LinkedHashMap<String,Object>();
         var fields = new java.util.LinkedHashSet<String>(before.keySet());
         fields.addAll(after.keySet());
-        var privateFields = java.util.Set.of("电话","邮箱","证件号码","银行卡号","卡号","住址","社保金额","社保补贴","钉钉号","出生日期");
+        var privateFields = java.util.Set.of("电话","邮箱","证件号码","证件类型","银行卡号","卡号","住址","社保金额","社保补贴",
+            "钉钉号","出生日期","婚姻状况","民族","籍贯","证件有效期","是否参保","是否有商业保险","商业保险类型","社保核查日期");
         for (String field : fields) {
             Object oldValue = before.get(field);
             Object newValue = after.get(field);
@@ -788,9 +831,34 @@ public class PersonController {
     }
 
     /** 保存人员扩展档案，并将小组 ID 与组织节点名称保持一致。 / Persist employee extensions and keep the group ID aligned with its organization-node name. */
-    private void saveExt(Long userId, Map<String, Object> body) {
+    private void saveExt(Long userId, Map<String, Object> body, boolean preserveSensitive) {
         @SuppressWarnings("unchecked")
-        Map<String, Object> ext = body.get("ext") instanceof Map ? (Map<String, Object>) body.get("ext") : java.util.Map.of();
+        Map<String, Object> suppliedExt = body.get("ext") instanceof Map ? (Map<String, Object>) body.get("ext") : java.util.Map.of();
+        Map<String, Object> ext = new java.util.LinkedHashMap<>(suppliedExt);
+        if (preserveSensitive) {
+            // 编辑补丁未提交敏感列时保留数据库值；显式 null/空串仍是有权限用户的清空指令。
+            List<Map<String, Object>> existing = jdbcTemplate.queryForList(
+                "SELECT marital_status, cert_type, cert_no, nation, birth_date, native_place, address, cert_expire_date, bank_card_no, has_social, social_amount, social_subsidy, has_commercial, commercial_type, social_check_date FROM sys_person_ext WHERE user_id=?",
+                userId);
+            if (!existing.isEmpty()) {
+                Map<String, Object> current = existing.getFirst();
+                preserveMissingSensitiveValue(ext, current, "maritalStatus", "marital_status");
+                preserveMissingSensitiveValue(ext, current, "certType", "cert_type");
+                preserveMissingSensitiveValue(ext, current, "certNo", "cert_no");
+                preserveMissingSensitiveValue(ext, current, "nation", "nation");
+                preserveMissingSensitiveValue(ext, current, "birthDate", "birth_date");
+                preserveMissingSensitiveValue(ext, current, "nativePlace", "native_place");
+                preserveMissingSensitiveValue(ext, current, "address", "address");
+                preserveMissingSensitiveValue(ext, current, "certExpireDate", "cert_expire_date");
+                preserveMissingSensitiveValue(ext, current, "bankCardNo", "bank_card_no");
+                preserveMissingSensitiveValue(ext, current, "hasSocial", "has_social");
+                preserveMissingSensitiveValue(ext, current, "socialAmount", "social_amount");
+                preserveMissingSensitiveValue(ext, current, "socialSubsidy", "social_subsidy");
+                preserveMissingSensitiveValue(ext, current, "hasCommercial", "has_commercial");
+                preserveMissingSensitiveValue(ext, current, "commercialType", "commercial_type");
+                preserveMissingSensitiveValue(ext, current, "socialCheckDate", "social_check_date");
+            }
+        }
         // 小组：优先 group_id 关联（组织树 org_category=小组）；带 group_id 时同步冗余 group_name（取小组节点名，找不到则用传入文本）
         Object gidRaw = ext.get("groupId");
         // 前端 groupId 以字符串传输（防 bigint 精度丢失），Number 判断会漏——统一走 orgIdOrNull
@@ -828,6 +896,21 @@ public class PersonController {
             ext.getOrDefault("hasSocial", "0"), ext.get("socialAmount"), ext.get("socialSubsidy"),
             ext.getOrDefault("hasCommercial", "0"), ext.get("commercialType"), dateOrNull(ext.get("socialCheckDate")),
             ext.getOrDefault("isDorm", "0"));
+    }
+
+    /** 仅在编辑补丁省略字段时恢复原敏感值；显式 null 或空串仍用于清空。 / Restore the stored private value only when omitted; explicit null or empty remains a clear request. */
+    private void preserveMissingSensitiveValue(Map<String, Object> extension, Map<String, Object> current,
+                                               String requestField, String databaseField) {
+        if (!extension.containsKey(requestField)) extension.put(requestField, current.get(databaseField));
+    }
+
+    /** 敏感人事信息的读取和编辑分开授权；超管遵循项目既有全权限例外。 / Keep private-data viewing and editing separate, with the existing super-admin exception. */
+    private boolean canViewSensitiveData() {
+        return LoginHelper.isSuperAdmin() || StpUtil.hasPermission("system:person:sensitiveView");
+    }
+
+    private boolean canEditSensitiveData() {
+        return LoginHelper.isSuperAdmin() || StpUtil.hasPermission("system:person:sensitiveEdit");
     }
 
     /** 保存用户手工登记的钉钉号；旧客户端未传此字段时保留已有值。 / Persist a manually entered DingTalk account while preserving it when older clients omit the field. */

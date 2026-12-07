@@ -42,6 +42,7 @@ const buildings = ref<Row[]>([])
 const managers = ref<Row[]>([])
 const dialogOpen = ref(false)
 const editing = ref(false)
+const viewOnly = ref(false)
 const saving = ref(false)
 const autoCodeEnabled = ref(true)
 const suggestedCode = ref('')
@@ -133,12 +134,12 @@ async function loadCodeRule() {
 }
 /** 初始化空表单并打开新增仓库窗口。 */
 function openAdd() {
-  editing.value = false; clearForm(); suggestedCode.value = ''; codeEditedByUser.value = false; dialogOpen.value = true
+  viewOnly.value = false; editing.value = false; clearForm(); suggestedCode.value = ''; codeEditedByUser.value = false; dialogOpen.value = true
   void refreshCodePreview()
 }
 /** 读取指定仓库详情并回填关联标签，再打开编辑窗口。 */
 async function openEdit(row: Row) {
-  editing.value = true; clearForm()
+  viewOnly.value = !canEnter('inventory:warehouse:edit'); editing.value = true; clearForm()
   try {
     const res: any = await api.get(`/system/warehouse/${row.warehouse_id}`)
     if (res.code !== 200) { message.error(res.msg || '加载仓库详情失败'); return }
@@ -203,21 +204,21 @@ onMounted(async () => { await Promise.all([loadOptions(), loadList(), loadCodeRu
           <template v-else-if="column.key === 'place'">{{ [record.floor_name, record.area_name].filter(Boolean).join(' / ') || '—' }}</template>
           <template v-else-if="column.key === 'inbound_location_level'">{{ ['仓库级','库区级','货架级','货位级'][Number(record.inbound_location_level)] || '货架级' }}</template>
           <template v-else-if="column.key === 'status'"><a-switch :checked="String(record.status) === '0'" :disabled="!canEnter('inventory:warehouse:edit')" checked-children="启用" un-checked-children="停用" @change="(v:any) => changeStatus(record,Boolean(v))" /></template>
-          <template v-else-if="column.key === 'action'"><a-space><a-button v-if="canEnter('inventory:location:list')" type="link" size="small" @click="openLayout(record)">仓库布局</a-button><a-button v-if="canEnter('inventory:warehouse:edit')" type="link" size="small" @click="openEdit(record)">编辑</a-button><a-button v-if="canEnter('inventory:warehouse:remove')" danger type="link" size="small" @click="remove(record)">删除</a-button></a-space></template>
+          <template v-else-if="column.key === 'action'"><a-space><a-button v-if="canEnter('inventory:location:list')" type="link" size="small" @click="openLayout(record)">仓库布局</a-button><a-button v-if="!canEnter('inventory:warehouse:edit')" type="link" size="small" @click="openEdit(record)">查看</a-button><a-button v-if="canEnter('inventory:warehouse:edit')" type="link" size="small" @click="openEdit(record)">编辑</a-button><a-button v-if="canEnter('inventory:warehouse:remove')" danger type="link" size="small" @click="remove(record)">删除</a-button></a-space></template>
         </template>
         <template #summary><a-table-summary fixed><a-table-summary-row><a-table-summary-cell :index="0" :col-span="tableColumns.length">合计（筛选结果） {{ total }} 条</a-table-summary-cell></a-table-summary-row></a-table-summary></template>
       </a-table>
     </div>
   </StandardListLayout>
 
-  <a-modal v-model:open="dialogOpen" :title="editing ? '编辑仓库' : '新增仓库'" :width="760" :mask-closable="false" :keyboard="false" :confirm-loading="saving" ok-text="保存" cancel-text="取消" @ok="save">
-    <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" class="warehouse-form">
+  <a-modal v-model:open="dialogOpen" :title="viewOnly ? '查看仓库' : editing ? '编辑仓库' : '新增仓库'" :width="760" :mask-closable="false" :keyboard="false" :confirm-loading="saving" ok-text="保存" cancel-text="取消" :footer="viewOnly ? null : undefined" @ok="save">
+    <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" :disabled="viewOnly" class="warehouse-form">
       <a-row :gutter="16">
         <a-col :span="12"><a-form-item label="仓库编码" name="warehouseCode"><a-input v-model:value="form.warehouseCode" :maxlength="50" :placeholder="autoCodeEnabled && !editing ? '已带出建议编码，可按需修改' : '请输入仓库编码'" @input="codeEditedByUser = true" /></a-form-item></a-col>
         <a-col :span="12"><a-form-item label="仓库名称" name="warehouseName"><a-input v-model:value="form.warehouseName" :maxlength="200" /></a-form-item></a-col>
-        <a-col :span="24"><a-form-item label="仓库类型标签"><TagSelect v-model="form.tagIds" :selected-options="selectedTagOptions" module-key="warehouse_master" module-name="仓库管理" placeholder="选择或输入类型标签，如面料仓、样衣仓" /></a-form-item></a-col>
+        <a-col :span="24"><a-form-item label="仓库类型标签"><span v-if="viewOnly">{{ selectedTagOptions.map(item => item.label).join('、') || '—' }}</span><TagSelect v-else v-model="form.tagIds" :selected-options="selectedTagOptions" module-key="warehouse_master" module-name="仓库管理" placeholder="选择或输入类型标签，如面料仓、样衣仓" /></a-form-item></a-col>
         <a-col :span="12"><a-form-item label="所属建筑"><a-select :value="form.buildingId" allow-clear show-search option-filter-prop="label" :options="buildings.map((x:any)=>({label:x.plant_name,value:String(x.plant_id)}))" placeholder="选择所属建筑" @change="changeBuilding" /></a-form-item></a-col>
-        <a-col :span="12"><a-form-item label="所在楼层"><a-select v-model:value="form.floorName" allow-clear :disabled="!floorOptions.length" :options="floorOptions" :placeholder="form.buildingId ? '建筑档案未维护楼层数' : '请先选择所属建筑'" /></a-form-item></a-col>
+        <a-col :span="12"><a-form-item label="所在楼层"><a-select v-model:value="form.floorName" allow-clear :disabled="viewOnly || !floorOptions.length" :options="floorOptions" :placeholder="form.buildingId ? '建筑档案未维护楼层数' : '请先选择所属建筑'" /></a-form-item></a-col>
         <a-col :span="12"><a-form-item label="区域说明"><a-input v-model:value="form.areaName" placeholder="如主仓储区、样衣仓" :maxlength="100" /></a-form-item></a-col>
         <a-col :span="12"><a-form-item label="入库定位层级"><a-select v-model:value="form.inboundLocationLevel" :options="[{label:'仓库级（不强制选择库内位置）',value:0},{label:'库区级',value:1},{label:'货架级（默认）',value:2},{label:'货位级',value:3}]" /></a-form-item></a-col>
         <a-col :span="12"><a-form-item label="仓库负责人"><a-select v-model:value="form.managerUserId" allow-clear show-search option-filter-prop="label" :options="managers.map((x:any)=>({label:x.nick_name || x.user_name,value:String(x.user_id)}))" placeholder="选择负责人" /></a-form-item></a-col>

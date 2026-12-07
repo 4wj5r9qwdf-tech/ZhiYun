@@ -220,6 +220,17 @@ const savedComponentCodeRule = ref({ ...componentCodeRule.value })
 const componentCodeEditing = ref(false)
 const componentCodeSaving = ref(false)
 const componentCodeLoaded = ref(false)
+const regionCodeRule = ref({ enabled: true, prefix: '', digits: 2, start: 1 })
+const savedRegionCodeRule = ref({ ...regionCodeRule.value })
+const regionCodeEditing = ref(false), regionCodeSaving = ref(false), regionCodeLoaded = ref(false)
+async function saveRegionCodeRule() {
+  const r=regionCodeRule.value
+  if(!/^[A-Za-z0-9_.-]{0,10}$/.test(r.prefix) || !Number.isInteger(r.digits) || r.digits<1 || r.digits>10 || !Number.isInteger(r.start) || r.start<1 || r.start>9999999999){message.warning('请检查前缀、序号位数和起始号');return}
+  regionCodeSaving.value=true
+  try {const res:any=await api.post('/system/administrative-regions/code-rule',r);if(res.code!==200)throw new Error(res.msg||'保存失败');savedRegionCodeRule.value={...r};regionCodeEditing.value=false;message.success('行政区编码规则已保存');await load()}
+  catch(error:any){message.error(error?.response?.data?.msg||error.message||'保存失败')}
+  finally{regionCodeSaving.value=false}
+}
 /** 保存部件规则；与裁片规则保持一致的长度和数值校验。 */
 async function saveComponentCodeRule() {
   const r = componentCodeRule.value
@@ -745,6 +756,14 @@ async function load() {
           }
         } catch (error: any) { if (currentRequest === requestId) message.error(error?.response?.data?.msg || error.message || '读取部件编码规则失败') }
       }
+      if (parameterView.value === 'business' && !regionCodeEditing.value) {
+        regionCodeLoaded.value=false
+        try {
+          const ruleRes:any=await api.get('/system/administrative-regions/code-rule')
+          if(ruleRes.code!==200)throw new Error(ruleRes.msg||'读取行政区编码规则失败')
+          if(currentRequest===requestId && !regionCodeEditing.value){regionCodeRule.value={...ruleRes.data};savedRegionCodeRule.value={...ruleRes.data};regionCodeLoaded.value=true}
+        } catch(error:any){if(currentRequest===requestId)message.error(error?.response?.data?.msg||error.message||'读取行政区编码规则失败')}
+      }
       try {
         const categoryRes: any = await api.get('/inventory/material/category-options')
         if (categoryRes.code === 200) {
@@ -1179,6 +1198,17 @@ watch(kind, () => { rows.value = []; total.value = 0; selected.value = undefined
             <div class="setting-footer"><span>关闭后，新增尺码需手动填写编码。</span><a-space v-if="can('system:config:edit')"><a-button v-if="autoCodeEditing" @click="cancelAutoCodeEdit">取消</a-button><a-button v-if="autoCodeEditing" type="primary" :loading="autoCodeSaving" @click="saveAutoCode">保存规则</a-button><a-button v-else type="primary" @click="openAutoCode">修改规则</a-button></a-space></div>
           </template>
         </a-spin>
+      </a-card>
+
+      <a-card class="setting-card" :bordered="false">
+        <div class="setting-heading"><div><h3>行政区自动编码</h3><p>设置新增行政区的编码规则，已有编码保持原值。</p></div><a-tag color="blue">系统内置</a-tag></div>
+        <div class="setting-controls">
+          <div class="setting-control"><span>自动生成</span><a-switch v-model:checked="regionCodeRule.enabled" :disabled="!regionCodeEditing" checked-children="开启" un-checked-children="关闭" /></div>
+          <a-form-item label="每级序号位数"><a-input-number v-model:value="regionCodeRule.digits" :disabled="!regionCodeEditing" :min="1" :max="10" :precision="0" /></a-form-item>
+          <a-form-item label="起始号"><a-input-number v-model:value="regionCodeRule.start" :disabled="!regionCodeEditing" :min="1" :max="9999999999" :precision="0" /></a-form-item>
+          <div class="setting-example">规则示例：<strong>CN{{ String(regionCodeRule.start).padStart(regionCodeRule.digits, '0') }}</strong></div>
+        </div>
+        <div class="setting-footer"><span>{{ regionCodeLoaded ? '以上级编码为前缀，同一上级独立递增，已用序号不回收；关闭后须手动填写。' : '行政区编码规则尚未读取成功，请刷新设置。' }}</span><a-space v-if="can('system:config:edit')"><a-button v-if="regionCodeEditing" @click="regionCodeRule={...savedRegionCodeRule};regionCodeEditing=false">取消</a-button><a-button v-if="regionCodeEditing" type="primary" :loading="regionCodeSaving" @click="saveRegionCodeRule">保存规则</a-button><a-button v-else type="primary" :disabled="!regionCodeLoaded" @click="regionCodeEditing=true">修改规则</a-button></a-space></div>
       </a-card>
 
       <a-card class="setting-card" :bordered="false">

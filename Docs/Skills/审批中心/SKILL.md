@@ -72,7 +72,7 @@
 
 - `approval_binding_list`：查询已接入业务对象、当前流程绑定和可选的已发布流程。
 - `approval_binding_set`：设置绑定。只从 `approval_binding_list` 返回的 `flows` 中选择匹配的已发布流程。
-- `approval_binding_remove`：仅可解除 `customer_order`、`material_demand_plan` 的常规审批绑定。反审核流程不可解绑。
+- `approval_binding_remove`：可解除客户订单、物料需求计划的审核或反审核流程绑定；已发起的流程继续办理。
 
 配置流程前，先读取当前绑定，确认目标业务类型、旧流程、新流程及生效范围。绑定变化只影响之后发起的单据，已经运行的实例继续按原流程办理。设置或解除前必须把变化展示给员工并取得本次明确确认。
 
@@ -141,10 +141,13 @@
 {"name":"approval_task_return","arguments":{"taskId":"<同一待办taskId>","nodeCode":"<员工选择的返回nodeCode>","opinion":"请补充交期依据后重新提交"}}
 ```
 
-解除常规绑定只传 `businessType`；先用 `approval_binding_list` 核对旧绑定。反审核类型不允许解绑：
+解除绑定只传 `businessType`；先用 `approval_binding_list` 核对旧绑定，向用户说明解除对以后单据的影响：
 
 ```json
 {"name":"approval_binding_remove","arguments":{"businessType":"customer_order"}}
 ```
 
 占位符只用于说明值的来源，执行前必须替换为真实查询结果，不能将尖括号内容传给 MCP。
+
+
+办理客户订单或物料需求计划待办需本人被分配该任务，并拥有待办查看权限及对应单据的审核或反审核权限；仅有待办入口不能办理。来源单据及敏感字段仍按各自权限控制。

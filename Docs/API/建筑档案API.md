@@ -8,7 +8,7 @@
 | 工具 | 权限 | 类型 |
 |---|---|---|
 | `building_list` | `system:building:list` | 只读筛选 |
-| `building_get` | `system:building:query` | 只读详情 |
+| `building_get` | `system:building:list` 或 `system:building:query` | 只读详情；排除已删除档案 |
 | `building_create` | `system:building:add` | 写；展示完整建筑字段并确认 |
 | `building_update` | `system:building:edit` | 写；展示变化并确认 |
 | `building_delete` | `system:building:remove` | 软删除；展示身份并确认 |
@@ -18,7 +18,7 @@
 | 方法 + 路径 | 用途 / 参数 | 权限 | 机器契约 |
 |---|---|---|---|
 | `GET /system/building/list` | keyword、buildingType、status 筛选，并返回关联车间数 | `system:building:list` | 只读幂等；无需审批 |
-| `GET /system/building/{plantId}` | 建筑详情 | `system:building:query` | 只读幂等；无需审批 |
+| `GET /system/building/{plantId}` | 建筑详情，仅返回未删除档案 | `system:building:list` 或 `system:building:query` | 只读幂等；无需审批 |
 | `POST /system/building` | 新增建筑档案 | `system:building:add` | 非幂等；写建筑与审计；需员工确认 |
 | `PUT /system/building` | 修改建筑档案 | `system:building:edit` | 更新档案与审计；需员工确认 |
 | `DELETE /system/building/{plantId}` | 软删除建筑 | `system:building:remove` | 非幂等；有关联组织时拒绝；需员工确认 |

@@ -43,6 +43,7 @@ const helpOpen = ref(false), formOpen = ref(false), saving = ref(false), importO
 /** 构造独立单位默认值，不自动假设包装换算。 / Start with an independent unit rather than an invented conversion. */
 function emptyForm(): Unit { return {id:'',code:'',name:'',symbol:'',dimension:'count',decimalPlaces:0,baseUnitId:null,factor:'1',sortOrder:0,status:'0',remark:''} }
 const form = ref<Unit>(emptyForm())
+const viewOnly = ref(false)
 const codeInput=ref<{focus:()=>void}>()
 type ChildDraft = { id:string; code:string; name:string; symbol:string; decimalPlaces:number; factor:string; saved:boolean; error:string; original:Unit|null; snapshot:string; detached:boolean }
 const childRows=ref<ChildDraft[]>([]), createdRootId=ref(''), newType=ref<'stock'|'auxiliary'>('stock'), initialChildren=ref('[]')
@@ -65,10 +66,10 @@ async function load() { loading.value=true; try {rows.value=await request<Unit[]
 /** 清除全部筛选和选择。 / Reset all active filters and batch targets. */
 function reset() { keyword.value='';dimension.value=undefined;status.value=undefined;selected.value=[] }
 /** 新增沿用上次成功业务内容，主键和编码始终清空。 / Reuse safe successful defaults for continuous entry. */
-function openAdd() { editId.value='';newType.value='stock';createdRootId.value='';childRows.value=[];initialChildren.value='[]';form.value=emptyForm();initial.value=JSON.stringify(form.value);formOpen.value=true;void focusCode() }
+function openAdd() { viewOnly.value=false;editId.value='';newType.value='stock';createdRootId.value='';childRows.value=[];initialChildren.value='[]';form.value=emptyForm();initial.value=JSON.stringify(form.value);formOpen.value=true;void focusCode() }
 /** 编辑从真实记录复制，不污染表格行。 / Edit a detached persisted snapshot. */
 function openEdit(row: Unit) {
-  createdRootId.value='';editId.value=row.id;form.value={...row}
+  viewOnly.value=!can('system:unit:edit');createdRootId.value='';editId.value=row.id;form.value={...row}
   childRows.value=row.baseUnitId?[]:rows.value.filter(r=>r.baseUnitId===row.id).map(r=>({id:r.id,code:r.code,name:r.name,symbol:r.symbol,decimalPlaces:r.decimalPlaces,factor:displayFactor(r.factor),saved:false,error:'',original:{...r},snapshot:JSON.stringify([r.code,r.name,r.symbol,r.decimalPlaces,displayFactor(r.factor)]),detached:false}))
   initialChildren.value=JSON.stringify(childRows.value);initial.value=JSON.stringify(form.value);formOpen.value=true;void focusCode()
 }
@@ -148,57 +149,57 @@ const headers=['单位编码','单位名称','符号','计量维度','小数位�
 /** CSV字段映射保持编码和系数为字符串，维度使用明确机器键。 / Parse text codes and exact ratios without numeric ID coercion. */
 function parseImport(fields:string[]) {return {code:fields[0],name:fields[1],symbol:fields[2],dimension:dimensions.find(d=>d.label===fields[3]||d.value===fields[3])?.value||fields[3]||'count',decimalPlaces:fields[4]||(fields[3]==='时间'||fields[3]==='time'?'8':'0'),baseCode:fields[5],factor:fields[6]||'1',sortOrder:fields[7]||'0',status:fields[8]==='停用'||fields[8]==='1'?'1':fields[8]==='启用'||!fields[8]||fields[8]==='0'?'0':fields[8],remark:fields[9]}}
 /** 参照编码解析到稳定ID；先导入根单位，再导入换算单位。 / Resolve previously existing or imported roots before each create. */
-async function importUnit(payload:Record<string,any>) {const base=payload.baseCode?rows.value.find(r=>r.code===payload.baseCode):null;if(payload.baseCode&&!base)throw new Error('参照单位不存在，请先导入独立参照单位');const id=await request<string>('post','/system/unit',{...payload,baseUnitId:base?.id||null});rows.value.push({...emptyForm(),...payload,id,baseUnitId:base?.id||null,decimalPlaces:Number(payload.decimalPlaces),sortOrder:Number(payload.sortOrder)})}
+async function importUnit(payload:Record<string,any>) {const base=payload.baseCode?rows.value.find(r=>r.code===payload.baseCode):null;if(payload.baseCode&&!base)throw new Error('参照单位不存在，请先导入独立参照单位');const id=await request<string>('post','/system/unit/import',{...payload,baseUnitId:base?.id||null});rows.value.push({...emptyForm(),...payload,id,baseUnitId:base?.id||null,decimalPlaces:Number(payload.decimalPlaces),sortOrder:Number(payload.sortOrder)})}
 /** 导出当前筛选结果，保留可再次导入的单位编码关系。 / Export the filtered directory using the import contract. */
-function exportRows() {downloadFoundationFile('计量单位.csv',encodeCsv([headers,...filtered.value.map(r=>[r.code,r.name,r.symbol,dimensions.find(d=>d.value===r.dimension)?.label||r.dimension,String(r.decimalPlaces),rows.value.find(x=>x.id===r.baseUnitId)?.code||'',r.factor,String(r.sortOrder),r.status==='0'?'启用':'停用',r.remark])]))}
+async function exportRows() { try { const result=await request<Unit[]>('get','/system/unit/export'); const visible=new Set(filtered.value.map(r=>r.id)); const exportable=result.filter(r=>visible.has(r.id)); downloadFoundationFile('计量单位.csv',encodeCsv([headers,...exportable.map(r=>[r.code,r.name,r.symbol,dimensions.find(d=>d.value===r.dimension)?.label||r.dimension,String(r.decimalPlaces),result.find(x=>x.id===r.baseUnitId)?.code||'',r.factor,String(r.sortOrder),r.status==='0'?'启用':'停用',r.remark])])); } catch(e) { message.error(foundationError(e)) } }
 onMounted(load)
 </script>
 <template>
   <StandardListLayout>
     <template #filters><label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" placeholder="搜索单位编码 / 名称 / 符号" allow-clear style="width:260px"><template #prefix><SearchOutlined /></template></a-input></label><label class="zy-filter-field"><span>计量维度</span><a-select v-model:value="dimension" :options="dimensions" placeholder="计量维度" allow-clear style="width:140px" /></label><label class="zy-filter-field"><span>状态</span><a-select v-model:value="status" placeholder="状态" allow-clear :options="[{value:'0',label:'启用'},{value:'1',label:'停用'}]" style="width:110px" /></label></template>
     <FoundationTable storage-key="unit-list-v2" :action-width="120" :columns="columns" :rows="filtered" :loading="loading" v-model:selected-keys="selected">
-      <template #actions><a-button v-if="can('system:unit:add')" type="primary" @click="openAdd"><PlusOutlined />新增</a-button><a-button type="primary" @click="load">查询</a-button><a-button @click="reset">重置</a-button><a-button v-if="can('system:unit:add')" @click="importOpen=true">导入</a-button><a-button @click="exportRows">导出</a-button><FoundationBatchActions :rows="batchRows" :can-edit="can('system:unit:edit')" :can-remove="can('system:unit:remove')" :update="batchUpdate" :remove="batchRemove" @done="batchDone" /><a-button v-if="can('system:unit:edit')" @click="openConversionSetup">批量设置换算系数</a-button><a-button type="link" @click="helpOpen=true">使用指引</a-button></template>
+      <template #actions><a-button v-if="can('system:unit:add')" type="primary" @click="openAdd"><PlusOutlined />新增</a-button><a-button type="primary" @click="load">查询</a-button><a-button @click="reset">重置</a-button><a-button v-if="can('system:unit:add') && can('system:unit:import')" @click="importOpen=true">导入</a-button><a-button v-if="can('system:unit:export')" @click="exportRows">导出</a-button><FoundationBatchActions :rows="batchRows" :can-edit="can('system:unit:edit')" :can-remove="can('system:unit:remove')" :update="batchUpdate" :remove="batchRemove" @done="batchDone" /><a-button v-if="can('system:unit:edit')" @click="openConversionSetup">批量设置换算系数</a-button><a-button type="link" @click="helpOpen=true">使用指引</a-button></template>
       <template #cell="{column,row}"><a-switch v-if="column.key==='status'" :checked="row.status==='0'" :disabled="!can('system:unit:edit')" checked-children="启用" un-checked-children="停用" @change="toggle(row)" /><span v-else>{{ row[column.key] ?? '—' }}</span></template>
-      <template #action="{row}"><div class="unit-ops"><a-button v-if="can('system:unit:edit')" type="primary" size="small" @click="openEdit(row)">编辑</a-button><a-button v-if="can('system:unit:remove')" danger size="small" @click="remove(row)">删除</a-button></div></template>
+      <template #action="{row}"><div class="unit-ops"><a-button v-if="!can('system:unit:edit')" size="small" @click="openEdit(row)">查看</a-button><a-button v-if="can('system:unit:edit')" type="primary" size="small" @click="openEdit(row)">编辑</a-button><a-button v-if="can('system:unit:remove')" danger size="small" @click="remove(row)">删除</a-button></div></template>
     </FoundationTable>
   </StandardListLayout>
-  <a-modal :open="formOpen" :title="editId?'编辑计量单位':'新增计量单位'" :width="920" :mask-closable="false" :keyboard="false" :closable="!saving" class="unit-dialog" :body-style="{maxHeight:'68vh',overflowY:'auto',overflowX:'hidden'}" @cancel="closeForm">
+  <a-modal :open="formOpen" :title="viewOnly?'查看计量单位':editId?'编辑计量单位':'新增计量单位'" :width="920" :mask-closable="false" :keyboard="false" :closable="!saving" class="unit-dialog" :body-style="{maxHeight:'68vh',overflowY:'auto',overflowX:'hidden'}" @cancel="closeForm">
     <a-alert v-if="!editId" message="使用“保存并新增”可带入刚保存的内容；编码需重新填写。" type="info" show-icon style="margin-bottom:16px" />
     <a-alert v-if="createdRootId" type="warning" show-icon message="单位已保存；请修正未成功的辅助单位后再次保存。" style="margin-bottom:16px" />
     <div v-if="!editId" class="unit-type"><span class="unit-type__label">单位类型</span><a-radio-group v-model:value="newType" :disabled="saving||!!createdRootId" @change="changeNewType"><a-radio value="stock">库存单位</a-radio><a-radio value="auxiliary">辅助单位</a-radio></a-radio-group><span class="unit-type__hint">库存单位用于库存计量，辅助单位用于换算。</span></div>
     <section class="unit-section"><div class="unit-section__heading"><span class="unit-section__title">{{ editId ? (form.baseUnitId ? '辅助单位信息' : '库存单位信息') : (newType === 'stock' ? '库存单位信息' : '辅助单位信息') }}</span><span class="unit-section__hint">带 * 为必填项</span></div>
-    <a-form layout="vertical" :disabled="saving||!!createdRootId">
+    <a-form layout="vertical" :disabled="saving||!!createdRootId||viewOnly">
       <a-row :gutter="20">
         <a-col :span="8"><a-form-item label="单位编码" required><a-input ref="codeInput" v-model:value="form.code" :maxlength="40" placeholder="例如 M" /></a-form-item></a-col>
         <a-col :span="8"><a-form-item label="单位名称" required><a-input v-model:value="form.name" :maxlength="80" placeholder="例如 米" /></a-form-item></a-col>
         <a-col :span="8"><a-form-item label="符号"><a-input v-model:value="form.symbol" :maxlength="20" placeholder="例如 m" /></a-form-item></a-col>
-        <a-col :span="8"><a-form-item label="计量维度" required><a-select v-model:value="form.dimension" :options="dimensions" :disabled="!editId&&newType==='auxiliary'" @change="changeDimension" /></a-form-item></a-col>
-        <a-col :span="8"><a-form-item label="数量显示位数" :required="form.dimension!=='time'" :extra="form.dimension==='time' ? '时间维度由系统处理，工时按时分秒显示。' : undefined"><a-input-number v-model:value="form.decimalPlaces" :min="0" :max="8" :precision="0" :disabled="form.dimension==='time'" style="width:100%" /></a-form-item></a-col>
+        <a-col :span="8"><a-form-item label="计量维度" required><a-select v-model:value="form.dimension" :options="dimensions" :disabled="viewOnly||(!editId&&newType==='auxiliary')" @change="changeDimension" /></a-form-item></a-col>
+        <a-col :span="8"><a-form-item label="数量显示位数" :required="form.dimension!=='time'" :extra="form.dimension==='time' ? '时间维度由系统处理，工时按时分秒显示。' : undefined"><a-input-number v-model:value="form.decimalPlaces" :min="0" :max="8" :precision="0" :disabled="viewOnly||form.dimension==='time'" style="width:100%" /></a-form-item></a-col>
         <a-col :span="8"><a-form-item label="排序"><a-input-number v-model:value="form.sortOrder" :min="0" :max="999999" :precision="0" style="width:100%" /></a-form-item></a-col>
         <template v-if="editId||newType==='auxiliary'">
           <a-col :span="12"><a-form-item label="库存单位" :required="!editId"><a-select :value="form.baseUnitId ?? undefined" :allow-clear="!!editId" show-search option-filter-prop="label" :options="editId ? roots : inventoryUnitOptions" placeholder="请选择库存单位" @change="setBase" /></a-form-item></a-col>
-          <a-col :span="12"><a-form-item label="换算系数" required><a-input v-model:value="form.factor" :disabled="!form.baseUnitId" placeholder="1本单位 = 系数 × 参照单位" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="换算系数" required><a-input v-model:value="form.factor" :disabled="viewOnly||!form.baseUnitId" placeholder="1本单位 = 系数 × 参照单位" /></a-form-item></a-col>
         </template>
         <a-col :span="24"><a-form-item label="备注"><a-textarea v-model:value="form.remark" :maxlength="500" :rows="2" /></a-form-item></a-col>
       </a-row>
     </a-form></section>
     <section v-if="(!editId&&newType==='stock')||(!!editId&&!form.baseUnitId)" class="unit-section unit-section--aux">
-      <div class="unit-section__heading"><div><span class="unit-section__title">辅助单位</span><span class="unit-count">{{ childRows.length }} 项</span></div><a-button v-if="can('system:unit:add')" :disabled="saving" @click="addChild"><PlusOutlined />添加辅助单位</a-button></div>
+      <div class="unit-section__heading"><div><span class="unit-section__title">辅助单位</span><span class="unit-count">{{ childRows.length }} 项</span></div><a-button v-if="!viewOnly && can('system:unit:add')" :disabled="saving" @click="addChild"><PlusOutlined />添加辅助单位</a-button></div>
       <div class="unit-section__description">计量维度：{{ dimensions.find(d => d.value === form.dimension)?.label }}。1 个辅助单位 = 换算系数 × 库存单位，例如 1 厘米 = 0.01 米。</div>
       <div class="unit-section__tip">移除绑定后，辅助单位将转为库存单位；该行未保存的修改不会带入，已有业务引用时可能无法变更。</div>
       <a-row v-if="childRows.length" :gutter="8" class="unit-row-head"><a-col :span="4">编码</a-col><a-col :span="4">名称</a-col><a-col :span="3">符号</a-col><a-col :span="3">数量显示位数</a-col><a-col :span="4">换算系数</a-col><a-col :span="6">状态 / 操作</a-col></a-row>
       <div v-for="(child,index) in childRows" :key="index" class="unit-row"><a-row :gutter="8" align="middle">
-        <a-col :span="4"><a-input v-model:value="child.code" placeholder="例如 CM" :maxlength="40" :disabled="saving||child.saved||child.detached" /></a-col>
-        <a-col :span="4"><a-input v-model:value="child.name" placeholder="例如 厘米" :maxlength="80" :disabled="saving||child.saved||child.detached" /></a-col>
-        <a-col :span="3"><a-input v-model:value="child.symbol" placeholder="例如 cm" :maxlength="20" :disabled="saving||child.saved||child.detached" /></a-col>
-        <a-col :span="3"><a-input-number v-model:value="child.decimalPlaces" :min="0" :max="8" :precision="0" style="width:100%" :disabled="saving||child.saved||child.detached||form.dimension==='time'" /></a-col>
-        <a-col :span="4"><a-input v-model:value="child.factor" placeholder="例如 0.01" :disabled="saving||child.saved||child.detached" /></a-col>
-        <a-col :span="6"><a-tag v-if="child.saved" color="green">{{ child.detached ? '已转为库存单位' : '已保存' }}</a-tag><template v-else><a-tag v-if="child.detached" color="orange">保存后转为库存单位</a-tag><a-button v-if="child.id" type="link" :danger="!child.detached" :disabled="saving" @click="child.detached=!child.detached;child.error=''">{{ child.detached ? '撤销移除' : '移除绑定' }}</a-button><a-button v-else type="link" danger :disabled="saving" @click="childRows.splice(index,1)">移除</a-button></template></a-col>
+        <a-col :span="4"><a-input v-model:value="child.code" placeholder="例如 CM" :maxlength="40" :disabled="viewOnly||saving||child.saved||child.detached" /></a-col>
+        <a-col :span="4"><a-input v-model:value="child.name" placeholder="例如 厘米" :maxlength="80" :disabled="viewOnly||saving||child.saved||child.detached" /></a-col>
+        <a-col :span="3"><a-input v-model:value="child.symbol" placeholder="例如 cm" :maxlength="20" :disabled="viewOnly||saving||child.saved||child.detached" /></a-col>
+        <a-col :span="3"><a-input-number v-model:value="child.decimalPlaces" :min="0" :max="8" :precision="0" style="width:100%" :disabled="viewOnly||saving||child.saved||child.detached||form.dimension==='time'" /></a-col>
+        <a-col :span="4"><a-input v-model:value="child.factor" placeholder="例如 0.01" :disabled="viewOnly||saving||child.saved||child.detached" /></a-col>
+        <a-col :span="6"><a-tag v-if="child.saved" color="green">{{ child.detached ? '已转为库存单位' : '已保存' }}</a-tag><template v-else-if="!viewOnly"><a-tag v-if="child.detached" color="orange">保存后转为库存单位</a-tag><a-button v-if="child.id" type="link" :danger="!child.detached" :disabled="saving" @click="child.detached=!child.detached;child.error=''">{{ child.detached ? '撤销移除' : '移除绑定' }}</a-button><a-button v-else type="link" danger :disabled="saving" @click="childRows.splice(index,1)">移除</a-button></template></a-col>
       </a-row><div v-if="child.error" class="unit-row__error">{{ child.error }}</div></div>
       <div v-if="!childRows.length" class="unit-empty">暂无辅助单位，可按实际业务需要添加。</div>
     </section>
     <a-alert type="warning" show-icon message="箱、卷、套不能默认换算成件或米；重量与长度换算应由物料或批次另行定义。已有引用后不能改变单位的换算语义和精度。" />
-    <template #footer><a-button v-if="!editId" :disabled="saving||!!createdRootId" @click="clearForm">清空内容</a-button><a-button :disabled="saving" @click="closeForm">取消</a-button><a-button v-if="!editId" :loading="saving" @click="save(true)">保存并新增</a-button><a-button type="primary" :loading="saving" @click="save(false)">保存</a-button></template>
+    <template #footer><a-button v-if="!editId" :disabled="saving||!!createdRootId" @click="clearForm">清空内容</a-button><a-button :disabled="saving" @click="closeForm">取消</a-button><a-button v-if="!editId" :loading="saving" @click="save(true)">保存并新增</a-button><a-button v-if="!viewOnly" type="primary" :loading="saving" @click="save(false)">保存</a-button></template>
   </a-modal>
   <FoundationImport v-model:open="importOpen" title="计量单位导入" :headers="headers" help="先导入独立参照单位，再导入换算单位；维度填长度、质量、面积、体积、时间、计数或其他；状态填启用或停用。参照单位编码可空，独立单位系数必须为1。换算系数方向是“1个本单位 = 系数 × 参照单位”，例如厘米参照米时填0.01。时间维度的小数位数可留空，系统默认8位；已有导出值会保留。状态留空默认启用。" :parse="parseImport" :submit="importUnit" @done="load" />
   <a-modal v-model:open="convertOpen" title="批量设置换算系数" :width="760" :mask-closable="false" :keyboard="false" :closable="!conversionSaving" class="unit-dialog">

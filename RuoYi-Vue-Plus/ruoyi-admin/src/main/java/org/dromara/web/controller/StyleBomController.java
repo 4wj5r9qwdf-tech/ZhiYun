@@ -26,6 +26,7 @@
 package org.dromara.web.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.stp.StpUtil;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.domain.R;
 import org.dromara.common.core.exception.ServiceException;
@@ -62,7 +63,7 @@ public class StyleBomController {
 
     /** 建议单号仅供填写；保存时持锁重新分配，防止并发重复。 / Preview only; allocate again under the save lock. */
     @GetMapping("/next-code")
-    @SaCheckPermission({"rd:bom:list","rd:bom:edit"})
+    @SaCheckPermission({"rd:bom:list","rd:bom:add"})
     public R<String> nextCode() { return R.data(nextBomCode()); }
 
     private String nextBomCode() {
@@ -185,10 +186,37 @@ public class StyleBomController {
     /** 校验款式色码、分类权限和单位规则后保存草稿；已发布版本不可覆盖。 / Validate style pairs, category access and units before saving; released versions stay immutable. */
 
     @PostMapping
-    @SaCheckPermission({"rd:bom:list","rd:bom:edit"})
+    @SaCheckPermission("rd:bom:list")
     @Transactional
     @Log(title="款式 BOM",businessType=BusinessType.UPDATE)
     public R<String> save(@RequestBody Input input) {
+        // 保存与审核分开授权；审核只接受已保存的草稿。
+        StpUtil.checkPermission(input.id()==null ? "rd:bom:add" : "rd:bom:edit");
+        if (Boolean.TRUE.equals(input.release())) throw new ServiceException("请先保存草稿，再执行审核");
+        return saveValidated(input);
+    }
+
+    /** 按最新修订读取草稿并复用完整规则校验，审核时不接收客户端修改内容。 */
+    @PostMapping("/{id}/review")
+    @SaCheckPermission({"rd:bom:list","rd:bom:review"})
+    @Transactional
+    @Log(title="审核款式 BOM",businessType=BusinessType.UPDATE)
+    public R<String> review(@PathVariable Long id, @RequestBody Map<String,String> request) {
+        jdbc.query("SELECT pg_advisory_xact_lock(1976509041)",rs -> {});
+        var row=version(id);
+        if (!"draft".equals(row.get("status")) || !Objects.equals(request.get("revision"),row.get("revision")))
+            throw new ServiceException("草稿已变化或已审核，请刷新后重试");
+        var rules=readRules(row);
+        checkStoredScope(rules);
+        var input=new Input(id,Long.valueOf(row.get("styleId").toString()),
+            row.get("preparerId")==null ? null : Long.valueOf(row.get("preparerId").toString()),
+            request.get("revision"),Objects.toString(row.get("bomCode"),""),null,
+            ((Number)row.get("version")).intValue(),null,Objects.toString(row.get("remark"),""),
+            rules.stream().map(SavedRule::rule).toList(),true);
+        return saveValidated(input);
+    }
+
+    private R<String> saveValidated(Input input) {
         if (input.styleId()==null || input.rules()==null || input.rules().size()>1000) {
             throw new ServiceException("请选择款式，用料规则最多 1000 行");
         }
@@ -198,7 +226,7 @@ public class StyleBomController {
         var before = input.id()==null ? Map.<String,Object>of() : version(input.id());
         if (!before.isEmpty() && (!input.styleId().toString().equals(before.get("styleId"))
             || !"draft".equals(before.get("status")) || !Objects.equals(input.revision(),before.get("revision")))) {
-            throw new ServiceException("草稿已变化或已发布，请刷新后重试");
+            throw new ServiceException("草稿已变化或已审核，请刷新后重试");
         }
         if (!before.isEmpty()) checkStoredScope(readRules(before));
         Long preparerId = input.preparerId()==null ? LoginHelper.getUserId() : input.preparerId();
@@ -275,7 +303,7 @@ public class StyleBomController {
                 variant.isEmpty() ? Objects.toString(material.get("materialSpec"),"") : variant,
                 unitConfig.get("name").toString(),(BigDecimal)unitConfig.get("factor")));
         }
-        if (Boolean.TRUE.equals(input.release()) && saved.isEmpty()) throw new ServiceException("发布前至少配置一条有效用料");
+        if (Boolean.TRUE.equals(input.release()) && saved.isEmpty()) throw new ServiceException("审核前至少配置一条有效用料");
         if (Boolean.TRUE.equals(input.release())) verifyCoverage(input.styleId(),parts,saved,set);
         String status = Boolean.TRUE.equals(input.release()) ? "released" : "draft";
         String remark = field(input.remark(),500,"版本说明");
@@ -301,7 +329,7 @@ public class StyleBomController {
         before = new LinkedHashMap<>(before);
         before.remove("revision");
         after.remove("revision");
-        BusinessAudit.record(Boolean.TRUE.equals(input.release()) ? "发布款式 BOM" : input.id()==null ? "新增 BOM 草稿" : "修改 BOM 草稿",
+        BusinessAudit.record(Boolean.TRUE.equals(input.release()) ? "审核款式 BOM" : input.id()==null ? "新增 BOM 草稿" : "修改 BOM 草稿",
             id,"version",before,after);
         return R.ok(null,id.toString());
     }
@@ -479,7 +507,7 @@ public class StyleBomController {
             return;
         }
         var specs = jdbc.queryForList("SELECT id FROM rd_style_set_spec WHERE style_id=?",Long.class,styleId);
-        if (specs.isEmpty()) throw new ServiceException("发布套装 BOM 前请在款式档案维护套装规格");
+        if (specs.isEmpty()) throw new ServiceException("审核套装 BOM 前请在款式档案维护套装规格");
         for (Long spec : specs) for (var pair : setSelection(styleId,spec,parts)) requireDemand(rules,pair);
     }
     /** 要求指定的款式颜色尺码组合解析出有效用料，发布时缺料即阻断。 / Require a valid material demand for a style pair and block release when it is missing. */

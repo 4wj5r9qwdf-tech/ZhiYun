@@ -122,7 +122,7 @@ public class MaterialDemandPlanController {
 
     /** 查询可补生成计划的已审核订单，供老订单初始化与漏建单据补录。 / List approved orders eligible for one-time plan backfill. */
     @GetMapping("/eligible-orders")
-    @SaCheckPermission({"order:material-demand-plan:list","order:material-demand-plan:edit"})
+    @SaCheckPermission({"order:material-demand-plan:list","order:material-demand-plan:add"})
     public R<List<Map<String,Object>>> eligibleOrders(@RequestParam(defaultValue="") String keyword) {
         return R.ok(plans.eligibleOrders(keyword));
     }
@@ -130,7 +130,7 @@ public class MaterialDemandPlanController {
     /** 仅从已审核客户订单幂等补生成计划，不允许凭空创建无来源需求。 / Idempotently backfill a plan from an approved order; never create demand without an order source. */
     @PostMapping("/generate/{orderId}")
     @Transactional(rollbackFor=Exception.class)
-    @SaCheckPermission({"order:material-demand-plan:list","order:material-demand-plan:edit"})
+    @SaCheckPermission({"order:material-demand-plan:list","order:material-demand-plan:add"})
     @RepeatSubmit
     @Log(title="补生成物料需求计划",businessType=BusinessType.INSERT,isSaveRequestData=false,isSaveResponseData=false)
     public R<Map<String,Object>> generate(@PathVariable Long orderId) {
@@ -151,7 +151,7 @@ public class MaterialDemandPlanController {
         assertCategories(before);
         var saved=plans.saveQuantities(id,request.revision(),quantityChanges(request.items()),request.reason());
         assertCategories(saved);
-        return R.ok(saved);
+        return R.ok(withApprovalSettings(saved));
     }
 
     /** 提交、撤回、审核、退回或取消计划；已绑定流程的审批结果只能由 Warm-Flow 回调更新。 / Submit, withdraw, review, return or cancel a plan; bound workflow results are changed only by engine callbacks. */
@@ -175,21 +175,26 @@ public class MaterialDemandPlanController {
         String target;
         switch(action){
             case "submit" -> {
-                StpUtil.checkPermission("order:material-demand-plan:edit");
+                StpUtil.checkPermission("order:material-demand-plan:submit");
+                if(!lockBinding("material_demand_plan"))throw new ServiceException("当前未配置审批流程，请直接审核");
                 if(!"draft".equals(state))throw new ServiceException("只有草稿计划可以提交");
                 if(!"ready".equals(before.get("calculationStatus"))||((List<?>)before.get("items")).isEmpty())
                     throw new ServiceException("当前计划尚无完整算料明细，请先到来源订单完成算料");
                 target="submitted";
             }
             case "unsubmit" -> {
-                StpUtil.checkPermission("order:material-demand-plan:edit");
+                StpUtil.checkPermission("order:material-demand-plan:submit");
                 if(!"submitted".equals(state))throw new ServiceException("只有审批中的计划可以撤回");
                 if(hasPendingWorkflow(id))throw new ServiceException("该计划已进入审批流程，请在审批流程中撤回");
                 target="draft";
             }
             case "approve","return" -> {
                 StpUtil.checkPermission("order:material-demand-plan:review");
-                if(!"submitted".equals(state))throw new ServiceException("计划已不在待审核状态");
+                if("approve".equals(action) && "draft".equals(state)) {
+                    if(lockBinding("material_demand_plan"))throw new ServiceException("当前已配置审批流程，请先提审");
+                    if(!"ready".equals(before.get("calculationStatus")) || ((List<?>)before.get("items")).isEmpty())
+                        throw new ServiceException("当前计划尚无完整算料明细，请先到来源订单完成算料");
+                } else if(!"submitted".equals(state))throw new ServiceException("计划已不在待审核状态");
                 if(hasPendingWorkflow(id))throw new ServiceException("该计划由审批流程管理，请在我的待办中办理");
                 target="approve".equals(action)?"approved":"draft";
             }
@@ -222,12 +227,12 @@ public class MaterialDemandPlanController {
         var after=plans.detail(id,false);
         BusinessAudit.record(switch(action){case "submit"->"提交物料需求计划";case "unsubmit"->"撤回物料需求计划";case "approve"->"审核通过物料需求计划";case "return"->"退回物料需求计划";default->"取消物料需求计划";},
             id,"计划单号",Map.of("状态",state,"修订号",request.revision()),Map.of("状态",target,"修订号",nextRevision,"原因",reason));
-        return R.ok(after);
+        return R.ok(withApprovalSettings(after));
     }
 
     /** 已审核计划的反审核必须另起 Warm-Flow 流程；流程通过后计划转为已取消并保留明细。 / Route approved-plan reversals through a separate workflow and retain the cancelled plan history. */
     private R<Map<String,Object>> requestReverseApproval(Long id,Map<String,Object> before,String reason) {
-        StpUtil.checkPermission("order:material-demand-plan:edit");
+        StpUtil.checkPermission("order:material-demand-plan:unapprove");
         if(!"approved".equals(before.get("status")))throw new ServiceException("只有已审核计划可以申请反审核");
         if(reason.isEmpty())throw new ServiceException("请填写反审核原因");
         if(reason.length()>500)throw new ServiceException("反审核原因最多500字");
@@ -236,6 +241,17 @@ public class MaterialDemandPlanController {
              WHERE business_type='material_demand_plan_unapprove' AND business_id=? AND state='pending')
             """,Boolean.class,id);
         if(Boolean.TRUE.equals(pending))throw new ServiceException("该计划已有反审核申请正在审批");
+        // 无反审核流程时直接退回草稿，保留明细及原因；绑定变更与状态流转串行。
+        if (!lockBinding("material_demand_plan_unapprove")) {
+            int changed=jdbc.update("""
+                UPDATE biz_material_demand_plan SET status='draft',cancel_reason=NULL,review_note=?,
+                  approved_by=NULL,approved_at=NULL,workflow_instance_id=NULL,revision=revision+1,updated_by=?,updated_at=now()
+                WHERE id=? AND status='approved' AND revision=?
+                """,reason,LoginHelper.getUserId(),id,before.get("revision"));
+            if(changed!=1)throw new ServiceException("计划状态已变化，请刷新后重试");
+            BusinessAudit.record("物料需求计划反审核",id,"计划单号",Map.of("状态","approved"),Map.of("状态","draft","反审核原因",reason));
+            return R.ok(visibleDetail(id,false));
+        }
         Long instance=workflows.submitRequired("material_demand_plan_unapprove",id,
             ((Number)before.get("revision")).intValue(),Objects.toString(before.get("planNo"),""));
         var sourceSnapshot=Map.of("planNo",Objects.toString(before.get("planNo"),""),"status",Objects.toString(before.get("status"),""),"revision",before.get("revision"));
@@ -254,7 +270,19 @@ public class MaterialDemandPlanController {
 
     /** 分类范围采用全有或全无，避免把权限不足误显示为空计划或不完整汇总。 / Apply all-or-nothing category access so restricted rows are never mistaken for an empty or incomplete plan. */
     /** 加载计划详情并在返回前执行完整的物料分类范围检查。 / Load a plan and enforce full material-category visibility before returning it. */
-    private Map<String,Object> visibleDetail(Long id,boolean lock){var detail=plans.detail(id,lock);assertCategories(detail);return detail;}
+    private Map<String,Object> visibleDetail(Long id,boolean lock){var detail=plans.detail(id,lock);assertCategories(detail);return withApprovalSettings(detail);}
+    private Map<String,Object> withApprovalSettings(Map<String,Object> detail) {
+        detail.put("approvalConfigured",bindingConfigured("material_demand_plan"));
+        detail.put("reverseApprovalConfigured",bindingConfigured("material_demand_plan_unapprove"));
+        return detail;
+    }
+    private boolean bindingConfigured(String type) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM sys_approval_binding WHERE business_type=?)",Boolean.class,type));
+    }
+    private boolean lockBinding(String type) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))",Object.class,"approval-binding:"+type);
+        return bindingConfigured(type);
+    }
 
     /** 全有或全无检查计划中的物料分类；缺失分类只允许超管查看以便修复历史档案。 / Enforce all-or-nothing category access; only super administrators may inspect uncategorized legacy rows for repair. */
     private void assertCategories(Map<String,Object> detail){for(Object raw:(List<?>)detail.get("items")){if(!(raw instanceof Map<?,?> item))continue;if(item.get("categoryId")==null){Long userId=LoginHelper.getUserId();if(userId==null||!LoginHelper.isSuperAdmin(userId))throw new ServiceException("需求计划存在未保存物料分类的历史明细，无法确认您的数据范围，请联系管理员核对物料档案");continue;}Long categoryId;try{categoryId=Long.valueOf(item.get("categoryId").toString());}catch(NumberFormatException e){throw new ServiceException("需求计划的物料分类快照无效，请联系管理员");}if(!categoryAccess.categoryAllowed(categoryId))throw new ServiceException("需求计划包含您无权查看的物料分类，请联系管理员调整人员分类权限");}}

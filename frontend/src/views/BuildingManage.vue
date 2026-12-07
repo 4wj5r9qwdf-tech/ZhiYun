@@ -33,6 +33,7 @@ import { PlusOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
+import { can } from '../utils/perms'
 
 const router = useRouter()
 
@@ -119,6 +120,8 @@ function resetFilter() {
 // ===== 新增/编辑 =====
 const showDlg = ref(false)
 const isEdit = ref(false)
+// 仅查看时复用建筑表单，禁用字段和保存操作。
+const viewOnly = ref(false)
 const saving = ref(false)
 const formRef = ref()
 
@@ -142,6 +145,7 @@ const rules: any = {
 }
 
 function openAdd() {
+  viewOnly.value = false
   isEdit.value = false
   form.value = emptyForm()
   showDlg.value = true
@@ -149,13 +153,14 @@ function openAdd() {
 
 async function openEdit(row: any) {
   isEdit.value = true
-  // 先 GET 详情回填；接口异常时退化用行数据
+  viewOnly.value = !can('system:building:edit')
+  // 查看和编辑均读取最新详情；失败时提示而非以旧列表数据冒充详情。
   let d: any = null
   try {
     const res: any = await api.get(`/system/building/${row.plantId}`)
-    if (res.code === 200) d = toCamel(res.data)
-  } catch { d = null }
-  if (!d) d = row
+    if (res.code !== 200 || !res.data) throw new Error(res.msg || '读取建筑详情失败')
+    d = toCamel(res.data)
+  } catch (error: any) { message.error(error?.response?.data?.msg || error?.message || '读取建筑详情失败'); return }
   form.value = {
     plantId: Number(d.plantId),
     buildingType: d.buildingType || '厂房',
@@ -174,6 +179,7 @@ async function openEdit(row: any) {
 }
 
 async function save() {
+  if (viewOnly.value || !can(isEdit.value ? 'system:building:edit' : 'system:building:add')) return
   try { await formRef.value?.validate() } catch { return }
   saving.value = true
   try {
@@ -234,7 +240,7 @@ onMounted(loadList)
         <span class="head-sub">建筑=物理资产（一栋楼：面积/楼层/地址/建成年份），部门坐落在建筑里</span>
       </div>
       <div class="head-actions">
-        <a-button type="primary" size="middle" @click="openAdd">
+        <a-button v-if="can('system:building:add')" type="primary" size="middle" @click="openAdd">
           <PlusOutlined />新增建筑
         </a-button>
       </div>
@@ -306,9 +312,9 @@ onMounted(loadList)
           <span v-else>—</span>
         </template>
         <template v-else-if="column.key === 'ops'">
-          <a @click="openEdit(record)">编辑</a>
-          <a-divider type="vertical" />
-          <a class="danger-link" @click="removeBuilding(record)">删除</a>
+          <a @click="openEdit(record)">{{ can('system:building:edit') ? '编辑' : '查看' }}</a>
+          <a-divider v-if="can('system:building:remove')" type="vertical" />
+          <a v-if="can('system:building:remove')" class="danger-link" @click="removeBuilding(record)">删除</a>
         </template>
       </template>
     </a-table>
@@ -318,14 +324,14 @@ onMounted(loadList)
       :mask-closable="false"
       :keyboard="false"
       v-model:open="showDlg"
-      :title="isEdit ? '编辑建筑' : '新增建筑'"
+      :title="viewOnly ? '查看建筑' : isEdit ? '编辑建筑' : '新增建筑'"
       width="640px"
       :confirm-loading="saving"
       ok-text="保存"
       cancel-text="取消"
       @ok="save"
     >
-      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical">
+      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" layout="vertical">
         <a-row :gutter="12">
           <a-col :span="12">
             <a-form-item label="用途类别">
@@ -391,6 +397,7 @@ onMounted(loadList)
           </a-col>
         </a-row>
       </a-form>
+      <template v-if="viewOnly" #footer><a-button @click="showDlg = false">关闭</a-button></template>
     </a-modal>
   </div>
 </template>

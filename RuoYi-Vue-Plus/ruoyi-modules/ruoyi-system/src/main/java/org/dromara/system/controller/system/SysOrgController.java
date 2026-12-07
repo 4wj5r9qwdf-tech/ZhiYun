@@ -11,12 +11,12 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-组织根节点更新空值兼容；避免parentId=null时在控制器自父校验发生空指针
- * 最近测试时间：2026-11-21
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261121-组织根节点更新空值兼容；ZY-ERP-20261201-组织权限兼容查看并保护管辖数据范围
+ * 最近测试时间：2026-12-01
  * 测试人员：Codex（智能体）
- * 测试状态：通过（组织父级空值契约 2 项测试）
- * 测试范围与记录位置：null 父级允许保存、父级等于自身拒绝；SysOrgControllerContractTest 与 Maven Surefire 报告
+ * 测试状态：通过（4 项组织控制器契约测试及 Maven reactor 测试构建）
+ * 测试范围与记录位置：权限注解、下级新增管辖联动、父级契约；SysOrgControllerContractTest 与 Maven Surefire 报告
  */
 package org.dromara.system.controller.system;
 
@@ -90,7 +90,8 @@ public class SysOrgController extends BaseController {
      * @param orgId 部门ID
      * @return 部门详情
      */
-    @SaCheckPermission("system:org:query")
+    // 新版只读角色用 list 查看组织；保留 query 兼容既有详情授权。
+    @SaCheckPermission(value = {"system:org:list", "system:org:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping(value = "/{orgId}")
     public R<SysOrgVo> getInfo(@PathVariable Long orgId) {
         orgService.checkOrgDataScope(orgId);
@@ -109,11 +110,25 @@ public class SysOrgController extends BaseController {
     @RepeatSubmit()
     @PostMapping
     public R<Void> add(@Validated @RequestBody SysOrgBo org) {
+        Long parentId = org.getParentId();
+        java.util.Map<String,Object> parentBefore = java.util.Map.of();
+        if (parentId != null && parentId > 0) {
+            // 新增下级须能访问指定上级；自动建立的管辖关系属于本次新增的派生结果。
+            orgService.checkOrgDataScope(parentId);
+            parentBefore = auditSnapshot(parentId,true);
+        }
         if (!orgService.checkOrgNameUnique(org)) {
             return R.fail("新增部门'" + org.getOrgName() + "'失败，部门名称已存在");
         }
         int auditResult = orgService.insertOrg(org);
-        if (auditResult > 0) BusinessAudit.record("新增组织",org.getOrgId(),"名称",java.util.Map.of(),auditSnapshot(org.getOrgId(),false));
+        if (auditResult > 0) {
+            BusinessAudit.record("新增组织",org.getOrgId(),"名称",java.util.Map.of(),auditSnapshot(org.getOrgId(),false));
+            if (parentId != null && parentId > 0) {
+                // 新增子组织时自动继承直接上级的业务管辖，无需额外的 edit 权限或第二个请求。
+                orgManageMapper.insertManage(parentId,org.getOrgId());
+                BusinessAudit.record("新增下级并纳入管辖",parentId,"名称",parentBefore,auditSnapshot(parentId,false));
+            }
+        }
         return toAjax(auditResult);
     }
 
@@ -201,9 +216,11 @@ public class SysOrgController extends BaseController {
      * @param orgId 管辖方部门ID
      * @return 被管部门ID列表
      */
-    @SaCheckPermission("system:org:query")
+    // 组织详情页只读展示需要读取管辖关系；兼容新旧任一查看权限。
+    @SaCheckPermission(value = {"system:org:list", "system:org:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/{orgId}/manages")
     public R<List<Long>> listManages(@PathVariable Long orgId) {
+        orgService.checkOrgDataScope(orgId);
         return R.ok(orgService.selectManagedOrgIds(orgId));
     }
 
@@ -221,6 +238,12 @@ public class SysOrgController extends BaseController {
     @PutMapping("/{orgId}/manages")
     public R<Void> updateManages(@PathVariable Long orgId, @RequestBody List<Long> orgIds) {
         orgService.checkOrgDataScope(orgId);
+        // 管辖目标也必须属于当前员工的数据范围，避免通过关系写接口跨范围挂接组织。
+        if (orgIds != null) {
+            for (Long managedOrgId : orgIds) {
+                if (managedOrgId != null) orgService.checkOrgDataScope(managedOrgId);
+            }
+        }
         var before = auditSnapshot(orgId,true);
         orgService.updateManagedOrgs(orgId, orgIds == null ? List.of() : orgIds);
         BusinessAudit.record("调整组织管辖",orgId,"名称",before,auditSnapshot(orgId,false));
@@ -232,7 +255,8 @@ public class SysOrgController extends BaseController {
      *
      * @return 管辖方部门ID -> 被管部门数
      */
-    @SaCheckPermission("system:org:query")
+    // 列表概况属于组织查看数据；兼容仍持有历史 query 权限的角色。
+    @SaCheckPermission(value = {"system:org:list", "system:org:query"}, mode = cn.dev33.satoken.annotation.SaMode.OR)
     @GetMapping("/manage-counts")
     public R<java.util.Map<Long, java.util.List<String>>> manageCounts() {
         return R.ok(orgService.selectManagedNames());

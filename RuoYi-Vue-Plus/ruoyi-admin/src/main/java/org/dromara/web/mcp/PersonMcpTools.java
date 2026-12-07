@@ -9,14 +9,14 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-MCP写工具确认契约；统一人员参数描述并补齐写操作对象展示
- * 最近测试时间：2026-11-21
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261201-人员权限接入；禁止 MCP 携带敏感字段并确保列表电话始终脱敏
+ * 最近测试时间：2026-12-01
  * 测试人员：Codex（智能体）
- * 测试状态：通过（MCP 工具契约测试覆盖全部命名写工具）
- * 测试范围与记录位置：人员参数可选元数据及写操作确认描述；Maven Surefire 报告
+ * 测试状态：2026-12-01 MCP 输入与脱敏投影 5 项自动化测试通过；开发服务工具发现及普通员工实际调用待复验
+ * 测试范围与记录位置：人员 MCP 白名单、电话脱敏投影和权限门禁；Docs/API/人员信息API.md
  */
 package org.dromara.web.mcp;
 
@@ -44,11 +44,11 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PersonMcpTools {
 
-    private static final Set<String> CREATE_FIELDS = Set.of(
-        "jobNo", "name", "gender", "email", "phoneNumber", "orgId", "status", "remark",
+    static final Set<String> CREATE_FIELDS = Set.of(
+        "jobNo", "name", "gender", "orgId", "status", "remark",
         "postIds", "roleIds", "businessDuties", "ext");
-    private static final Set<String> UPDATE_FIELDS = Set.of(
-        "name", "gender", "email", "phoneNumber", "orgId", "status", "remark",
+    static final Set<String> UPDATE_FIELDS = Set.of(
+        "name", "gender", "orgId", "status", "remark",
         "postIds", "roleIds", "businessDuties", "ext");
     private static final Set<String> EXT_FIELDS = Set.of(
         "dingTalkAccount", "hireDate", "groupName", "groupId", "empType", "empStatus", "leaveDate",
@@ -60,7 +60,7 @@ public class PersonMcpTools {
     /** 按员工权限和数据范围查询在册人员，列表只输出必要字段并遮蔽手机号。 / List in-scope active employees with a minimal, phone-masked projection. */
     @McpTool(name = "person_list", description = "分页查询当前人员数据范围内的在册员工；返回工号、姓名、组织、岗位、职责及脱敏手机号，不含证件或银行卡信息，需要 system:person:list 权限")
     public R<?> list(
-        @McpToolParam(description = "可选模糊关键字，匹配工号、姓名或手机号", required = false) String keyword,
+        @McpToolParam(description = "可选模糊关键字，匹配工号和姓名；有 system:person:sensitiveView 权限时也匹配手机号", required = false) String keyword,
         @McpToolParam(description = "可选在职状态，例如试用、在职、离职、长假", required = false) String empStatus,
         @McpToolParam(description = "可选组织节点ID，必须为十进制字符串", required = false) String orgId,
         @McpToolParam(description = "可选性别代码", required = false) String gender,
@@ -94,9 +94,11 @@ public class PersonMcpTools {
     }
 
     /** 查询一名员工的工作资料；不返回证件号、银行卡号、住址和社保金额。 / Read a work profile without government-ID, bank, home-address, or social-insurance amounts. */
-    @McpTool(name = "person_get", description = "查询指定员工的工作资料；手机号脱敏，证件号码、银行卡号、家庭住址和社保金额不返回，并遵守人员数据范围，需要 system:person:query 权限")
+    @McpTool(name = "person_get", description = "查询指定员工的工作资料；手机号脱敏，不返回邮箱、证件号码、银行卡号、家庭住址和社保信息，并遵守人员数据范围；需要 system:person:list 或 system:person:query 权限")
     public R<?> get(@McpToolParam(description = "人员ID，十进制字符串") String userId) {
-        StpUtil.checkPermission("system:person:query");
+        if (!StpUtil.hasPermission("system:person:list") && !StpUtil.hasPermission("system:person:query")) {
+            StpUtil.checkPermission("system:person:query");
+        }
         Long id = parseId(userId, "人员ID");
         R<Map<String, Object>> response = controller.getInfo(id);
         if (response.getCode() != 200 || response.getData() == null) return response;
@@ -112,8 +114,8 @@ public class PersonMcpTools {
     }
 
     /** 新增员工登录档案；登录密码须由授权人员在人员页面设置，MCP 不接受或返回密码。 / Create an employee account without accepting or returning password data. */
-    @McpTool(name = "person_create", description = "新增人员档案并创建登录账号；调用前向员工展示工号、姓名、组织、岗位/角色和业务职责并取得本次明确确认。MCP 不接收密码或证件、银行卡、家庭住址、社保金额等敏感字段；需要 system:person:add 权限；分配角色另需 system:user:edit。创建后由具备重置密码权限的人员在人员页面设置密码，员工才能登录")
-    public R<?> create(@McpToolParam(description = "人员字段：jobNo（6位工号字符串）、name必填、gender、email、phoneNumber、orgId十进制字符串、status、remark、postIds/roleIds十进制字符串数组、businessDuties代码数组；ext 仅接受dingTalkAccount、hireDate、groupName、groupId、empType、empStatus、leaveDate、signEntity、contractYears、contractStart、contractEnd、isDorm；不要传password或敏感个人字段") Map<String, Object> body) {
+    @McpTool(name = "person_create", description = "新增人员档案并创建登录账号；调用前向员工展示工号、姓名、组织、岗位/角色和业务职责并取得本次明确确认。MCP 不接收密码、手机号、邮箱、证件、银行卡、家庭住址、社保等敏感字段；需要 system:person:add 权限；分配角色另需 system:user:edit。创建后由具备重置密码权限的人员在人员页面设置密码，员工才能登录")
+    public R<?> create(@McpToolParam(description = "人员字段：jobNo（6位工号字符串）、name必填、gender、orgId十进制字符串、status、remark、postIds/roleIds十进制字符串数组、businessDuties代码数组；ext 仅接受dingTalkAccount、hireDate、groupName、groupId、empType、empStatus、leaveDate、signEntity、contractYears、contractStart、contractEnd、isDorm；不要传password、手机号、邮箱或其他敏感个人字段") Map<String, Object> body) {
         StpUtil.checkPermission("system:person:add");
         if (body != null && body.containsKey("password")) throw new ServiceException("MCP 不接收人员密码，请通过人员页面安全设置");
         Map<String, Object> payload = requireBody(body, CREATE_FIELDS);
@@ -134,9 +136,9 @@ public class PersonMcpTools {
     }
 
     /** 按字段补丁更新人员，读取现值仅在服务端合并，未提交字段不会被清空。 / Apply a partial update merged server-side so omitted fields remain unchanged. */
-    @McpTool(name = "person_update", description = "修改人员档案；按字段补丁合并，未提供的档案字段会在服务端保留。调用前展示目标人员、将修改的字段及岗位/角色影响，取得员工本次明确确认。不得传工号或密码；需要 system:person:query 和 system:person:edit 权限；改变角色另需 system:user:edit")
+    @McpTool(name = "person_update", description = "修改人员档案；按字段补丁合并，未提供的档案字段会在服务端保留。调用前展示目标人员、将修改的字段及岗位/角色影响，取得员工本次明确确认。MCP 不接收手机号、邮箱或其他敏感个人字段；不得传工号或密码；需要 system:person:query 和 system:person:edit 权限；改变角色另需 system:user:edit")
     public R<?> update(@McpToolParam(description = "人员ID，十进制字符串") String userId,
-                       @McpToolParam(description = "只填写要改的字段：name、gender、email、phoneNumber、orgId、status、remark、postIds、roleIds、businessDuties 或 ext 内允许的工作字段；不支持jobNo/password及证件、银行卡、家庭住址、社保金额等敏感个人字段") Map<String, Object> changes) {
+                       @McpToolParam(description = "只填写要改的字段：name、gender、orgId、status、remark、postIds、roleIds、businessDuties 或 ext 内允许的工作字段；不支持jobNo/password、手机号、邮箱及其他敏感个人字段") Map<String, Object> changes) {
         StpUtil.checkPermission("system:person:query");
         StpUtil.checkPermission("system:person:edit");
         Long id = parseId(userId, "人员ID");
@@ -187,14 +189,16 @@ public class PersonMcpTools {
     }
 
     /** 生成限定字段的列表视图，不把控制器当前返回的原始手机号输出到 MCP。 / Project only approved list fields and never return raw phone data. */
-    private Map<String, Object> listProjection(Map<?, ?> row) {
+    Map<String, Object> listProjection(Map<?, ?> row) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("personId", text(row.get("user_id_text")) == null ? text(row.get("user_id")) : text(row.get("user_id_text")));
         result.put("jobNo", row.get("job_no"));
         result.put("name", row.get("name"));
         result.put("gender", row.get("gender"));
         result.put("accountStatus", row.get("account_status"));
-        result.put("phoneMasked", maskPhone(text(row.get("phone_number"))));
+        // REST 列表在授权后可能将 phone_masked 设成原文；MCP 投影二次脱敏，任何权限下都不输出完整手机号。
+        Object phoneValue = row.containsKey("phone_masked") ? row.get("phone_masked") : row.get("phone_number");
+        result.put("phoneMasked", maskPhone(text(phoneValue)));
         result.put("organizationId", text(row.get("org_id")));
         result.put("organizationName", row.get("org_name"));
         result.put("employmentStatus", row.get("emp_status"));
@@ -209,14 +213,14 @@ public class PersonMcpTools {
     }
 
     /** 详情返回工作所需字段，明确排除证件、银行、家庭住址及财务金额。 / Exclude government ID, bank, home address, and financial amounts. */
-    private Map<String, Object> detailProjection(Map<String, Object> row) {
+    Map<String, Object> detailProjection(Map<String, Object> row) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("personId", text(row.get("user_id")));
         result.put("jobNo", row.get("user_name"));
         result.put("name", row.get("nick_name"));
         result.put("gender", row.get("gender"));
-        result.put("email", row.get("email"));
-        result.put("phoneMasked", maskPhone(text(row.get("phone_number"))));
+        Object phoneValue = row.containsKey("phone_masked") ? row.get("phone_masked") : row.get("phone_number");
+        result.put("phoneMasked", maskPhone(text(phoneValue)));
         result.put("accountStatus", row.get("status"));
         result.put("organizationId", text(row.get("org_id")));
         result.put("employmentStatus", row.get("emp_status"));
@@ -233,10 +237,6 @@ public class PersonMcpTools {
         result.put("contractYears", row.get("contract_years"));
         result.put("contractStart", row.get("contract_start"));
         result.put("contractEnd", row.get("contract_end"));
-        result.put("hasSocial", row.get("has_social"));
-        result.put("hasCommercial", row.get("has_commercial"));
-        result.put("commercialType", row.get("commercial_type"));
-        result.put("socialCheckDate", row.get("social_check_date"));
         result.put("isDorm", row.get("is_dorm"));
         result.put("remark", row.get("remark"));
         return result;
@@ -248,8 +248,6 @@ public class PersonMcpTools {
         payload.put("userId", userId.toString());
         payload.put("name", row.get("nick_name"));
         payload.put("gender", row.get("gender"));
-        payload.put("email", row.get("email"));
-        payload.put("phoneNumber", row.get("phone_number"));
         payload.put("orgId", text(row.get("org_id")));
         payload.put("status", row.get("status"));
         payload.put("remark", row.get("remark"));
@@ -258,16 +256,8 @@ public class PersonMcpTools {
         payload.put("businessDuties", row.get("businessDuties"));
         Map<String, Object> ext = new LinkedHashMap<>();
         ext.put("dingTalkAccount", row.get("dingtalk_account"));
-        ext.put("maritalStatus", row.get("marital_status"));
-        ext.put("certType", row.get("cert_type"));
-        ext.put("certNo", row.get("cert_no"));
-        ext.put("nation", row.get("nation"));
         ext.put("education", row.get("education"));
-        ext.put("birthDate", row.get("birth_date"));
         ext.put("graduateSchool", row.get("graduate_school"));
-        ext.put("nativePlace", row.get("native_place"));
-        ext.put("address", row.get("address"));
-        ext.put("certExpireDate", row.get("cert_expire_date"));
         ext.put("hireDate", row.get("hire_date"));
         ext.put("groupName", row.get("group_name"));
         ext.put("groupId", text(row.get("group_id")));
@@ -275,17 +265,10 @@ public class PersonMcpTools {
         ext.put("leaveDate", row.get("leave_date"));
         ext.put("cardNo", row.get("card_no"));
         ext.put("empStatus", row.get("emp_status"));
-        ext.put("bankCardNo", row.get("bank_card_no"));
         ext.put("signEntity", row.get("sign_entity"));
         ext.put("contractYears", row.get("contract_years"));
         ext.put("contractStart", row.get("contract_start"));
         ext.put("contractEnd", row.get("contract_end"));
-        ext.put("hasSocial", row.get("has_social"));
-        ext.put("socialAmount", row.get("social_amount"));
-        ext.put("socialSubsidy", row.get("social_subsidy"));
-        ext.put("hasCommercial", row.get("has_commercial"));
-        ext.put("commercialType", row.get("commercial_type"));
-        ext.put("socialCheckDate", row.get("social_check_date"));
         ext.put("isDorm", row.get("is_dorm"));
         payload.put("ext", ext);
         return payload;

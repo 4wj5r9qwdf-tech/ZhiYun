@@ -60,21 +60,21 @@ description: 查询和维护织云 ERP 客户主档、客户分类、联系人�
 - 联系人、地址、标签等集合按完整数组提交；省略表示最终清空。提供集合时必须使用 JSON 数组，错误类型会被拒绝，不能用对象、逗号字符串或 `null` 代替。
 - 同名检查仅作提示，不得因同名自动阻止或合并客户。
 - 删除仅在权限允许且无业务引用时执行；被引用时停止并说明原因。
-- 国家/地区使用有效编码；地址地区、客户所在地与订单目的地不得混用。
+- 客户所在国家/地区使用 country_region_code；地址国家和行政区从[国家/地区 Skill](../国家地区/SKILL.md)对应的国家目录及行政区树选择。行政区选择允许停在任意已维护层级，地址写入当前所选节点的 administrative_region_id，详情返回的 administrative_region_path 仅用于显示；地址地区、客户所在地与订单目的地不得混用。没有国家目录查看权限时不猜 ID，也不使用行政区名称代替 ID。
 - 禁止把电话、邮箱原值写入说明或日志。
 
 ### 写入 arguments 示例
 
-新增前先执行分类选项、业务员选项和标签查询；向员工展示全部主档与关联集合并确认后再调用。下例 ID 均须替换为本次查询结果：
+新增前先执行分类选项、业务员选项和标签查询；若填写地址，从国家/地区 Skill 查询 countryCode 和 administrative_region_id。向员工展示全部主档与关联集合并确认后再调用。下例 ID 均须替换为本次查询结果：
 
 ~~~json
-{"name":"customer_create","arguments":{"body":{"customer_name":"示例客户","customer_short_name":"示例","unified_social_credit_code":"","country_region":"中国","country_region_code":"CN","categoryId":"<可选分类ID>","sales_representative_id":"<在职业务员ID>","remark":"示例说明","tagIds":["<客户标签ID>"],"contacts":[{"contact_name":"王女士","contact_title":"采购","phone_number":"021-55550000","email":"buyer@example.com","contact_role":"采购联系人","is_primary":true}],"addresses":[{"address_type":"样衣收件","recipient_name":"王女士","recipient_phone":"021-55550000","country_region":"中国","country_region_code":"CN","province":"上海市","city":"上海市","district":"浦东新区","address_line":"示例路1号","postal_code":"200000","is_default":true}]}}}
+{"name":"customer_create","arguments":{"body":{"customer_name":"示例客户","customer_short_name":"示例","unified_social_credit_code":"","country_region":"中国","country_region_code":"CN","categoryId":"<可选分类ID>","sales_representative_id":"<在职业务员ID>","remark":"示例说明","tagIds":["<客户标签ID>"],"contacts":[{"contact_name":"王女士","contact_title":"采购","phone_number":"021-55550000","email":"buyer@example.com","contact_role":"采购联系人","is_primary":true}],"addresses":[{"address_type":"样衣收件","recipient_name":"王女士","recipient_phone":"021-55550000","country_region":"中国","country_region_code":"CN","administrative_region_id":"<当前所选行政区节点真实ID，可为任意层级>","address_line":"示例路1号","postal_code":"200000","is_default":true}]}}}
 ~~~
 
 修改前调用 customer_get 并构造完整最终集合。若用户没有要求删除联系人、地址或标签，保留当前项；不要省略任一集合：
 
 ~~~json
-{"name":"customer_update","arguments":{"customerId":"<从customer_list复制的客户ID>","body":{"customer_name":"示例客户","customer_short_name":"示例","unified_social_credit_code":"","country_region":"中国","country_region_code":"CN","categoryId":"<当前分类ID>","sales_representative_id":"<当前业务员ID>","remark":"示例说明","tagIds":["<保留的标签ID>"],"contacts":[{"contact_name":"王女士","contact_title":"采购","phone_number":"021-55550000","email":"buyer@example.com","contact_role":"采购联系人","is_primary":true}],"addresses":[{"address_id":"<该客户已有地址ID>","address_type":"样衣收件","recipient_name":"王女士","recipient_phone":"021-55550000","country_region":"中国","country_region_code":"CN","province":"上海市","city":"上海市","district":"浦东新区","address_line":"示例路1号","postal_code":"200000","is_default":true}]}}}
+{"name":"customer_update","arguments":{"customerId":"<从customer_list复制的客户ID>","body":{"customer_name":"示例客户","customer_short_name":"示例","unified_social_credit_code":"","country_region":"中国","country_region_code":"CN","categoryId":"<当前分类ID>","sales_representative_id":"<当前业务员ID>","remark":"示例说明","tagIds":["<保留的标签ID>"],"contacts":[{"contact_name":"王女士","contact_title":"采购","phone_number":"021-55550000","email":"buyer@example.com","contact_role":"采购联系人","is_primary":true}],"addresses":[{"address_id":"<该客户已有地址ID>","address_type":"样衣收件","recipient_name":"王女士","recipient_phone":"021-55550000","country_region":"中国","country_region_code":"CN","administrative_region_id":"<原地址或新选行政区ID>","address_line":"示例路1号","postal_code":"200000","is_default":true}]}}}
 ~~~
 
 尖括号内容只标示值的来源，调用前必须替换成真实查询结果；不需要分类时按 API 字段矩阵传省略或空值语义，不要发送占位文字。

@@ -77,7 +77,7 @@
 | 幂等性 | 按来源订单幂等；重复调用返回同一张未取消计划，不重复建单。 |
 | 副作用 | 新建计划主单及从完整算料快照展开的明细，并记录业务审计；没有完整算料时生成“待算料/需核对”空明细主单。 |
 | 前置条件 | 来源订单必须已审核；来源订单由数据库行锁保护，单个订单至多一张未取消计划。 |
-| 是否需审批 | 创建本身不审批；随后提交时按物料需求计划审批绑定决定走审批流或直接审核。 |
+| 是否需审批 | 创建本身不审批；配置流程时使用提审权限提交，未配置时由审核权限直接审核草稿。 |
 
 ### 保存计划数量调整
 
@@ -101,16 +101,16 @@
 | 方法 + 路径 | `POST /order/material-demand-plans/{id}/transition` |
 | 读/写类型 | 写 |
 | 请求体 | `revision` integer 必填；`action` enum 必填；`reason` string，`return`、`cancel`、`request_unapprove` 必填，最多 500 字。 |
-| 动作 | `submit` 草稿提交；`unsubmit` 无当前审批实例时撤回；`approve` 无绑定普通流程时直接审核；`return` 无绑定普通流程时退回草稿；`cancel` 取消草稿；`request_unapprove` 对已审核计划发起独立反审核审批。 |
+| 动作 | `submit` 草稿提交；`unsubmit` 无当前审批实例时撤回；`approve` 无绑定普通流程时直接审核；`return` 无绑定普通流程时退回草稿；`cancel` 取消草稿；`request_unapprove` 对已审核计划执行反审核，有绑定流程时发起审批。 |
 | 示例请求体 | `{"revision":3,"action":"request_unapprove","reason":"客户确认物料需求版本有误，需重新核算"}` |
 | 返回 | 操作后的计划详情。 |
 | 权限 | `submit/unsubmit/request_unapprove` 需要 `order:material-demand-plan:edit`；`approve/return` 需要 `order:material-demand-plan:review`；`cancel` 需要 `order:material-demand-plan:cancel`。 |
 | 幂等性 | 不提供幂等键；`revision` 与状态前置检查拒绝重复流转。超时后先查询当前单据状态。 |
 | 副作用 | 修改单据状态、修订号和审核信息并写业务审计；提交时若绑定有效审批流程，启动 Warm-Flow 并建立业务单据关联。 |
 | 前置条件 | 提交要求完整算料快照且至少一行明细；审批中的有流程单据必须在我的待办办理；无绑定流程时按直接审核权限处理。 |
-| 是否需审批 | 普通审核取决于 `material_demand_plan` 绑定；反审核必须使用独立的 `material_demand_plan_unapprove` 已发布流程，未绑定时拒绝申请，不能回退到直接审核。 |
+| 是否需审批 | 普通审核取决于 `material_demand_plan` 绑定；反审核绑定 `material_demand_plan_unapprove` 流程时走审批；未绑定时具有反审核权限可直接退回草稿。 |
 
-反审核审批通过后，计划从 `approved` 回到可编辑 `draft`，清除原审核人/审核时间并递增修订号；明细、数量调整历史和反审核申请记录保留。退回或终止时计划保持已审核。若后续需要撤销计划，仍需在草稿状态执行“取消计划”。反审核流程绑定不能解除，只能更换为另一条已发布流程。
+反审核审批通过后，计划从 `approved` 回到可编辑 `draft`，清除原审核人/审核时间并递增修订号；明细、数量调整历史和反审核申请记录保留。退回或终止时计划保持已审核。若后续需要撤销计划，仍需在草稿状态执行“取消计划”。反审核流程可以解除绑定，已发起的实例继续办理。
 
 ## 三、订单与审批联动
 
@@ -136,7 +136,7 @@
 
 | 字段路径 | JSON 类型/格式/示例值 | 必填条件与省略结果 | null / 空白 / 空集合结果 | 用途、来源、默认、校验与副作用 |
 |---|---|---|---|---|
-| POST /order/material-demand-plans/generate/{orderId} 路径 orderId | 十进制字符串；"2114531897794859001" | 必填；省略路由不匹配 | 不适用请求体；空白或非十进制路径 ID 拒绝 | 从已审核客户订单查询结果复制；必须为正 bigint。按订单幂等创建/返回草稿，要求订单已审核并有编辑权限 |
+| POST /order/material-demand-plans/generate/{orderId} 路径 orderId | 十进制字符串；"2114531897794859001" | 必填；省略路由不匹配 | 不适用请求体；空白或非十进制路径 ID 拒绝 | 从已审核客户订单查询结果复制；必须为正 bigint。按订单幂等创建/返回草稿，要求订单已审核并有计划新增权限 |
 | 请求体 | 无 | 不接受必需请求体 | 不适用 | 接口无 @RequestBody 参数；不传请求体。此动作不能人工提供计划字段或明细，计划由订单算料快照生成 |
 
 调用示例：
@@ -190,3 +190,6 @@ POST /order/material-demand-plans/generate/2114531897794859001
 ~~~json
 {"revision":4,"action":"request_unapprove","reason":"客户确认物料需求版本有误，需重新核算"}
 ~~~
+
+
+2026-12-02 权限拆分：`order:material-demand-plan:list/add/edit/submit/review/cancel/unapprove` 分别控制查看、手动补生成、调整、提审与撤回、审核、取消和反审核；订单审核自动派生不额外要求计划新增权限。详情返回 `approvalConfigured` 和 `reverseApprovalConfigured`。权限迁移需管理员分配；实际角色和审批流程验证待完成。后续采购等下游接入后须补充反审核及取消的引用检查。

@@ -8,7 +8,7 @@
 | 能力 | 权限码 | 服务端约束 |
 |---|---|---|
 | 我的待办列表、详情与来源单据 | `approval:waiting:list` | 普通员工只查当前办理人的待办；超管按框架逻辑可查看待办。详情还校验来源单据权限和数据范围 |
-| 待办审批、退回 | `approval:waiting:handle` | 办理人由当前登录员工确定；审批引擎校验任务状态、办理资格及节点操作配置 |
+| 业务待办审批、退回 | `approval:waiting:list` + 对应单据审核或反审核权限 | 必须分配给当前员工；同时校验实例状态及节点操作配置。非关联业务流程仍使用 `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
 | 我的已办列表、详情及来源单据 | `approval:finished:list` | 普通员工只能查看本人实际办理的历史任务；业务详情再次检查业务权限和分类范围 |
 | 我发起的列表、进度及来源单据 | `approval:initiated:list` | 只能查询当前登录员工发起的审批；来源业务详情再次检查对应业务权限和分类范围 |
 | 审批对象配置读取 | `approval:binding:list` | 仅返回已接入业务类型、现有绑定和已发布的匹配流程 |
@@ -25,8 +25,8 @@
 | `GET /workflow/task/pageByTaskWait` | 当前员工待办分页；常用参数 `pageNum`、`pageSize`、`flowName` | `approval:waiting:list` |
 | `GET /workflow/task/pageByTaskFinish` | 当前员工已办分页；常用参数同待办 | `approval:finished:list` |
 | `GET /workflow/task/getBackTaskNode/{taskId}/{nowNodeCode}` | 查询当前任务允许退回的节点 | `approval:waiting:list` |
-| `POST /workflow/task/completeTask` | 通过待办，示例：`{"taskId":123,"message":"同意","messageType":["1"]}` | `approval:waiting:handle` |
-| `POST /workflow/task/backProcess` | 退回待办；`taskId`、由退回节点查询得到的 `nodeCode`、`message` 必填 | `approval:waiting:handle` |
+| `POST /workflow/task/completeTask` | 通过待办，示例：`{"taskId":123,"message":"同意","messageType":["1"]}` | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
+| `POST /workflow/task/backProcess` | 退回待办；`taskId`、由退回节点查询得到的 `nodeCode`、`message` 必填 | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
 | `GET /approval/customer-orders/tasks/{taskId}` | 待办来源单据详情、流程节点和审批记录 | `approval:waiting:list`，并检查业务权限 |
 | `GET /approval/customer-orders/finished/{taskId}` | 本人已办来源单据详情和时间轴 | `approval:finished:list`，并检查业务权限 |
 
@@ -50,7 +50,7 @@
 | `PUT /system/approval-bindings/{businessType}` | 设置流程；请求体 `{"flowCode":"order_..."}` | `approval:binding:edit` |
 | `DELETE /system/approval-bindings/{businessType}` | 解除常规业务流程绑定，仅支持 `customer_order`、`material_demand_plan` | `approval:binding:edit` |
 
-业务类型：`customer_order`、`material_demand_plan`、`customer_order_unapprove`、`material_demand_plan_unapprove`。反审核类型必须持续绑定流程，服务器拒绝解除。设置绑定只影响之后提交的单据，既有流程实例继续使用原流程定义。可选流程必须已发布、启用且与业务类型前缀匹配。
+业务类型：`customer_order`、`material_demand_plan`、`customer_order_unapprove`、`material_demand_plan_unapprove`。客户订单及物料需求计划反审核均可解除绑定，未绑定时按反审核权限直接执行。设置绑定只影响之后提交的单据，既有流程实例继续使用原流程定义。可选流程必须已发布、启用且与业务类型前缀匹配。
 
 ## MCP 工具
 
@@ -66,8 +66,8 @@
 | `approval_my_done_document` | 已办关联来源单据 | `approval:finished:list` 及业务权限 |
 | `approval_my_initiated_document` | 我发起的审批关联来源单据 | `approval:initiated:list` 及业务权限 |
 | `approval_task_back_nodes` | 当前待办可退回节点 | `approval:waiting:list` |
-| `approval_task_approve` | 通过本人当前待办 | `approval:waiting:handle` |
-| `approval_task_return` | 将本人当前待办退回到有效节点 | `approval:waiting:handle` |
+| `approval_task_approve` | 通过本人当前待办 | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
+| `approval_task_return` | 将本人当前待办退回到有效节点 | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
 | `approval_binding_list` | 查询审批对象与已发布流程 | `approval:binding:list` |
 | `approval_binding_set` | 设置业务流程绑定 | `approval:binding:edit` |
 | `approval_binding_remove` | 解除支持的常规流程绑定 | `approval:binding:edit` |
@@ -181,3 +181,6 @@
 ```json
 {"name":"approval_binding_remove","arguments":{"businessType":"customer_order"}}
 ```
+
+
+2026-12-02：客户订单及物料需求计划的待办办理按关联单据类型分别检查审核或反审核权限；通过、退回、终止和转办等操作均要求本人为待办办理人。权限不足时不可办理，查看单据及价格仍受各自权限约束。此改动待员工角色与 MCP 运行时验证。

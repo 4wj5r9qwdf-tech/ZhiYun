@@ -32,6 +32,7 @@ import TagSelect from '../components/TagSelect.vue'
 import StandardPicker from '../components/StandardPicker.vue'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import CountryRegionSelect from '../components/CountryRegionSelect.vue'
+import AdministrativeRegionSelect from '../components/AdministrativeRegionSelect.vue'
 import { getTagOptions } from '../api/tag'
 
 // ===== 列表 =====
@@ -192,10 +193,16 @@ async function batchStatus() {
   } finally { batchStatusLoading.value = false }
 }
 /** 导出当前筛选结果中已加载记录，采用 BOM CSV 兼容 Excel。 */
-function exportRows() {
+async function exportRows() {
+  let exportRows: any[]
+  try {
+    const res: any = await api.get('/system/customer/export', { params: { pageNum: pageNum.value, pageSize: pageSize.value, keyword: keyword.value, status: statusFilter.value, salesId: salesFilter.value, tagId: tagFilter.value, categoryId: categoryFilter.value, schemeId: categoryFilter.value ? undefined : schemeFilter.value } })
+    if (res.code !== 200) throw new Error(res.msg || '导出失败')
+    exportRows = res.data.rows || []
+  } catch (error: any) { message.error(error?.response?.data?.msg || error?.message || '导出失败'); return }
   const quote = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`
   const fields = [['客户编号','customer_code'],['客户名称','customer_name'],['客户简称','customer_short_name'],['统一社会信用代码','unified_social_credit_code'],['国家/地区','country_display'],['业务员','sales_name'],['状态','status']]
-  const csv = [fields.map(x => quote(x[0])).join(','), ...rows.value.map(row => fields.map(([,key]) => quote(key === 'status' ? (row.status === '0' ? '启用' : '停用') : row[key])).join(','))].join('\r\n')
+  const csv = [fields.map(x => quote(x[0])).join(','), ...exportRows.map(row => fields.map(([,key]) => quote(key === 'status' ? (row.status === '0' ? '启用' : '停用') : row[key])).join(','))].join('\r\n')
   const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }))
   const link = document.createElement('a'); link.href = url; link.download = '客户档案.csv'; link.click(); URL.revokeObjectURL(url)
 }
@@ -364,6 +371,7 @@ function onHeaderClick(e: MouseEvent) {
 // ===== 客户档案新增/编辑弹窗 =====
 const showDlg = ref(false)
 const isEdit = ref(false)
+const viewOnly = ref(false)
 const saving = ref(false)
 const formRef = ref()
 
@@ -421,9 +429,9 @@ const form = ref(emptyForm())
 // 记录打开时的完整主档与子项快照，仅用于判断取消时是否需要提醒；不会发送到后端。
 const initialForm = ref('')
 const rules: any = { customer_name: [{ required: true, message: '请输入客户名称' }], sales_representative_id: [{ required: true, message: '请选择业务员' }] }
-async function openAdd() { await loadCustomerCategories(); isEdit.value = false; form.value = emptyForm(); initialForm.value = JSON.stringify(form.value); showDlg.value = true }
+async function openAdd() { await loadCustomerCategories(); viewOnly.value = false; isEdit.value = false; form.value = emptyForm(); initialForm.value = JSON.stringify(form.value); showDlg.value = true }
 async function openEdit(row: any) {
-  try { await loadCustomerCategories(); const res: any = await api.get('/system/customer/' + row.id); if (res.code !== 200) return message.error(res.msg); customerDetailCache.value[String(row.id)] = res.data || {}; isEdit.value = true; form.value = { ...emptyForm(), ...res.data, categoryId: res.data.categoryId || undefined, sales_representative_id: String(res.data.sales_representative_id) }; initialForm.value = JSON.stringify(form.value); showDlg.value = true }
+  try { await loadCustomerCategories(); const res: any = await api.get('/system/customer/' + row.id); if (res.code !== 200) return message.error(res.msg); customerDetailCache.value[String(row.id)] = res.data || {}; viewOnly.value = !can('system:customer:edit'); isEdit.value = true; form.value = { ...emptyForm(), ...res.data, categoryId: res.data.categoryId || undefined, sales_representative_id: String(res.data.sales_representative_id) }; initialForm.value = JSON.stringify(form.value); showDlg.value = true }
   catch (e: any) { message.error(e?.response?.data?.msg || '详情加载失败') }
 }
 /** 客户弹窗只在用户确认后丢弃尚未提交的主档与子项。 */
@@ -441,7 +449,7 @@ const childIndex = ref<number | null>(null)
 const childSnapshot = ref('') // 打开子弹窗时的草稿快照，用于关闭时判断是否存在未保存输入。
 const contactSource = ref<number>()
 const blankContact = () => ({ contact_name: '', contact_title: '', phone_number: '', email: '', contact_role: '', is_primary: false })
-const blankAddress = () => ({ address_type: '', recipient_name: '', recipient_phone: '', country_region: '', country_region_code: undefined as string | undefined, province: '', city: '', district: '', address_line: '', postal_code: '', is_default: false })
+const blankAddress = () => ({ address_type: '', recipient_name: '', recipient_phone: '', country_region: '', country_region_code: undefined as string | undefined, administrative_region_id: undefined as string | undefined, administrative_region_path: '', province: '', city: '', district: '', address_line: '', postal_code: '', is_default: false })
 const contactDraft = ref(blankContact())
 const addressDraft = ref(blankAddress())
 const contactColumns = [{ title: '姓名', dataIndex: 'contact_name', key: 'contact_name' }, { title: '职务', dataIndex: 'contact_title', key: 'contact_title' }, { title: '电话', dataIndex: 'phone_number', key: 'phone_number' }, { title: '邮箱', dataIndex: 'email', key: 'email' }, { title: '默认', key: 'default', width: 70 }, { title: '操作', key: 'action', width: 110 }]
@@ -476,6 +484,8 @@ function saveContact() {
  */
 function saveAddress() {
   const a = { ...addressDraft.value, address_type: String(addressDraft.value.address_type || '').trim(), address_line: String(addressDraft.value.address_line || '').trim() }
+  // 明确选择行政区后清除旧测试地址的省市区文本，避免重复或冲突。
+  if (a.administrative_region_id) { a.province=''; a.city=''; a.district='' }
   if (!a.address_type || !a.address_line) { message.warning('请填写地址用途和详细地址'); return }
   if (a.address_type.includes('样衣') && (!String(a.recipient_name || '').trim() || !String(a.recipient_phone || '').trim())) { message.warning('样衣收件地址须填写收件人和电话'); return }
   if (a.is_default) form.value.addresses.forEach(item => { if (String(item.address_type || '').trim() === a.address_type) item.is_default = false })
@@ -587,7 +597,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
       <a-button @click="resetFilters">重置</a-button>
       <span class="filter-spacer"></span>
       <a-button v-if="can('system:customer:edit')" :disabled="!selectedRowKeys.length" @click="batchStatusTarget = undefined; batchStatusOpen = true">批量启停{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}</a-button>
-      <a-button @click="exportRows">↓ 导出</a-button>
+      <a-button v-if="can('system:customer:export')" @click="exportRows">↓ 导出</a-button>
       <a-dropdown v-model:open="colSetOpen" :trigger="['click']">
         <a-button>⚙ 列设置</a-button>
         <template #overlay>
@@ -674,7 +684,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
                 <div v-for="(address, addressIndex) in customerAddresses(record)" :key="address.address_id || addressIndex" class="customer-detail-item">
                   <div class="customer-detail-heading"><strong>{{ address.address_type || '未命名地址' }}</strong><a-tag v-if="address.is_default" color="blue">默认</a-tag></div>
                   <div class="customer-detail-meta">{{ [address.recipient_name, address.recipient_phone].filter(Boolean).join(' · ') || '未填写收件人' }}</div>
-                  <div class="customer-detail-meta">{{ [countryDisplay(address.country_region_code, address.country_region), address.province, address.city, address.district, address.address_line, address.postal_code].filter(Boolean).join(' ') || '未填写地址' }}</div>
+                  <div class="customer-detail-meta">{{ [countryDisplay(address.country_region_code, address.country_region), address.administrative_region_path || [address.province, address.city, address.district].filter(Boolean).join(' '), address.address_line, address.postal_code].filter(Boolean).join(' ') || '未填写地址' }}</div>
                 </div>
               </div>
             </template>
@@ -686,7 +696,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
         </template>
         <template v-else-if="column.key === 'ops'">
           <div class="ops-btns">
-            <a-button v-if="can('system:customer:edit')" type="primary" size="small" @click="openEdit(record)">编辑</a-button>
+            <a-button v-if="!can('system:customer:edit')" size="small" @click="openEdit(record)">查看</a-button><a-button v-if="can('system:customer:edit')" type="primary" size="small" @click="openEdit(record)">编辑</a-button>
             <a-button v-if="can('system:customer:remove')" danger size="small" @click="deleteCustomer(record)">删除</a-button>
           </div>
         </template>
@@ -705,8 +715,8 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
     </a-modal>
 
     <!-- 客户主档与子项在主弹窗内统一保存；子弹窗确认后仅写回本地草稿。 -->
-    <a-modal :open="showDlg" :mask-closable="false" :keyboard="false" :title="isEdit ? '编辑客户档案' : '新增客户档案'" :width="'min(960px, calc(100vw - 32px))'" :body-style="{ maxHeight: '65vh', overflowY: 'auto', overflowX: 'hidden' }" :confirm-loading="saving" ok-text="保存" cancel-text="取消" @ok="save" @cancel="closeCustomer">
-      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical">
+    <a-modal :open="showDlg" :mask-closable="false" :keyboard="false" :title="viewOnly ? '查看客户档案' : isEdit ? '编辑客户档案' : '新增客户档案'" :width="'min(960px, calc(100vw - 32px))'" :body-style="{ maxHeight: '65vh', overflowY: 'auto', overflowX: 'hidden' }" :confirm-loading="saving" ok-text="保存" cancel-text="取消" :footer="viewOnly ? null : undefined" @ok="save" @cancel="closeCustomer">
+      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" :disabled="viewOnly">
         <section class="customer-form-section">
           <h3>基本信息</h3>
           <a-row :gutter="16">
@@ -714,31 +724,31 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
             <a-col :xs="24" :sm="12"><a-form-item label="客户简称"><a-input v-model:value="form.customer_short_name" :maxlength="100" placeholder="可不填" /></a-form-item></a-col>
             <a-col :xs="24" :sm="12"><a-form-item label="客户编号"><a-input :value="form.customer_code" disabled placeholder="保存时自动生成" /></a-form-item></a-col>
             <a-col :xs="24" :sm="12"><a-form-item label="统一社会信用代码"><a-input v-model:value="form.unified_social_credit_code" :maxlength="18" placeholder="境外客户可不填" /></a-form-item></a-col>
-            <a-col :xs="24" :sm="12"><a-form-item label="客户所在国家/地区"><CountryRegionSelect v-model="form.country_region_code" :options="countryOptions" :legacy-name="form.country_region" @change="value => form.country_region = value?.name_zh || ''" /></a-form-item></a-col>
-            <a-col :xs="24" :sm="12"><a-form-item label="客户分类"><a-tree-select v-model:value="form.categoryId" :tree-data="categoryFormTree" :disabled="categoryConfigUnavailable" allow-clear show-search tree-node-filter-prop="title" :placeholder="form.categoryName || '选择客户分类'" /><div v-if="categoryConfigUnavailable" style="color:#d46b08">默认客户分类类型不可用或无权访问，请检查参数和分类权限。</div></a-form-item></a-col>
-            <a-col :xs="24" :sm="12"><a-form-item label="客户标签"><TagSelect v-model="form.tagIds" :selected-options="form.tagOptions" module-key="customer_master" module-name="客户档案" /></a-form-item></a-col>
-            <a-col :xs="24" :sm="12"><a-form-item label="业务员" name="sales_representative_id"><a-input :value="selectedSalesName" readonly placeholder="从人员信息中选择" @click="openSalesPicker"><template #suffix><a @click.stop="openSalesPicker">选择人员</a></template></a-input></a-form-item></a-col>
+            <a-col :xs="24" :sm="12"><a-form-item label="客户所在国家/地区"><span v-if="viewOnly">{{ countryDisplay(form.country_region_code, form.country_region) || '—' }}</span><CountryRegionSelect v-else v-model="form.country_region_code" :options="countryOptions" :legacy-name="form.country_region" @change="value => form.country_region = value?.name_zh || ''" /></a-form-item></a-col>
+            <a-col :xs="24" :sm="12"><a-form-item label="客户分类"><a-tree-select v-model:value="form.categoryId" :tree-data="categoryFormTree" :disabled="viewOnly || categoryConfigUnavailable" allow-clear show-search tree-node-filter-prop="title" :placeholder="form.categoryName || '选择客户分类'" /><div v-if="categoryConfigUnavailable" style="color:#d46b08">默认客户分类类型不可用或无权访问，请检查参数和分类权限。</div></a-form-item></a-col>
+            <a-col :xs="24" :sm="12"><a-form-item label="客户标签"><span v-if="viewOnly">{{ form.tagOptions?.map((item: any) => item.label).join('、') || '—' }}</span><TagSelect v-else v-model="form.tagIds" :selected-options="form.tagOptions" module-key="customer_master" module-name="客户档案" /></a-form-item></a-col>
+            <a-col :xs="24" :sm="12"><a-form-item label="业务员" name="sales_representative_id"><span v-if="viewOnly">{{ selectedSalesName || '—' }}</span><a-input v-else :value="selectedSalesName" readonly placeholder="从人员信息中选择" @click="openSalesPicker"><template #suffix><a @click.stop="openSalesPicker">选择人员</a></template></a-input></a-form-item></a-col>
             <a-col :xs="24"><a-form-item label="备注"><a-textarea v-model:value="form.remark" :maxlength="2000" :rows="2" placeholder="可不填" /></a-form-item></a-col>
           </a-row>
         </section>
         <section class="customer-form-section">
-          <h3>联系人 <a-button size="small" @click="openContact()">＋添加联系人</a-button></h3>
+          <h3>联系人 <a-button v-if="!viewOnly" size="small" @click="openContact()">＋添加联系人</a-button></h3>
           <a-table :columns="contactColumns" :data-source="form.contacts.map((item, index) => ({ ...item, _index: index }))" row-key="_index" size="small" :pagination="false" :scroll="{ x: 700 }">
             <template #emptyText>暂无联系人，可点击右上角添加</template>
             <template #bodyCell="{column,record}">
               <template v-if="column.key === 'default'"><a-tag v-if="record.is_primary" color="blue">默认</a-tag><span v-else>—</span></template>
-              <template v-else-if="column.key === 'action'"><a-button type="link" size="small" @click="openContact(record._index)">编辑</a-button><a-button type="link" danger size="small" @click="form.contacts.splice(record._index, 1)">移除</a-button></template>
+              <template v-else-if="column.key === 'action' && !viewOnly"><a-button type="link" size="small" @click="openContact(record._index)">编辑</a-button><a-button type="link" danger size="small" @click="form.contacts.splice(record._index, 1)">移除</a-button></template>
             </template>
           </a-table>
         </section>
         <section class="customer-form-section">
-          <h3>地址 <a-button size="small" @click="openAddress()">＋添加地址</a-button></h3>
+          <h3>地址 <a-button v-if="!viewOnly" size="small" @click="openAddress()">＋添加地址</a-button></h3>
           <a-table :columns="addressColumns" :data-source="form.addresses.map((item, index) => ({ ...item, _index: index }))" row-key="_index" size="small" :pagination="false" :scroll="{ x: 700 }">
             <template #emptyText>暂无地址，可点击右上角添加</template>
             <template #bodyCell="{column,record}">
-              <template v-if="column.key === 'address'">{{ [countryDisplay(record.country_region_code, record.country_region), record.province, record.city, record.district, record.address_line].filter(Boolean).join(' ') || '—' }}</template>
+              <template v-if="column.key === 'address'">{{ [countryDisplay(record.country_region_code, record.country_region), record.administrative_region_path || [record.province, record.city, record.district].filter(Boolean).join(' '), record.address_line].filter(Boolean).join(' ') || '—' }}</template>
               <template v-else-if="column.key === 'default'"><a-tag v-if="record.is_default" color="blue">默认</a-tag><span v-else>—</span></template>
-              <template v-else-if="column.key === 'action'"><a-button type="link" size="small" @click="openAddress(record._index)">编辑</a-button><a-button type="link" danger size="small" @click="form.addresses.splice(record._index, 1)">移除</a-button></template>
+              <template v-else-if="column.key === 'action' && !viewOnly"><a-button type="link" size="small" @click="openAddress(record._index)">编辑</a-button><a-button type="link" danger size="small" @click="form.addresses.splice(record._index, 1)">移除</a-button></template>
             </template>
           </a-table>
         </section>
@@ -766,8 +776,9 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
         <a-col :xs="24" :sm="12"><a-form-item label="从联系人带入（可选）"><a-select v-model:value="contactSource" :options="form.contacts.map((c, index) => ({ label: c.contact_name, value: index }))" allow-clear placeholder="选择已有联系人" @change="fillRecipient" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12"><a-form-item label="收件人"><a-input v-model:value="addressDraft.recipient_name" :maxlength="100" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12"><a-form-item label="收件电话"><a-input v-model:value="addressDraft.recipient_phone" :maxlength="100" /></a-form-item></a-col>
-        <a-col :xs="24" :sm="12"><a-form-item label="地址所在国家/地区"><CountryRegionSelect v-model="addressDraft.country_region_code" :options="countryOptions" :legacy-name="addressDraft.country_region" @change="value => addressDraft.country_region = value?.name_zh || ''" /></a-form-item></a-col>
-        <a-col v-for="field in [{key:'province',label:'省/州'},{key:'city',label:'城市'},{key:'district',label:'区县'}]" :key="field.key" :xs="24" :sm="12"><a-form-item :label="field.label"><a-input v-model:value="addressDraft[field.key as 'province' | 'city' | 'district']" :maxlength="100" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12"><a-form-item label="地址所在国家/地区"><CountryRegionSelect v-model="addressDraft.country_region_code" :options="countryOptions" :legacy-name="addressDraft.country_region" @change="value => { addressDraft.country_region = value?.name_zh || ''; addressDraft.administrative_region_id=undefined; addressDraft.administrative_region_path='' }" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12"><a-form-item label="行政区（可选）"><AdministrativeRegionSelect v-model="addressDraft.administrative_region_id" :country-code="addressDraft.country_region_code" @change="path => addressDraft.administrative_region_path=path" /></a-form-item></a-col>
+        <a-col v-if="!addressDraft.administrative_region_id && [addressDraft.province,addressDraft.city,addressDraft.district].some(Boolean)" :xs="24"><a-alert type="info" show-icon :message="`原地址地区：${[addressDraft.province,addressDraft.city,addressDraft.district].filter(Boolean).join(' / ')}。选择行政区后将使用新选择。`" /></a-col>
         <a-col :xs="24" :sm="16"><a-form-item label="详细地址" required><a-input v-model:value="addressDraft.address_line" :maxlength="500" /></a-form-item></a-col>
         <a-col :xs="24" :sm="8"><a-form-item label="邮政编码"><a-input v-model:value="addressDraft.postal_code" :maxlength="30" /></a-form-item></a-col>
         <a-col :xs="24"><a-form-item label="默认地址（同用途最多一个）"><a-switch v-model:checked="addressDraft.is_default" checked-children="是" un-checked-children="否" /></a-form-item></a-col>

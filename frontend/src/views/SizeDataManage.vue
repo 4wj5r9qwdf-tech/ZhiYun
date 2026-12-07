@@ -39,6 +39,7 @@ const title = props.kind === 'size' ? '尺码' : '尺码组'
 const moduleKey = props.kind === 'size' ? 'size' : 'size_group'
 const endpoint = '/system/size-data/' + props.kind
 const permission = (action: string) => can('system:' + props.kind + ':' + action)
+const viewOnly = ref(false)
 type Country = { id: number; code: string; name: string; name_en: string; sort_order: number; remark: string; status: string; tagIds: string[]; tagOptions?: {label: string; value: string; groupName?: string; disabled?: boolean}[]; tagNames?: string[]; items?: { id: number; code?: string; name: string; name_en?: string; status: string }[] }
 const sizeOptions = ref<Country[]>([])
 const sizePickerOpen = ref(false)
@@ -187,11 +188,11 @@ async function refreshSizes() {
  sizeOptions.value = res.data || []
 }
 async function openAdd() {
- try { await refreshSizes(); isEdit.value=false; form.value=blankForm(); initialForm.value=JSON.stringify(form.value); showDlg.value=true }
+ try { await refreshSizes(); viewOnly.value=false; isEdit.value=false; form.value=blankForm(); initialForm.value=JSON.stringify(form.value); showDlg.value=true }
  catch(e: any) { message.error(e.message || '加载失败') }
 }
 async function openEdit(row: Country) {
- try { await refreshSizes(); isEdit.value=true; form.value={...blankForm(),...row,sizeIds:(row.items || []).map(item=>String(item.id)),tagIds:(row.tagIds || []).map(String)}; initialForm.value=JSON.stringify(form.value); showDlg.value=true }
+ try { await refreshSizes(); viewOnly.value=!permission('edit'); isEdit.value=true; form.value={...blankForm(),...row,sizeIds:(row.items || []).map(item=>String(item.id)),tagIds:(row.tagIds || []).map(String)}; initialForm.value=JSON.stringify(form.value); showDlg.value=true }
  catch(e: any) { message.error(e.message || '加载失败') }
 }
 /** 数组顺序即组内顺序，独立于尺码档案的默认排序。 */
@@ -276,29 +277,29 @@ onBeforeUnmount(() => widthObserver?.disconnect())
         <a-popover v-else-if="column.key === 'size_names' && record.items?.length" title="尺码组成员" :trigger="['hover', 'focus', 'click']"><template #content><div class="size-group-detail"><div v-for="(item,itemIndex) in record.items" :key="item.id" class="size-group-detail-row"><span class="size-group-order">{{ Number(itemIndex) + 1 }}</span><strong>{{ item.code || '—' }} · {{ item.name }}</strong><small v-if="item.name_en">{{ item.name_en }}</small><a-tag :color="item.status === '0' ? 'green' : 'default'">{{ item.status === '0' ? '启用' : '停用' }}</a-tag></div></div></template><button type="button" class="size-associated-trigger">{{ record.items.length }} 个尺码</button></a-popover>
         <span v-else-if="column.key === 'size_names'">—</span>
         <template v-else-if="column.key === 'status'"><a-switch :checked="record.status === '0'" :disabled="!permission('edit')" checked-children="启用" un-checked-children="停用" @change="v => changeStatus(record as Country, v)" /></template>
-        <template v-else-if="column.key === 'action'"><a-space><a-button v-if="permission('edit')" type="primary" size="small" @click="openEdit(record as Country)">编辑</a-button><a-button v-if="permission('delete')" danger size="small" @click="removeRow(record as Country)">删除</a-button></a-space></template>
+        <template v-else-if="column.key === 'action'"><a-space><a-button v-if="!permission('edit')" size="small" @click="openEdit(record as Country)">查看</a-button><a-button v-if="permission('edit')" type="primary" size="small" @click="openEdit(record as Country)">编辑</a-button><a-button v-if="permission('delete')" danger size="small" @click="removeRow(record as Country)">删除</a-button></a-space></template>
       </template>
       <template #summary><a-table-summary fixed><a-table-summary-row><a-table-summary-cell :index="0" :col-span="columns.length" class="summary-cell">合计（筛选结果）　{{ filteredRows.length }} 条</a-table-summary-cell></a-table-summary-row></a-table-summary></template>
     </a-table>
-    <a-modal :open="showDlg" :title="(isEdit ? '编辑' : '新增') + title" width="760px" :mask-closable="false" :keyboard="false" :confirm-loading="saving" ok-text="保存" cancel-text="取消" @ok="save" @cancel="closeForm">
-      <a-form layout="vertical"><a-row :gutter="16">
+    <a-modal :open="showDlg" :title="(viewOnly ? '查看' : isEdit ? '编辑' : '新增') + title" width="760px" :mask-closable="false" :keyboard="false" :confirm-loading="saving" :footer="viewOnly ? null : undefined" ok-text="保存" cancel-text="取消" @ok="save" @cancel="closeForm">
+      <a-form layout="vertical" :disabled="viewOnly"><a-row :gutter="16">
         <a-col :span="12"><a-form-item label="名称" required><a-input v-model:value="form.name" :maxlength="100" /></a-form-item></a-col>
         <a-col :span="12"><a-form-item label="英文名称"><a-input v-model:value="form.name_en" :maxlength="200" /></a-form-item></a-col>
         <a-col v-if="props.kind === 'size'" :span="12"><a-form-item label="编码" required><a-input v-model:value="form.code" :maxlength="40" :placeholder="isEdit ? '' : '留空按当前自动编码规则生成'" /></a-form-item></a-col>
         <a-col v-else :span="12"><a-form-item label="编号" required><a-input v-model:value="form.code" :maxlength="40" :placeholder="isEdit ? '请输入尺码组编号' : '留空按系统自动编码规则生成，也可手动填写'" /></a-form-item></a-col>
         <a-col :span="12"><a-form-item label="排序"><a-input-number v-model:value="form.sort_order" :precision="0" :min="0" :max="2147483647" style="width:100%" /></a-form-item></a-col>
-        <a-col :span="24"><a-form-item label="类型标签"><TagSelect v-model="form.tagIds" :selected-options="form.tagOptions" :module-key="moduleKey" :module-name="title" /></a-form-item></a-col>
+        <a-col :span="24"><a-form-item label="类型标签"><template v-if="viewOnly">{{ form.tagOptions?.map((tag: any) => tag.label).join('、') || '—' }}</template><TagSelect v-else v-model="form.tagIds" :selected-options="form.tagOptions" :module-key="moduleKey" :module-name="title" /></a-form-item></a-col>
         <a-col v-if="props.kind === 'size-group'" :span="24"><a-form-item label="组内尺码" required>
           <div class="size-selection-panel">
-            <div class="size-selection-head"><div><strong>已选 {{ form.sizeIds.length }} 个尺码</strong><span>可调整组内显示顺序，停用尺码仅保留已有引用。</span></div><a-button @click="openSizePicker">选择尺码</a-button></div>
+            <div class="size-selection-head"><div><strong>已选 {{ form.sizeIds.length }} 个尺码</strong><span>可调整组内显示顺序，停用尺码仅保留已有引用。</span></div><a-button v-if="!viewOnly" @click="openSizePicker">选择尺码</a-button></div>
             <a-empty v-if="!form.sizeIds.length" description="请选择组内尺码" :image="'simple'" />
             <div v-else class="size-order-list">
               <div v-for="(id,index) in form.sizeIds" :key="id" class="size-order-item">
                 <span class="size-order-index">{{ index + 1 }}</span>
                 <div class="size-order-name"><strong>{{ sizeOptions.find(item => String(item.id) === id)?.name || id }}</strong><span>{{ sizeOptions.find(item => String(item.id) === id)?.code }}<a-tag v-if="sizeOptions.find(item => String(item.id) === id)?.status !== '0'" color="default">已停用</a-tag></span></div>
-                <a-button size="small" :disabled="index===0" @click="moveSize(index,-1)">上移</a-button>
-                <a-button size="small" :disabled="index===form.sizeIds.length-1" @click="moveSize(index,1)">下移</a-button>
-                <a-button size="small" danger @click="removeSize(id)">移除</a-button>
+                <a-button v-if="!viewOnly" size="small" :disabled="index===0" @click="moveSize(index,-1)">上移</a-button>
+                <a-button v-if="!viewOnly" size="small" :disabled="index===form.sizeIds.length-1" @click="moveSize(index,1)">下移</a-button>
+                <a-button v-if="!viewOnly" size="small" danger @click="removeSize(id)">移除</a-button>
               </div>
             </div>
           </div>

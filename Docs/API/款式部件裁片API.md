@@ -1,19 +1,19 @@
 <!--
 文件用途：部件、裁剪类型、裁片基础资料及款式部件裁剪构成的 REST 契约。
-文件版本：1.1.0
+文件版本：1.3.0
 功能目的：说明三个基础目录和一个款式部件裁剪配置入口的数据边界、权限、字段、请求语义和关系保存规则。
 设计思路：三个基础目录独立维护；款式部件与其下裁剪结构在同一接口和事务中整体维护。
 实现方法：按目录 API 与完整款式关系树 API 说明请求、响应及异常边界。
-关键约束：ID 和修订号以十进制字符串传输；部件与裁片资料已分别验收并补齐 MCP/Skill 契约；裁剪类型及款式构成仍待各自验收。
+关键约束：ID 和修订号以十进制字符串传输；部件、裁片和裁剪类型资料已分别验收；基础资料 MCP/Skill 与款式构成验收状态分别记录。
 依赖与引用：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md；StyleCutStructureController.java；sql/款式部件裁片基础资料_20261125.sql；sql/款式部件裁剪配置合并_20261125.sql
 当前责任人：JY
 最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-29
-修改标记：ZY-ERP-20261127-基础资料数字编码与可编辑助记码；ZY-ERP-20261129-目录MCP契约深度复核与错误矩阵
-最近测试时间：2026-11-29
-测试人员：Codex（开发自测）
-测试状态：部件与裁片资料均于2026-11-27用户验收通过；本轮部件/裁片契约测试17项、Skill 回调测试2项及后端打包通过；此前部件运行时发现/目录读写审计仍有效，裁片服务健康与匿名鉴权检查早于本轮打包；当前包未重启，认证工具发现/schema、裁片目录实调及规则写入待员工会话核验；普通员工权限、裁剪类型与款式构成仍待核/验收
+最近修改时间：2026-12-01
+修改标记：ZY-ERP-20261201-基础资料新增编辑删除权限拆分
+最近测试时间：2026-12-01
+测试人员：Codex（智能体）
+测试状态：新增/编辑/删除权限拆分的目标测试25项通过，后端打包及前端构建通过；本地开发库迁移已应用且未改变角色授权，认证运行时与账号级权限/审计回读未验证
 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
 -->
 # 部件、裁片与款式部件裁剪构成 API
@@ -26,14 +26,14 @@ AI辅助工具：Codex（智能体）
 
 认证和统一响应格式沿用[API 总索引](API文档.md)。所有数据库 bigint ID 和 `revision` 均以正十进制 JSON 字符串传输，避免 JavaScript 数值精度损失。写请求使用当前员工身份，权限由后端校验；数据库迁移只创建权限节点，不自动扩大任何角色权限。
 
-| 功能 | 读权限 | 写权限 |
-|---|---|---|
-| 部件资料 | `rd:component:list` | `rd:component:edit` |
-| 裁剪类型 | `rd:cut-type:list` | `rd:cut-type:edit` |
-| 裁片资料 | `rd:pattern-piece:list` | `rd:pattern-piece:edit` |
-| 款式部件裁剪构成 | `rd:style-cut-composition:list` | `rd:style-cut-composition:edit` |
+| 功能 | 读权限 | 新增权限 | 编辑/启停权限 | 删除权限 |
+|---|---|---|---|---|
+| 部件资料 | `rd:component:list` | `rd:component:add` | `rd:component:edit` | `rd:component:remove` |
+| 裁剪类型 | `rd:cut-type:list` | `rd:cut-type:add` | `rd:cut-type:edit` | `rd:cut-type:remove` |
+| 裁片资料 | `rd:pattern-piece:list` | `rd:pattern-piece:add` | `rd:pattern-piece:edit` | `rd:pattern-piece:remove` |
+| 款式部件裁剪构成 | `rd:style-cut-composition:list` | `rd:style-cut-composition:add` | `rd:style-cut-composition:edit` | `rd:style-cut-composition:remove` |
 
-目录维护 API 对写请求同时要求对应的 list 和 edit 权限。部件、裁剪类型和裁片选项都由款式部件裁剪构成权限读取。业务人员无需拥有目录维护权限即可引用已建资料。款式查询和读写还会按当前人员的款式分类范围过滤及校验。
+目录维护 API 对写请求同时要求对应的 list 和单项操作权限：新增用 add，修改及启停用 edit，物理删除用 remove。部件、裁剪类型和裁片选项都由款式部件裁剪构成权限读取。业务人员无需拥有目录维护权限即可引用已建资料。款式查询和读写还会按当前人员的款式分类范围过滤及校验。迁移只登记权限节点，不自动给角色授予新权限；执行迁移后管理员应按岗位重新分配。
 
 ## 二、接口清单
 
@@ -41,21 +41,21 @@ AI辅助工具：Codex（智能体）
 
 | 方法及路径 | 功能 | 权限 | 结果及副作用 |
 |---|---|---|---|
-| `GET /rd/style-cut/catalog/{kind}` | 管理指定基础目录 | 对应 `*:list` | 返回所有状态、引用数及维护信息，可带 `keyword` 模糊检索数字编码、助记码和名称 |
+| `GET /rd/style-cut/catalog/{kind}` | 管理指定基础目录 | 对应 `*:list` | 返回所有状态、引用数及维护信息，可带 `keyword` 模糊检索数字编码、助记码和名称；裁剪类型额外返回创建人/时间及最后修改人/时间 |
 | `GET /rd/style-cut/catalog/{kind}/mnemonic-preview?name=...` | 按名称生成助记码预览 | 对应 `*:list` | 只返回拼音首字母建议，不写入资料 |
 | `GET /rd/style-cut/component-code-rule` | 查询部件编码规则 | 部件列表、款式部件裁剪构成列表或系统参数查询任一权限 | 返回 `enabled`、`prefix`、`digits`、`start` |
 | `POST /rd/style-cut/component-code-rule` | 保存部件编码规则 | `system:config:edit` | 按部件发号锁序列化，写入参数和审计，不修改已有编码 |
-| `POST /rd/style-cut/catalog/{kind}` | 新增目录档案 | 对应 `*:list` + `*:edit` | 服务端生成稳定数字编码；未填写助记码时按名称生成；写入业务审计；名称不区分大小写唯一 |
+| `POST /rd/style-cut/catalog/{kind}` | 新增目录档案 | 对应 `*:list` + `*:add` | 服务端生成稳定数字编码；未填写助记码时按名称生成；写入业务审计；名称不区分大小写唯一 |
 | `PUT /rd/style-cut/catalog/{kind}/{id}` | 修改目录数字编码、名称、助记码、排序、备注 | 对应 `*:list` + `*:edit` | 数字编码与助记码均可编辑；已关联的款式关系继续指向稳定目录 ID；写审计 |
 | `PUT /rd/style-cut/catalog/{kind}/{id}/status` | 启用或停用目录档案 | 对应 `*:list` + `*:edit` | `0` 启用、`1` 停用；停用保留历史关系、禁止新引用；写审计 |
-| `DELETE /rd/style-cut/catalog/{kind}/{id}` | 删除未被款式关系引用的目录档案 | 对应 `*:list` + `*:edit` | 引用数大于零时拒绝删除并提示停用；成功后写审计 |
+| `DELETE /rd/style-cut/catalog/{kind}/{id}` | 删除未被款式关系引用的目录档案 | 对应 `*:list` + `*:remove` | 引用数大于零时拒绝删除并提示停用；成功后写审计 |
 | `GET /rd/style-cut/catalog-options/{kind}`（`part`/`cutType`/`piece`） | 统一款式配置读取部件、裁剪类型或裁片选项 | `rd:style-cut-composition:list` | 返回所有状态；已有停用关系可回显，不可新建引用 |
 | `GET /rd/style-cut/cut-composition/style-categories` | 查询选款分类树 | `rd:style-cut-composition:list` + 款式分类范围 | 返回授权分类与默认分类类型状态 |
 | `GET /rd/style-cut/cut-composition/styles` | 查询可维护的款式/子款选择项 | `rd:style-cut-composition:list` + 款式分类范围 | 只返回启用单款；套装通过其子款分别维护；返回 creatorName、createTime、reviewerName、reviewTime，历史未知或未审核为空 |
 | `POST /rd/style-cut/cut-composition/{styleId}/review?revision=...&documentCode=...` | 直接审核草稿构成 | `rd:style-cut-composition:list/review` + 款式分类范围 | 锁定校验草稿、单号、修订和裁片；审核后不可直接修改或删除；已绑定流程时拒绝直接审核 |
 | `DELETE /rd/style-cut/cut-composition/{styleId}?revision=...&documentCode=...` | 删除草稿构成 | `rd:style-cut-composition:list/remove` + 款式分类范围 | 持锁核对单号、修订和草稿状态；外部外键出现时拒绝；完整业务引用校验待接入 |
 | `GET /rd/style-cut/cut-composition/{styleId}` | 读取款式部件裁剪构成完整关系树 | `rd:style-cut-composition:list` + 款式分类范围 | 返回款式、部件、裁剪类型、分包组和裁片关系；无配置时返回空部件数组 |
-| `PUT /rd/style-cut/cut-composition/{styleId}` | 保存完整款式部件裁剪构成 | `rd:style-cut-composition:list` + `rd:style-cut-composition:edit` + 款式分类范围 | 一次事务保存全部层级；允许增删、替换、排序；只推进一个修订号并记录完整前后审计快照 |
+| `PUT /rd/style-cut/cut-composition/{styleId}` | 保存完整款式部件裁剪构成 | `rd:style-cut-composition:list` + 首次保存 `rd:style-cut-composition:add` / 已保存草稿 `rd:style-cut-composition:edit` + 款式分类范围 | 锁定款式后依据实际修订号区分新增和编辑，一次事务保存全部层级；允许增删、替换、排序；只推进一个修订号并记录完整前后审计快照 |
 
 写接口启用重复提交保护。目录删除、启停和款式关系保存都会在服务端重新检查实际引用及状态，不信任页面显示的引用数。款式部件和所有下级裁剪关系共用同一 `revision`：任一层级成功保存都递增；并发页面提交旧修订号时拒绝写入并要求刷新。完整关系树在一个数据库事务中保存，任一校验失败都会回滚本次全部修改。
 ## 三、基础目录字段
@@ -73,10 +73,12 @@ AI辅助工具：Codex（智能体）
 | `remark` | string，默认 `""` | 新增、修改可选 | 首尾去空格，最多500字 |
 | `referenceCount` | integer | 只读 | 当前款式关系引用数；非零时禁止物理删除 |
 | `selectable` | boolean | 只读 | 管理目录列表返回的快捷状态，启用为 `true`；组成页选项主要依据 `status` 判断 |
-| `createTime` | string | 只读 | 目录档案创建时间，由数据库时间字段转为文本返回 |
-| `updateTime` | string 或 `null` | 只读 | 最近修改时间；从未修改的档案可能为 `null` |
+| `createTime` | string | 只读 | 目录档案创建时间；裁剪类型列表格式为 `YYYY-MM-DD HH:mm:ss`（Asia/Shanghai） |
+| `updateTime` | string 或 `null` | 只读 | 最近修改时间；裁剪类型列表格式为 `YYYY-MM-DD HH:mm:ss`（Asia/Shanghai），从未修改的档案可能为 `null` |
+| `creatorName` | string 或 `null` | 只读；仅裁剪类型列表返回 | 创建人显示名；优先使用用户昵称，昵称为空时使用登录名 |
+| `updaterName` | string 或 `null` | 只读；仅裁剪类型列表返回 | 最后修改人显示名；尚未修改或人员信息缺失时为 `null` |
 
-目录管理列表成功响应的 `data` 为数组；下例为合成数据，字段与管理目录查询实现一致：
+目录管理列表成功响应的 `data` 为数组。以下裁剪类型示例为合成数据；其他目录不返回 `creatorName` 和 `updaterName`：
 
 ```json
 {
@@ -86,13 +88,15 @@ AI辅助工具：Codex（智能体）
     {
       "id": "123456789012345678",
       "code": "0001",
-      "mnemonicCode": "XP",
-      "name": "袖片",
+      "mnemonicCode": "MB",
+      "name": "面布",
       "status": "0",
       "sortOrder": 10,
-      "remark": "示例裁片",
-      "createTime": "2026-11-29 10:00:00",
+      "remark": "示例裁剪类型",
+      "createTime": "2026-12-01 10:00:00",
       "updateTime": null,
+      "creatorName": "张三",
+      "updaterName": null,
       "selectable": true,
       "referenceCount": 0
     }
@@ -243,10 +247,10 @@ AI辅助工具：Codex（智能体）
 | 工具名 | 读/写 | 幂等性 | 副作用 | 前置条件 | 是否需审批 |
 |---|---|---|---|---|---|
 | `component_catalog_list` | 只读 | 幂等 | 无；返回当前员工可见的部件目录 | 已登录且有 `rd:component:list` | 否 |
-| `component_catalog_create` | 写 | 非幂等 | 创建部件、推进编码历史并写业务审计 | 已登录且有 `rd:component:list`、`rd:component:edit`；名称唯一；编码有效或自动编码已启用 | 否；调用前须员工确认 |
+| `component_catalog_create` | 写 | 非幂等 | 创建部件、推进编码历史并写业务审计 | 已登录且有 `rd:component:list`、`rd:component:add`；名称唯一；编码有效或自动编码已启用 | 否；调用前须员工确认 |
 | `component_catalog_update` | 写 | 非幂等 | 修改部件字段、更新时间并写业务审计；目录 ID 和款式关系不变 | 已登录且有部件列表/编辑权限；部件存在；名称唯一 | 否；调用前须员工确认 |
 | `component_catalog_set_status` | 写 | 幂等 | 更改启停状态并在状态变化时写审计；停用不删除历史关系 | 已登录且有部件列表/编辑权限；目标状态为 `0` 或 `1` | 否；调用前须员工确认 |
-| `component_catalog_delete` | 写 | 非幂等 | 物理删除未引用部件并写业务审计；失败不删除 | 已登录且有部件列表/编辑权限；目标存在且引用数为0 | 否；调用前须员工确认 |
+| `component_catalog_delete` | 写 | 非幂等 | 物理删除未引用部件并写业务审计；失败不删除 | 已登录且有 `rd:component:list`、`rd:component:remove`；目标存在且引用数为0 | 否；调用前须员工确认 |
 | `component_code_rule_get` | 只读 | 幂等 | 无 | 已登录且有 `rd:component:list`、`rd:style-cut-composition:list` 或 `system:config:list` 任一权限 | 否 |
 | `component_code_rule_set` | 写 | 非幂等 | 修改系统参数、锁定同前缀发号并写业务审计；只影响后续新增，已用编码不变 | 已登录且有 `system:config:edit`；规则字段全部有效 | 否；调用前须员工确认 |
 
@@ -328,10 +332,10 @@ MCP 工具处理器复用统一 `R` 响应。以下展示业务响应数据结�
 | 工具名 | 读/写 | 幂等性 | 副作用 | 前置条件 | 是否需审批 |
 |---|---|---|---|---|---|
 | `pattern_piece_catalog_list` | 只读 | 幂等 | 无；返回当前员工可见的裁片目录 | 已登录且有 `rd:pattern-piece:list` | 否 |
-| `pattern_piece_catalog_create` | 写 | 非幂等 | 创建裁片、推进该前缀编码历史并写业务审计 | 已登录且有 `rd:pattern-piece:list`、`rd:pattern-piece:edit`；名称唯一；编码有效或自动编码开启 | 否；调用前须员工确认 |
+| `pattern_piece_catalog_create` | 写 | 非幂等 | 创建裁片、推进该前缀编码历史并写业务审计 | 已登录且有 `rd:pattern-piece:list`、`rd:pattern-piece:add`；名称唯一；编码有效或自动编码开启 | 否；调用前须员工确认 |
 | `pattern_piece_catalog_update` | 写 | 非幂等 | 修改裁片字段并写业务审计；目录 ID 和款式关系不变 | 已登录且有裁片列表/编辑权限；裁片存在；名称唯一 | 否；调用前须员工确认 |
 | `pattern_piece_catalog_set_status` | 写 | 幂等 | 更改启停状态并在变化时写审计；停用不删除历史关系 | 已登录且有裁片列表/编辑权限；目标状态为 `0` 或 `1` | 否；调用前须员工确认 |
-| `pattern_piece_catalog_delete` | 写 | 非幂等 | 物理删除未被款式关系引用的裁片并写审计；失败不删除 | 已登录且有裁片列表/编辑权限；目标存在且引用数为0 | 否；调用前须员工确认 |
+| `pattern_piece_catalog_delete` | 写 | 非幂等 | 物理删除未被款式关系引用的裁片并写审计；失败不删除 | 已登录且有 `rd:pattern-piece:list`、`rd:pattern-piece:remove`；目标存在且引用数为0 | 否；调用前须员工确认 |
 | `pattern_piece_code_rule_get` | 只读 | 幂等 | 无 | 已登录且有 `rd:pattern-piece:list`、`rd:style-cut-composition:list` 或 `system:config:list` 任一权限 | 否 |
 | `pattern_piece_code_rule_set` | 写 | 非幂等 | 修改系统参数并写业务审计；仅影响之后新增，既有编码不变 | 已登录且有 `system:config:edit`；规则字段全部有效 | 否；调用前须员工确认 |
 
@@ -398,12 +402,81 @@ MCP 工具处理器复用统一 `R` 响应。以下展示业务响应数据结�
 - 后端代码：已登记7个裁片 MCP 工具；写工具复用 REST 控制器的目录引用限制、员工权限和审计。
 - Skill：已登记[裁片资料 Skill](../Skills/裁片资料/SKILL.md)，工具名与参数示例以本节为准。
 - 静态契约：`McpToolContractTest` 通过10项，包含工具注册目录、唯一名称、写工具确认描述、可选参数及非空 JSON 参数说明契约；`SnailAiPatternPieceSkillCatalogTest` 通过1项，检查员工聊天 `read_zhiyun_skill` ToolCallback 发现、`skillName` schema 及 Skill 正文读取。
-- 构建与开发服务：本轮源码修正后后端 JAR 打包通过；2026-11-29 的 `/hello` 健康和匿名 MCP `code=401` 核对发生在本轮重新打包之前，当前包尚未重启。
+- 构建与开发服务：本轮源码修正后后端 JAR 打包通过，开发服务已重启且 `/hello` 返回业务 `code=200`；认证 MCP `tools/list`、参数 schema 和员工权限边界仍未验证。
 - 运行时缺口：当前无可用员工浏览器会话，本轮未认证调用 `tools/list`，不能证明裁片工具已对某个员工可见，也未做裁片目录实写、审计回读、低权限拒绝及 `pattern_piece_code_rule_set` 持久化写入。发现/写调用应在具有相应授权的员工会话下再验。
 
-## 八、其他范围实现与验收状态
+## 八、已验收范围：裁剪类型资料 MCP 契约
+
+裁剪类型资料于2026-12-01通过用户页面验收。本节覆盖可复用裁剪类型基础目录的 MCP 与 Skill；不代表款式部件裁剪构成或角色权限页面已验收。MCP 写工具本身不接 ERP 审批流程，但每次写入前仍要求展示对象和影响并取得员工本次明确确认。
+
+### 工具基本契约
+
+| 工具名 | 读/写 | 幂等性 | 副作用 | 权限 | 是否需审批 |
+|---|---|---|---|---|---|
+| `cut_type_catalog_list` | 只读 | 幂等 | 无；返回当前员工可见目录和创建/修改审计字段 | `rd:cut-type:list` | 否 |
+| `cut_type_catalog_create` | 写 | 非幂等 | 新增目录记录、推进编码历史并写系统/业务审计 | `rd:cut-type:list` + `rd:cut-type:add` | 否；调用前须员工确认 |
+| `cut_type_catalog_update` | 写 | 非幂等 | 修改目录字段并写前后快照；稳定目录 ID 和已有款式关系不变 | `rd:cut-type:list` + `rd:cut-type:edit` | 否；调用前须员工确认 |
+| `cut_type_catalog_set_status` | 写 | 幂等 | 启停目录；停用保留历史关系；状态变化时写审计 | `rd:cut-type:list` + `rd:cut-type:edit` | 否；调用前须员工确认 |
+| `cut_type_catalog_delete` | 写 | 非幂等 | 删除未被款式构成引用的目录记录并写删除审计 | `rd:cut-type:list` + `rd:cut-type:remove` | 否；调用前须员工确认 |
+
+裁剪类型菜单及对应写权限由主建表创建；既有环境需应用 `sql/研发基础资料新增编辑删除权限拆分_20261201.sql`。服务端目录控制器和 MCP 分别校验 list 与对应操作权限：新增为 `rd:cut-type:add`，编辑及启停为 `rd:cut-type:edit`，删除为 `rd:cut-type:remove`。部件和裁片目录按各自权限命名空间使用同一粒度。迁移只登记权限节点，不自动授权角色；既有角色需由管理员按岗位分别分配。本地开发库已应用并回查12个 list/add/edit/remove 节点，新 add/remove 权限尚未分配角色；生产库未执行，认证账号的允许/拒绝仍待运行验收。
+
+### MCP 入参字段与示例
+
+可选标量应省略而不是传 JSON `null`；ID 以字符串传输。字段长度、重复规则及目录响应结构沿用本文件第三节。
+
+| 工具 | 字段 | JSON 类型 / 示例 | 必填、空值和约束 |
+|---|---|---|---|
+| `cut_type_catalog_list` | `keyword` | string，`"里布"` | 可选；省略、空串或纯空格不筛选；同时匹配数字编码、助记码和名称；不传 JSON `null` |
+| `cut_type_catalog_create` | `name` | string，`"里布裁剪"` | 必填；首尾去空格后不能为空，最多80字，同目录名称不区分大小写唯一 |
+| 〃 | `code` | string，`"0001"` | 可选；省略或空串时由服务端自动生成；手工填写须为4至20位纯数字；作为字符串保留前导零；目录内唯一 |
+| 〃 | `mnemonicCode` | string，`"LBCJ"` | 可选；省略或空串时按名称生成拼音首字母；非空值为1至100位英文字母或数字，保存统一转大写；不要求唯一 |
+| 〃 | `sortOrder` | integer，`10` | 可选；省略默认为 `0`；范围0至1000000 |
+| 〃 | `remark` | string，`"示例类型"` | 可选；省略或空串保存为空；最多500字；不传 JSON `null` |
+| `cut_type_catalog_update` | `id` | string，`"123456789012345678"` | 必填正十进制字符串；从查询结果复制，不接受 JSON 数字 |
+| 〃 | `name` | string，`"里布裁剪"` | 必填；最多80字，同目录名称不区分大小写唯一 |
+| 〃 | `code` | string，`"0002"` | 可选；省略保留原值；提供时须为4至20位纯数字；空串不是保留值 |
+| 〃 | `mnemonicCode` | string，`""` | 可选；省略保留原值，空串按新名称重新生成，非空值保存时统一转大写 |
+| 〃 | `sortOrder` | integer，`10` | 必填；范围0至1000000；从查询结果传回或明确设置 |
+| 〃 | `remark` | string，`""` | 必填；空串表示清空备注，最多500字 |
+| `cut_type_catalog_set_status` | `id` | string，`"123456789012345678"` | 必填正十进制字符串，来自查询结果 |
+| 〃 | `status` | string，`"1"` | 必填字符串；`"0"` 启用，`"1"` 停用；不接受 JSON 数字 |
+| `cut_type_catalog_delete` | `id` | string，`"123456789012345678"` | 必填正十进制字符串；有款式构成引用时服务端拒绝删除 |
+
+```json
+{"name":"里布裁剪","code":"","mnemonicCode":"","sortOrder":10,"remark":"示例类型"}
+```
+
+```json
+{"id":"123456789012345678","name":"里布裁剪","mnemonicCode":"","sortOrder":10,"remark":"按新名称重新生成助记码"}
+```
+
+```json
+{"id":"123456789012345678","status":"1"}
+```
+
+删除示例：`{"id":"123456789012345678"}`。ID 均为合成示例值。省略更新 `code` 保留当前编码；省略更新 `mnemonicCode` 保留当前值。写请求逐次确认并在成功后调用列表回读。
+
+### 编码、响应和审计
+
+裁剪类型没有可配置编码规则 MCP 工具。新增编码留空时，服务端使用独立 `cut-type` 历史序列生成 `0001` 起步的纯数字编码，四位是最小显示宽度，序号超过四位后自然扩展；旧编码历史在记录删除后仍保留，不会复用。人工编码也必须是4至20位纯数字。不要将部件或裁片的前缀规则工具用于裁剪类型。
+
+成功时 `cut_type_catalog_list` 返回 `R` 数组，包含第三节基础目录字段，以及裁剪类型专有的 `creatorName`、`updaterName`。新增返回新 ID 字符串；修改、启停和删除返回 `data:null`。目录控制器写入口已有系统 `@Log` 操作日志及 `BusinessAudit.record` 前后业务快照；审计快照包括编码、助记码、名称、状态、排序和备注，新增/修改/启停/删除均覆盖。静态源码确认了日志钩子，但本轮尚未用真实员工会话读取日志回证。
+
+常见业务错误由统一控制器返回 `code=500`：名称重复为“裁剪类型名称已存在”；手工编码格式错误为“数字编码须为4至20位数字”；编码冲突提示“裁剪类型编码已存在”；助记码格式错误提示仅允许100位以内英文字母和数字；排序越界提示“排序值必须在0至1000000之间”；ID 格式错误提示“裁剪类型ID必须是正十进制字符串”；非 `"0"`/`"1"` 状态提示“裁剪类型状态只能是字符串0或1”；存在款式构成引用时删除提示“该裁剪类型已被款式配置引用，不能删除；如不再使用请停用”。`401`/`403` 按 API 总索引鉴权约定处理。写请求超时先查询，不盲目重试。
+
+### MCP/Skill 接入状态
+
+- 后端源码已新增 `StyleCutTypeMcpTools` 五个工具；控制器复用现有员工权限、事务、编码流水、引用检查和审计。
+- [裁剪类型资料 Skill](../Skills/裁剪类型资料/SKILL.md) 已登记，含五个工具示例、固定编码规则、调用前确认、写后回读、权限/审计边界和异常处理。
+- `component_catalog_list`、`cut_type_catalog_list`、`pattern_piece_catalog_list` 已加入 SnailAI 精确只读白名单；三类目录的新增、编辑/启停和删除工具分别在描述中声明 add、edit、remove 权限，写工具不在只读白名单，仍走员工确认。其他未知工具仍按失败关闭策略处理。
+- 本轮静态工具契约测试和 Skill ToolCallback 读取测试通过，具体项见功能任务及验收清单。
+- 尚待运行验证：认证员工 `tools/list` 和参数 schema 对照；有权限员工的目录读写及系统/业务审计回读；低权限员工读取/写入的允许与拒绝边界。源码或静态测试不代表当前运行实例已加载新工具。
+
+## 九、其他范围实现与验收状态
 
 - 部件资料 REST/UI、数字编码和助记码、自动编码规则：已实现并于2026-11-27通过用户验收；MCP 7/7 已运行时发现，开发管理员目录读写及审计回读通过，普通员工权限和编码规则写工具仍待核；开发自测/迁移结果见[功能任务](../功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md)。
-- 裁片资料 REST/UI 与自动编码设置：用户于2026-11-27验收通过；MCP/Skill 已登记并通过静态测试，开发服务此前健康，但本轮打包后的代码尚未重启；认证发现和业务写调用仍待员工会话核验。
-- 裁剪类型与款式部件裁剪构成：REST/UI 已实现但各自用户验收仍待完成；不得沿用部件或裁片资料验收结论。
+- 裁片资料 REST/UI 与自动编码设置：用户于2026-11-27验收通过；MCP/Skill 已登记并通过静态测试，开发服务已重启且 `/hello` 正常；认证发现和业务写调用仍待员工会话核验。
+- 裁剪类型资料：REST/UI 已实现并于2026-12-01通过 JY 页面验收，包含审计信息可选列及全列宽度自适应；MCP 五工具和 Skill 已纳入源码并通过静态契约检查，认证运行时发现、读写与审计回读待员工会话。
+- 款式部件裁剪构成：REST/UI 已实现但用户验收仍待完成；不得沿用基础资料验收结论。
 - 本功能未生产发布；生产迁移、发布和回退不在本次验收后收尾范围内。

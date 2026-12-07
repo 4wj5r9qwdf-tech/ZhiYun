@@ -9,14 +9,14 @@
  * 初始开发人员：上游原作者/许可证：保留源文件既有声明；本项目改造责任人：JY
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
- * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近修改时间：2026-12-01
+ * 修改标记：ZY-ERP-20261201-组织管辖读数据按员工数据范围过滤
+ * 最近测试时间：2026-12-01
+ * 测试人员：Codex（智能体）
+ * 测试状态：通过（相关 Maven reactor 编译与测试构建）
+ * 测试范围与记录位置：组织可见 ID 过滤代码已编译；尚无针对数据范围过滤的数据库集成用例
  */
 package org.dromara.system.service.impl;
 
@@ -481,7 +481,11 @@ public class SysOrgServiceImpl implements ISysOrgService, OrgService {
 
     @Override
     public List<Long> selectManagedOrgIds(Long orgId) {
-        return orgManageMapper.selectManagedIds(orgId);
+        // 管辖关联表本身不应用组织数据权限拦截；先取得调用人可见的组织，再过滤被管ID。
+        Set<Long> visibleOrgIds = visibleOrgIds();
+        return orgManageMapper.selectManagedIds(orgId).stream()
+            .filter(visibleOrgIds::contains)
+            .toList();
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -499,14 +503,26 @@ public class SysOrgServiceImpl implements ISysOrgService, OrgService {
 
     @Override
     public Map<Long, java.util.List<String>> selectManagedNames() {
+        // 管辖统计和名称必须同时限制管辖方与被管方，避免列表查看权限读出范围外的组织关系。
+        Set<Long> visibleOrgIds = visibleOrgIds();
         List<Map<String, Object>> rows = orgManageMapper.selectManagedNames();
         Map<Long, java.util.List<String>> map = new HashMap<>();
         for (Map<String, Object> r : rows) {
             Long orgId = Convert.toLong(r.get("orgId"));
-            if (orgId == null) { continue; }
+            Long managedOrgId = Convert.toLong(r.get("managedOrgId"));
+            if (orgId == null || managedOrgId == null || !visibleOrgIds.contains(orgId) || !visibleOrgIds.contains(managedOrgId)) { continue; }
             map.computeIfAbsent(orgId, k -> new java.util.ArrayList<>()).add(Convert.toStr(r.get("orgName"), ""));
         }
         return map;
+    }
+
+    /** 通过已加组织数据权限注解的组织列表查询取得调用人可访问的组织ID集合。 */
+    private Set<Long> visibleOrgIds() {
+        Set<Long> visible = new HashSet<>();
+        for (SysOrgVo org : selectOrgList(new SysOrgBo())) {
+            if (org.getOrgId() != null) visible.add(org.getOrgId());
+        }
+        return visible;
     }
 
     public Map<Long, Long> selectManagedCounts() {

@@ -28,6 +28,7 @@ import api from '../api'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
 import EditorSectionNav from '../components/EditorSectionNav.vue'
+import OrderDestinationRegion from '../components/OrderDestinationRegion.vue'
 import { can } from '../utils/perms'
 import { useRoute } from 'vue-router'
 
@@ -41,12 +42,14 @@ const orderSupplyOptions = [
   {value:'purchase',label:'默认自采'},
   {value:'mixed',label:'客供＋自采'},
 ]
-const columns = [
+const canViewPrice = computed(() => permissions('price:view'))
+const canEditPrice = computed(() => canViewPrice.value && permissions('price:edit'))
+const columns = computed(() => [
   {key:'orderNo',title:'订单号'}, {key:'customerName',title:'客户'}, {key:'poNames',title:'客户 PO'},
   {key:'styles',title:'款式'}, {key:'supplySummary',title:'订单默认供料'}, {key:'quantity',title:'订购数量'}, {key:'salesName',title:'业务员'},
   {key:'followerName',title:'跟单员'}, {key:'date',title:'订单日期'}, {key:'due',title:'最近交期'}, {key:'processingAmount',title:'加工金额'}, {key:'demandState',title:'算料状态'}, {key:'status',title:'状态'},
   {key:'updatedAt',title:'修改时间',defaultVisible:false},
-]
+].filter(column => column.key !== 'processingAmount' || canViewPrice.value))
 const listPage = ref(1), listPageSize = ref(20), listTotal = ref(0)
 /** 切换每页条数后从第一页重新查询。 / Reload from page one when the page size changes. */
 function changeListPage(page: number, size: number) {
@@ -56,6 +59,7 @@ function changeListPage(page: number, size: number) {
 }
 const rows = ref<any[]>([])
 const options = ref<any>({})
+const destinationCountries = ref<any[]>([])
 const form = ref<any>()
 const reverseApprovalOpen = ref(false)
 const reverseApprovalReason = ref('')
@@ -232,7 +236,7 @@ function goToOrderSection(key: string) {
   orderSection.value = key
   document.getElementById(`order-section-${key}`)?.scrollIntoView({ behavior:'smooth', block:'start' })
 }
-const readonly = computed(() => form.value?.status !== 'draft' || !permissions('edit'))
+const readonly = computed(() => form.value?.status !== 'draft' || !permissions(form.value?.id ? 'edit' : 'add'))
 const po = computed(() => form.value?.pos[Number(active.value)])
 // 普通款按本款色码筛选；套装按其子款配套中包含的颜色和尺码筛选。
 function lineDimensionValues(line:any, dimension:'colorId'|'sizeId'): string[] {
@@ -421,6 +425,9 @@ function hydrate(row:any) {
 function open(row?:any) {
   return run(async()=>{
     options.value=await call('get','/options')
+    const countries:any=await api.get('/system/country-region/options')
+    if(countries.code!==200) throw new Error(countries.msg || '国家地区加载失败')
+    destinationCountries.value=countries.data || []
     batchSelection.value=[]; lineColorFilter.value=undefined; lineSizeFilter.value=undefined
     demandPoFilter.value=undefined
     active.value='0'
@@ -444,6 +451,8 @@ function addPo() {
   active.value=String(form.value.pos.length-1)
   touch()
 }
+/** 交付批次复制当前目的地区域，避免共享可变对象。 */
+function copyDestinationRegion(value:any) { return value ? {...value} : null }
 /** 标记可编辑订单已修改，供离开页面时提醒未保存内容。 / Mark an editable order dirty so unsaved changes can be guarded. */
 function touch() { if (!readonly.value) dirty.value=true }
 /** 删除指定 PO 及其下属规格、交付安排。 / Remove a PO together with its specification lines and delivery allocations. */
@@ -610,7 +619,7 @@ function calculateApprovedDemand(recalculate=false) {
 /** 向服务端请求试算或正式重算，并展示版本差异。 / Request a preview or persisted recalculation and display version changes. */
 function requestDemandCalculation(recalculate:boolean) {
   if (!recalculate) return calculateApprovedDemand(false)
-  Modal.confirm({title:'确认重新算料？',content:'将使用当前已发布 BOM 重新计算；完整后保存新快照并保留原快照。有关联需求计划时需先处理计划。',okText:'重新算料',cancelText:'取消',onOk:()=>calculateApprovedDemand(true)})
+  Modal.confirm({title:'确认重新算料？',content:'将使用当前已审核 BOM 重新计算；完整后保存新快照并保留原快照。有关联需求计划时需先处理计划。',okText:'重新算料',cancelText:'取消',onOk:()=>calculateApprovedDemand(true)})
 }
 /** 从订单列表发起算料并回到当前订单上下文。 / Start demand calculation from the order list and retain the order context. */
 async function calculateFromList(row:any) {
@@ -689,7 +698,7 @@ function close() {
     </template>
     <FoundationTable page-toolbar storage-key="customer_order_list" :server-total="listTotal" :server-page="listPage" :server-page-size="listPageSize" @page-change="changeListPage" :columns="columns" :rows="rows" :loading="busy" :action-width="170">
       <template #actions>
-        <a-button v-if="permissions('edit')" type="primary" @click="open()">新增订单</a-button>
+        <a-button v-if="permissions('add')" type="primary" @click="open()">新增订单</a-button>
         <a-button type="primary" @click="queryList()">查询</a-button>
         <a-button @click="keyword=''; status=undefined; queryList()">重置</a-button>
       </template>
@@ -712,7 +721,7 @@ function close() {
                   <div class="order-associated-po-summary-heading">款式汇总</div>
                   <div v-for="style in po.styleSummaries" :key="style.key" class="order-associated-po-summary-row">
                     <div><strong>{{ style.name }}</strong><small>{{ productionModeLabel(style.productionMode) }} · {{ style.specCount }} 个规格</small></div>
-                    <div><strong>{{ style.quantity }} {{ style.unit }}</strong><small v-if="style.amount != null">加工金额 {{ style.amount }}</small></div>
+                    <div><strong>{{ style.quantity }} {{ style.unit }}</strong><small v-if="canViewPrice && style.amount != null">加工金额 {{ style.amount }}</small></div>
                   </div>
                 </div>
                 <span v-else class="order-associated-meta">尚未添加款式规格</span>
@@ -729,11 +738,11 @@ function close() {
               <section v-for="style in row.styleDetails || []" :key="style.key">
                 <div class="order-associated-style-title"><strong>{{ style.name }}</strong><a-tag>{{ productionModeLabel(style.productionMode) }}</a-tag></div>
                 <div v-for="(po,index) in style.poGroups" :key="po.number || index" class="order-associated-style-po">
-                  <div class="order-associated-style-po-title"><strong>PO {{ po.number || Number(index)+1 }}</strong><span>本 PO {{ po.quantity }} {{ po.unit }}<template v-if="po.amount != null"> · 加工金额 {{ po.amount }}</template></span></div>
+                  <div class="order-associated-style-po-title"><strong>PO {{ po.number || Number(index)+1 }}</strong><span>本 PO {{ po.quantity }} {{ po.unit }}<template v-if="canViewPrice && po.amount != null"> · 加工金额 {{ po.amount }}</template></span></div>
                   <div v-for="(line,lineIndex) in po.lines" :key="line.key || lineIndex" class="order-associated-lines order-style-lines">
                     <div class="order-associated-line-main">
                       <div class="order-associated-line-title"><strong>{{ line.specification }}</strong><small v-if="line.setSpecId">套装规格</small></div>
-                      <div class="order-associated-line-quantity"><strong>{{ line.quantity }} {{ orderUnit(line) }}</strong><small v-if="line.unitPrice != null">{{ orderLinePriceSummary(line) }}</small></div>
+                      <div class="order-associated-line-quantity"><strong>{{ line.quantity }} {{ orderUnit(line) }}</strong><small v-if="canViewPrice && line.unitPrice != null">{{ orderLinePriceSummary(line) }}</small></div>
                     </div>
                     <div v-if="line.setSpecId && line.configuration?.length" class="order-associated-children">
                       <span v-for="(child,childIndex) in line.configuration" :key="child.childId || childIndex">{{ childSpecLabel(child) }}</span>
@@ -758,10 +767,10 @@ function close() {
       <a-space>
         <a-button v-if="!readonly" :loading="busy" @click="run(save)">保存草稿</a-button>
         <router-link v-if="form.workflowManaged && form.status==='submitted'" :to="{name:'ApprovalWaiting'}">查看审批待办</router-link>
-        <a-button v-if="!readonly" type="primary" :loading="busy" @click="transition('submit')">提交审核</a-button>
-        <a-button v-if="!form.workflowManaged && form.status==='submitted' && permissions('review')" type="primary" :loading="busy" @click="transition('approve')">审核通过</a-button>
-        <a-button v-if="!form.workflowManaged && form.status==='submitted' && permissions('edit')" :loading="busy" @click="reverseOrder()">反提交</a-button>
-        <a-button v-if="form.status==='approved' && permissions('edit') && !form.reverseApprovalPending" :loading="busy" @click="reverseApprovalReason='';reverseApprovalOpen=true">申请反审核</a-button>
+        <a-button v-if="options.approvalConfigured && form.status==='draft' && permissions('submit') && (form.id || permissions('add')) && (!dirty || !form.id || permissions('edit'))" type="primary" :loading="busy" @click="transition('submit')">提交审核</a-button>
+        <a-button v-if="form.id && !form.workflowManaged && (form.status==='submitted' || (form.status==='draft' && !options.approvalConfigured && !dirty)) && permissions('review')" type="primary" :loading="busy" @click="transition('approve')">审核通过</a-button>
+        <a-button v-if="!form.workflowManaged && form.status==='submitted' && permissions('submit')" :loading="busy" @click="reverseOrder()">反提交</a-button>
+        <a-button v-if="form.status==='approved' && permissions('unapprove') && !form.reverseApprovalPending" :loading="busy" @click="reverseApprovalReason='';reverseApprovalOpen=true">反审核</a-button>
       </a-space>
     </header>
     <div class="order-editor-layout">
@@ -777,7 +786,7 @@ function close() {
           <a-form-item label="业务员" required><a-select v-model:value="form.salesId" :options="options.salesPeople" show-search option-filter-prop="label" placeholder="选择已设置业务员职责的人员" @change="touch" /></a-form-item>
           <a-form-item label="跟单员"><a-select v-model:value="form.followerId" :options="options.followers" show-search option-filter-prop="label" allow-clear placeholder="选择已设置跟单员职责的人员" @change="touch" /></a-form-item>
           <a-form-item label="合同号 / 客户参考号"><a-input v-model:value="form.reference" /></a-form-item>
-          <a-form-item label="默认目的地"><a-input v-model:value="form.destination" /></a-form-item>
+          <a-form-item label="默认目的地地区"><OrderDestinationRegion v-model="form.destinationRegion" :countries="destinationCountries" :disabled="readonly" @update:model-value="touch" /></a-form-item><a-form-item label="默认详细目的地"><a-input v-model:value="form.destination" @change="touch" /></a-form-item>
           <a-form-item label="订单默认供料"><a-select v-model:value="form.supply" :options="orderSupplyOptions" placeholder="沿用原规格设置" @change="touch" /></a-form-item>
           <a-form-item label="订单备注" class="order-remark"><a-input v-model:value="form.remark" placeholder="填写订单备注" /></a-form-item>
         </div>
@@ -792,16 +801,17 @@ function close() {
             <a-form-item label="默认交期"><DatePicker v-model:value="po.due" value-format="YYYY-MM-DD" @change="()=>changeDue(po,po.due)" /></a-form-item>
             <a-form-item label="默认下线日期"><DatePicker v-model:value="po.offlineDate" value-format="YYYY-MM-DD" @change="()=>{ po._autoOfflineDate=undefined; touch() }" /><small class="order-field-hint">按交期提前 {{ options.offlineLeadDays ?? 0 }} 天建议，可修改</small></a-form-item>
             <a-form-item label="目的地"><a-input :value="po.destination ?? form.destination ?? ''" allow-clear placeholder="填写目的地" @update:value="(value:string)=>{ po.destination=value; touch() }" /><small v-if="po.destination == null && form.destination" class="order-field-hint">跟随订单默认目的地</small><a v-else-if="po.destination && !readonly" class="order-field-hint" @click="po.destination=undefined; touch()">恢复跟随订单</a></a-form-item>
+            <a-form-item label="PO 目的地地区"><OrderDestinationRegion v-if="readonly" :model-value="po.destinationRegion?.countryCode ? po.destinationRegion : form.destinationRegion" :countries="destinationCountries" disabled /><OrderDestinationRegion v-else v-model="po.destinationRegion" :countries="destinationCountries" @update:model-value="touch" /><small v-if="!po.destinationRegion?.countryCode && form.destinationRegion?.countryCode" class="order-field-hint">未指定时跟随订单地区</small><a v-if="po.destinationRegion?.countryCode && !readonly" @click="po.destinationRegion={countryCode:''};touch()">恢复跟随订单地区</a></a-form-item>
             <a-form-item label="PO 供料安排"><a-select :value="po.supply || form.supply || undefined" allow-clear :options="orderSupplyOptions" placeholder="请选择供料安排" @change="(value:any)=>{ po.supply=typeof value === 'string' ? value : undefined; touch() }" /><small v-if="!po.supply && form.supply" class="order-field-hint">跟随订单默认供料</small><a v-else-if="po.supply && !readonly" class="order-field-hint" @click="po.supply=undefined; touch()">恢复跟随订单</a></a-form-item>
             <a-form-item label="PO 备注"><a-input v-model:value="po.remark" /></a-form-item>
           </div>
           <div id="order-section-styles" class="order-section"><strong>款式与规格</strong><a-space v-if="!readonly"><a-button @click="removePo">移除当前 PO</a-button><a-button type="primary" @click="pick">选择款式与规格</a-button></a-space></div>
           <div class="line-batch-toolbar">
             <div class="line-filters"><span>筛选规格</span><a-select v-model:value="lineColorFilter" allow-clear show-search option-filter-prop="label" placeholder="全部颜色" :options="dimensionOptions('colorId')" /><a-select v-model:value="lineSizeFilter" allow-clear show-search option-filter-prop="label" placeholder="全部尺码" :options="dimensionOptions('sizeId')" /><a-button v-if="lineColorFilter || lineSizeFilter" type="link" @click="lineColorFilter=undefined; lineSizeFilter=undefined">清除筛选</a-button><small>套装按子款配套筛选</small></div>
-            <div v-if="!readonly" class="line-batch-actions"><span>已勾选 <strong>{{ selectedLines.length }}</strong> 项<template v-if="selectedLines.length > visibleSelectionCount">（含筛选外 {{ selectedLines.length - visibleSelectionCount }} 项）</template></span><a-button type="link" size="small" :disabled="!selectedLines.length" @click="batchSelection=[]">清空勾选</a-button><a-input-number v-model:value="batchQuantity" :min="1" :max="10000000" :precision="0" placeholder="订购数量" /><a-button :disabled="!selectedLines.length" @click="applyBatchQuantity">设置数量</a-button><a-input-number v-model:value="batchUnitPrice" string-mode :min="0" :max="99999999.99" :precision="2" placeholder="加工单价" /><a-button :disabled="!selectedLines.length" @click="applyBatchPrice">设置单价</a-button></div>
+            <div v-if="!readonly" class="line-batch-actions"><span>已勾选 <strong>{{ selectedLines.length }}</strong> 项<template v-if="selectedLines.length > visibleSelectionCount">（含筛选外 {{ selectedLines.length - visibleSelectionCount }} 项）</template></span><a-button type="link" size="small" :disabled="!selectedLines.length" @click="batchSelection=[]">清空勾选</a-button><a-input-number v-model:value="batchQuantity" :min="1" :max="10000000" :precision="0" placeholder="订购数量" /><a-button :disabled="!selectedLines.length" @click="applyBatchQuantity">设置数量</a-button><a-input-number v-if="canEditPrice" v-model:value="batchUnitPrice" string-mode :min="0" :max="99999999.99" :precision="2" placeholder="加工单价" /><a-button v-if="canEditPrice" :disabled="!selectedLines.length" @click="applyBatchPrice">设置单价</a-button></div>
           </div>
           <div class="order-table">
-            <table><thead><tr><th v-if="!readonly" class="line-check"><a-checkbox :checked="!!filteredLines.length && visibleSelectionCount===filteredLines.length" :indeterminate="visibleSelectionCount>0 && visibleSelectionCount<filteredLines.length" :disabled="!filteredLines.length" aria-label="勾选当前筛选结果" @change="(e:any)=>selectVisible(e.target.checked)" /></th><th>款式</th><th>颜色尺码 / 套装配套</th><th>订购数量</th><th>加工单价</th><th>加工金额</th><th v-if="!readonly">操作</th></tr></thead>
+            <table><thead><tr><th v-if="!readonly" class="line-check"><a-checkbox :checked="!!filteredLines.length && visibleSelectionCount===filteredLines.length" :indeterminate="visibleSelectionCount>0 && visibleSelectionCount<filteredLines.length" :disabled="!filteredLines.length" aria-label="勾选当前筛选结果" @change="(e:any)=>selectVisible(e.target.checked)" /></th><th>款式</th><th>颜色尺码 / 套装配套</th><th>订购数量</th><th v-if="canViewPrice">加工单价</th><th v-if="canViewPrice">加工金额</th><th v-if="!readonly">操作</th></tr></thead>
               <tbody><tr v-for="line in filteredLines" :key="line.key">
                 <td v-if="!readonly" class="line-check"><a-checkbox :checked="batchSelection.includes(line.key)" :aria-label="'选择' + line.styleName + ' ' + spec(line)" @change="(e:any)=>selectLine(line.key,e.target.checked)" /></td>
                 <td>{{ line.styleName }}</td>
@@ -812,26 +822,27 @@ function close() {
                   <template v-else>{{ spec(line) }}</template>
                 </td>
                 <td><a-input-number v-model:value="line.quantity" :min="1" :max="10000000" :precision="0" @change="touch" /> {{ line.productionMode==='single'?'件':'套' }}</td>
-                <td><a-input-number v-model:value="line.unitPrice" string-mode :min="0" :max="99999999.99" :precision="2" placeholder="待填写" @change="touch" /> / {{ line.productionMode==='single'?'件':'套' }}</td>
-                <td>{{ amountCents(line) === null ? '待填写单价' : formatCents(amountCents(line)!) }}</td>
+                <td v-if="canViewPrice"><a-input-number v-model:value="line.unitPrice" :disabled="!canEditPrice" string-mode :min="0" :max="99999999.99" :precision="2" placeholder="待填写" @change="touch" /> / {{ line.productionMode==='single'?'件':'套' }}</td>
+                <td v-if="canViewPrice">{{ amountCents(line) === null ? '待填写单价' : formatCents(amountCents(line)!) }}</td>
                 <td v-if="!readonly"><a-button type="link" danger @click="removeLine(line.key)">移除</a-button></td>
               </tr></tbody>
             </table>
             <a-empty v-if="!filteredLines.length" :description="po.lines.length ? '当前筛选条件下没有规格' : '请选择款式与规格，再填写订购数量'" />
           </div>
-          <div id="order-section-delivery" class="order-section"><strong>交付批次</strong><a-button v-if="!readonly" @click="po.deliveries.push({date:po.due,destination:po.destination || form.destination,allocations:{}});touch()">新增交付批次</a-button></div>
+          <div id="order-section-delivery" class="order-section"><strong>交付批次</strong><a-button v-if="!readonly" @click="po.deliveries.push({date:po.due,destination:po.destination || form.destination,destinationRegion:copyDestinationRegion(po.destinationRegion?.countryCode ? po.destinationRegion : form.destinationRegion),allocations:{}});touch()">新增交付批次</a-button></div>
           <p v-if="!po.deliveries.length">当前 PO 按默认交期一次交付。需要分批时，添加批次并分别分配各规格数量。</p>
           <div v-for="(batch,i) in po.deliveries" :key="i" class="order-batch">
             <a-space wrap><strong>批次 {{ Number(i)+1 }}</strong><DatePicker v-model:value="batch.date" placeholder="交付日期" value-format="YYYY-MM-DD" @change="touch" />
-              <a-input v-model:value="batch.destination" placeholder="批次目的地" />
+              <a-input v-model:value="batch.destination" placeholder="批次目的地" @change="touch" />
               <a-button v-if="!readonly" type="link" danger @click="po.deliveries.splice(i,1);touch()">移除批次</a-button></a-space>
+            <a-form-item label="批次目的地地区"><OrderDestinationRegion v-model="batch.destinationRegion" :countries="destinationCountries" :disabled="readonly" @update:model-value="touch" /></a-form-item>
             <div class="order-fields"><a-form-item v-for="line in po.lines" :key="line.key" :label="line.styleName+' · '+spec(line)">
               <a-input-number v-model:value="batch.allocations[line.key]" :min="0" :max="line.quantity" :precision="0" placeholder="分配数量" @change="touch" />
             </a-form-item></div>
           </div>
         </template>
       </a-form>
-      <div class="order-amount">整单加工金额：<strong>{{ orderAmount.count ? orderAmount.value : '—' }}</strong><span v-if="orderAmount.missing">（{{ orderAmount.missing }} 项未填写单价，金额暂不完整）</span></div>
+      <div v-if="canViewPrice" class="order-amount">整单加工金额：<strong>{{ orderAmount.count ? orderAmount.value : '—' }}</strong><span v-if="orderAmount.missing">（{{ orderAmount.missing }} 项未填写单价，金额暂不完整）</span></div>
       <div id="order-section-plan" class="order-section"><strong>订单用料试算</strong><a-space wrap><label v-if="plans.length" class="demand-po-filter"><span>客户 PO</span><a-select v-model:value="demandPoFilter" allow-clear show-search option-filter-prop="label" placeholder="全部 PO" :options="demandPoOptions" /></label><a-radio-group v-if="plans.length" v-model:value="demandView" button-style="solid" size="small"><a-radio-button value="summary">按物料汇总</a-radio-button><a-radio-button value="detail">按款式规格明细</a-radio-button></a-radio-group><a-button v-if="!readonly" :loading="busy" @click="preview">保存并试算用料</a-button><a-button v-if="form.status==='approved' && permissions('edit')" type="primary" :loading="busy" @click="requestDemandCalculation(demandSaved)">{{ demandSaved ? '重新算料' : '算料并保存快照' }}</a-button></a-space></div>
       <a-alert type="info" show-icon message="本区用于按 BOM 试算订单用料，不在这里提交物料需求计划。订单审核后系统会生成需求计划草稿；计划数量调整和提交流程请到“物料需求计划”中办理。" />
       <a-alert v-if="['submitted','approved'].includes(form.status) && !demandSaved" type="info" show-icon message="订单可以先审核；BOM 完成后，在已审核订单中进行算料。用料完整后才会保存快照。" />

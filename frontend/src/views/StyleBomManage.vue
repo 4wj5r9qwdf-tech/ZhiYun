@@ -486,7 +486,9 @@ const demand = ref<{ details: Demand[]; totals: Demand[]; gaps: string[] }>()
 const currentStyle = computed(() => styles.value.find(style => style.id === styleId.value))
 const isSet = computed(() => currentStyle.value != null && currentStyle.value.productionMode !== 'single')
 const canEdit = computed(() => can('rd:bom:edit'))
-const readonly = computed(() => !canEdit.value || current.value?.status === 'released')
+const canAdd = computed(() => can('rd:bom:add'))
+const canReview = computed(() => can('rd:bom:review'))
+const readonly = computed(() => current.value?.status === 'released' || !(current.value ? canEdit.value : canAdd.value))
 const groups = computed(() => context.value.parts.map(part => ({ ...part, key: part.id } as Part & { key: string })).concat(
   isSet.value ? [{ id: '', key: 'shared', label: '整套共用（按套）', quantity: 1, colors: [], sizes: [], excluded: [] }] : []))
 /** 构造符合当前分类授权的物料选项和搜索信息。 / Build material options and search metadata within category grants. */
@@ -1225,6 +1227,21 @@ async function refreshSavedDraft(id: string) {
 }
 
 /** 保存当前 BOM 草稿并保留编辑页面及服务端修订信息。 / Save the BOM draft while retaining the editor and server revision state. */
+/** 审核已保存的草稿；未保存的修改必须先保存。 */
+async function reviewBom() {
+  if (!current.value || documentSnapshot() !== originalDocument.value) {
+    message.warning('请先保存草稿后再审核')
+    return
+  }
+  saving.value = true
+  try {
+    await foundationRequest('post', endpoint + '/' + current.value.id + '/review', { revision: current.value.revision })
+    message.success('BOM 审核通过')
+    await refreshSavedDraft(current.value.id)
+    await query()
+  } finally { saving.value = false }
+}
+
 async function save(release: boolean) {
   if (saving.value) return
   if (savedDraftPendingRefresh.value) {
@@ -1327,7 +1344,7 @@ async function save(release: boolean) {
         expandedStyleKeys.value = [...new Set([...expandedStyleKeys.value, ...ancestors])]
       }
       previousListSelection = undefined
-      message.success('BOM 已发布')
+      message.success('BOM 已审核')
       await query()
     })
   } finally { saving.value = false }
@@ -1402,7 +1419,7 @@ onMounted(() => void run(async () => {
     <StandardListLayout v-if="!open" v-model:collapsed="sidebarCollapsed">
       <template #filters>
         <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" placeholder="BOM 单号、款号、款式或客户" allow-clear style="width: 230px" @press-enter="query" /></label>
-        <label class="zy-filter-field"><span>状态</span><a-select v-model:value="statusFilter" allow-clear placeholder="状态" style="width: 125px" :options="[{value:'draft',label:'草稿'},{value:'released',label:'已发布'}]" /></label>
+        <label class="zy-filter-field"><span>状态</span><a-select v-model:value="statusFilter" allow-clear placeholder="状态" style="width: 125px" :options="[{value:'draft',label:'草稿'},{value:'released',label:'已审核'}]" /></label>
         <label class="zy-filter-field"><span>款式类型</span><a-select v-model:value="modeFilter" allow-clear placeholder="款式类型" style="width: 145px" :options="[{value:'single',label:'单款'},{value:'combined',label:'合并生产套装'},{value:'separate',label:'分开生产套装'}]" /></label>
         <label class="zy-filter-field"><span>款式分类（含下级）</span><a-tree-select v-model:value="categoryFilter" :tree-data="categoryFilterTree" allow-clear show-search tree-default-expand-all tree-node-filter-prop="title" placeholder="款式分类（含下级）" style="width: 190px" /></label>
       </template>
@@ -1416,20 +1433,20 @@ onMounted(() => void run(async () => {
       </template>
       <FoundationTable page-toolbar storage-key="rd_style_bom_list" :columns="listColumns" :rows="visibleVersions" :loading="loading" :action-width="330">
         <template #actions>
-          <a-button v-if="canEdit" type="primary" :disabled="loading" @click="edit()"><PlusOutlined />新增 BOM</a-button>
+          <a-button v-if="canAdd" type="primary" :disabled="loading" @click="edit()"><PlusOutlined />新增 BOM</a-button>
           <a-button type="primary" @click="query">查询</a-button>
           <a-button @click="styleId = undefined; selectedTreeKey = ''; keyword = ''; statusFilter = undefined; modeFilter = undefined; categoryFilter = undefined; query()">重置</a-button>
         </template>
         <template #cell="{ column, row }">
           <template v-if="column.key === 'productionMode'">{{ row.productionMode === 'single' ? '单款' : row.productionMode === 'combined' ? '合并生产套装' : '分开生产套装' }}</template>
-          <a-tag v-else-if="column.key === 'status'" :color="row.status === 'released' ? 'green' : 'blue'">{{ row.status === 'released' ? '已发布' : '草稿' }}</a-tag>
+          <a-tag v-else-if="column.key === 'status'" :color="row.status === 'released' ? 'green' : 'blue'">{{ row.status === 'released' ? '已审核' : '草稿' }}</a-tag>
           <template v-else-if="column.key === 'createTime' || column.key === 'updateTime'">{{ row[column.key] ? row[column.key].slice(0, 19).replace('T', ' ') : '—' }}</template>
           <template v-else>{{ row[column.key] ?? '—' }}</template>
         </template>
         <template #action="{ row }">
           <a-space :size="2">
             <a-button type="link" size="small" @click="edit(row)">{{ canEdit && row.status === 'draft' ? '编辑' : '查看' }}</a-button>
-            <a-button v-if="canEdit" type="link" size="small" @click="edit(row, true)">复制为新版本</a-button>
+            <a-button v-if="canAdd" type="link" size="small" @click="edit(row, true)">复制为新版本</a-button>
             <a-button type="link" size="small" @click="checkCoverage(row)">规格核对</a-button>
             <a-button type="link" size="small" @click="beginPreview(row)">用量试算</a-button>
           </a-space>
@@ -1454,7 +1471,7 @@ onMounted(() => void run(async () => {
           <div class="meta-field bom-version-field">
             <label>状态</label>
             <div class="bom-header-status">
-              <a-tag :color="current?.status === 'released' ? 'green' : 'blue'">{{ current?.status === 'released' ? '已发布' : '草稿' }}</a-tag>
+              <a-tag :color="current?.status === 'released' ? 'green' : 'blue'">{{ current?.status === 'released' ? '已审核' : '草稿' }}</a-tag>
             </div>
           </div>
           <div class="document-meta">
@@ -1463,7 +1480,7 @@ onMounted(() => void run(async () => {
             <div class="meta-field"><label>制单人 <b>*</b></label><a-input :value="preparerLabel" readonly :disabled="readonly" placeholder="请选择制单人" @click="openPreparerPicker"><template #suffix><a-button type="link" size="small" :disabled="readonly" @click.stop="openPreparerPicker">选择</a-button></template></a-input></div>
             <div class="meta-field"><label>制单时间</label><span>{{ current?.createTime ? current.createTime.slice(0, 19).replace('T', ' ') : (current ? '历史未记录' : '保存时记录') }}</span></div>
             <a-form-item label="版本说明" class="bom-header-remark"><a-input v-model:value="remark" :maxlength="500" placeholder="可填写用途或调整说明" /></a-form-item>
-            <div v-if="current?.releaseTime" class="meta-field"><label>发布人</label><span>{{ current.releaserName || '历史未记录' }}</span></div>
+            <div v-if="current?.releaseTime" class="meta-field"><label>审核人</label><span>{{ current.releaserName || '历史未记录' }}</span></div>
           </div>
         </div>
         <div class="bom-workspace-toolbar">
@@ -1686,8 +1703,8 @@ onMounted(() => void run(async () => {
           <a-button :disabled="saving" @click="closeEditor">{{ readonly ? '关闭' : '取消' }}</a-button>
           <template v-if="!readonly">
             <a-button :loading="saving" :disabled="!styleId || loading" @click="save(false)">保存草稿</a-button>
-            <a-button type="primary" :loading="saving" :disabled="!styleId || loading" @click="Modal.confirm({ title: '发布 BOM', content: '发布后该版本只读。发布前系统将检查颜色尺码用料。', okText: '发布', cancelText: '取消', onOk: () => save(true) })">发布</a-button>
           </template>
+          <a-button v-if="current?.status === 'draft' && canReview" type="primary" :loading="saving" @click="Modal.confirm({ title: '审核 BOM', content: '审核后该版本只读，系统将检查颜色尺码用料。', okText: '审核', cancelText: '取消', onOk: reviewBom })">审核</a-button>
         </a-space>
       </footer>
       <StandardPicker v-model:open="personPickerOpen" v-model="personPickerSelected" title="选择制单人" :tree="[]" :items="personPickerItems" :columns="[{title:'工号',dataIndex:'jobNo',key:'jobNo'},{title:'姓名',dataIndex:'name',key:'name'},{title:'组织',dataIndex:'org',key:'org'}]" hide-tree search-placeholder="搜索工号、姓名或组织" @confirm="ids => preparerId = ids[0] || ''" />

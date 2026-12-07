@@ -86,6 +86,18 @@ public class CustomerController {
         return R.ok(Map.of("rows",jdbc.queryForList(SELECT+where+" ORDER BY c.customer_id DESC LIMIT ? OFFSET ?",args.toArray()),"total",total));
     }
 
+    /** 导出当前筛选页；复用原列表的分类范围校验，并独立授权和记录导出。 */
+    @SaCheckPermission({"system:customer:list", "system:customer:export"})
+    @Log(title="客户档案导出",businessType=BusinessType.EXPORT,isSaveResponseData=false)
+    @GetMapping("/export")
+    public R<Map<String,Object>> exportCustomers(@RequestParam(defaultValue="") String keyword,
+        @RequestParam(defaultValue="") String status, @RequestParam(required=false) Long salesId,
+        @RequestParam(required=false) Long tagId, @RequestParam(required=false) Long categoryId,
+        @RequestParam(required=false) Long schemeId, @RequestParam(defaultValue="1") int pageNum,
+        @RequestParam(defaultValue="20") int pageSize) {
+        return list(keyword,status,salesId,tagId,categoryId,schemeId,pageNum,pageSize);
+    }
+
     /** 保留标签计数契约，并按当前人员分类范围统计。 / Preserve the tag-count contract while applying the caller's category scope. */
     @SaCheckPermission("system:customer:list")
     @GetMapping("/category-counts")
@@ -120,7 +132,11 @@ public class CustomerController {
         Map<String,Object> row=found.get(0);
         if (!customerCategoryAllowed(number(row.get("category_id")))) return R.fail("客户不存在或当前人员无权查看");
         row.put("contacts",jdbc.queryForList("SELECT * FROM customer_contact WHERE customer_id=? ORDER BY contact_id",id));
-        row.put("addresses",jdbc.queryForList("SELECT * FROM customer_address WHERE customer_id=? ORDER BY address_id",id));
+        row.put("addresses",jdbc.queryForList("""
+            SELECT a.*,a.administrative_region_id::text AS administrative_region_id,
+              (WITH RECURSIVE path AS (SELECT region_id,parent_id,region_name,0 AS depth FROM sys_administrative_region WHERE region_id=a.administrative_region_id UNION ALL SELECT p.region_id,p.parent_id,p.region_name,c.depth+1 FROM sys_administrative_region p JOIN path c ON p.region_id=c.parent_id) SELECT string_agg(region_name,' / ' ORDER BY depth DESC) FROM path) AS administrative_region_path
+            FROM customer_address a WHERE customer_id=? ORDER BY address_id
+            """,id));
         row.put("tagIds",jdbc.queryForList("SELECT tag_id::text FROM sys_tag_relation WHERE module_key='customer_master' AND record_id=?",String.class,id));
         row.put("tagOptions",jdbc.queryForList("SELECT t.tag_id::text AS value,t.tag_name AS label,g.group_name AS \"groupName\",(t.status<>'0') AS disabled FROM sys_tag_relation r JOIN sys_tag t ON t.tag_id=r.tag_id JOIN sys_tag_group g ON g.group_id=t.tag_group_id WHERE r.module_key='customer_master' AND r.record_id=?",id));
         // 列表只读权限不赋予完整联系方式；能维护客户的人员才可读取原值。
@@ -267,13 +283,16 @@ public class CustomerController {
             if(found.isEmpty()) return R.fail("客户不存在");
             oldCustomer = found.get(0);
             if (!customerCategoryAllowed(number(oldCustomer.get("category_id")))) return R.fail("客户不存在或当前人员无权操作");
-            for(Map<String,Object> row:jdbc.queryForList("SELECT address_id,country_region,country_region_code FROM customer_address WHERE customer_id=?",id)) oldAddresses.put(number(row.get("address_id")),row);
+            for(Map<String,Object> row:jdbc.queryForList("SELECT address_id,country_region,country_region_code,administrative_region_id FROM customer_address WHERE customer_id=?",id)) oldAddresses.put(number(row.get("address_id")),row);
         }
+        // 先取得地区锁再读取国家或行政区，避免与删除事务形成相反的加锁顺序。
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(1765012201)",Object.class);
         CountryValue customerCountry;
         try { customerCountry = resolveCountry(b,oldCustomer,"客户所在国家/地区"); }
         catch(IllegalArgumentException e) { return R.fail(e.getMessage()); }
         List<Map<String,Object>> contacts=children(b,"contacts"),addresses=children(b,"addresses");
         List<CountryValue> addressCountries = new ArrayList<>();
+        List<Long> addressRegions = new ArrayList<>();
         long primary=0; Set<String> defaults=new HashSet<>();
         for(Map<String,Object> c:contacts) {
             if(text(c,"contact_name",100).isBlank() || text(c,"phone_number",100).isBlank()) return R.fail("联系人姓名、联系电话不能为空");
@@ -291,6 +310,16 @@ public class CustomerController {
             if(addressId != null && !oldAddresses.containsKey(addressId)) return R.fail("地址不属于当前客户，请重新打开后重试");
             try { addressCountries.add(resolveCountry(a,addressId==null?Map.of():oldAddresses.get(addressId),"地址国家/地区")); }
             catch(IllegalArgumentException e) { return R.fail(e.getMessage()); }
+            Map<String,Object> oldAddress=addressId==null?Map.of():oldAddresses.get(addressId);
+            Object rawRegion=a.containsKey("administrative_region_id")?a.get("administrative_region_id"):oldAddress.get("administrative_region_id");
+            Long regionId=number(rawRegion), oldRegion=number(oldAddress.get("administrative_region_id"));
+            if(rawRegion!=null && !rawRegion.toString().isBlank() && regionId==null) return R.fail("地址行政区无效");
+            if(regionId!=null) {
+                var regionRows=jdbc.queryForList("SELECT country_code,status FROM sys_administrative_region WHERE region_id=? FOR SHARE",regionId);
+                if(regionRows.isEmpty() || !Objects.equals(regionRows.getFirst().get("country_code"),addressCountries.getLast().code())) return R.fail("行政区与地址国家不一致");
+                if(!Objects.equals(regionId,oldRegion) && !"0".equals(regionRows.getFirst().get("status"))) return R.fail("不能新选已停用地区");
+            }
+            addressRegions.add(regionId);
             if(Boolean.TRUE.equals(a.get("is_default"))&&!defaults.add(type)) return R.fail("同一用途最多一个默认地址");
         }
         if (b.containsKey("tagIds") && !(b.get("tagIds") instanceof List<?>)) return R.fail("客户标签必须以ID数组传入");
@@ -329,7 +358,7 @@ public class CustomerController {
         jdbc.update("DELETE FROM customer_contact WHERE customer_id=?",id);
         for(Map<String,Object> c:contacts) jdbc.update("INSERT INTO customer_contact(customer_id,contact_name,contact_title,phone_number,email,contact_role,is_primary) VALUES (?,?,?,?,?,?,?)",id,c.get("contact_name"),c.get("contact_title"),c.get("phone_number"),c.get("email"),c.get("contact_role"),Boolean.TRUE.equals(c.get("is_primary")));
         jdbc.update("DELETE FROM customer_address WHERE customer_id=?",id);
-        for(int i=0;i<addresses.size();i++) { Map<String,Object> a=addresses.get(i); CountryValue region=addressCountries.get(i); jdbc.update("INSERT INTO customer_address(customer_id,address_type,recipient_name,recipient_phone,country_region,country_region_code,province,city,district,address_line,postal_code,is_default) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",id,a.get("address_type"),a.get("recipient_name"),a.get("recipient_phone"),region.name(),region.code(),a.get("province"),a.get("city"),a.get("district"),a.get("address_line"),a.get("postal_code"),Boolean.TRUE.equals(a.get("is_default"))); }
+        for(int i=0;i<addresses.size();i++) { Map<String,Object> a=addresses.get(i); CountryValue region=addressCountries.get(i); jdbc.update("INSERT INTO customer_address(customer_id,address_type,recipient_name,recipient_phone,country_region,country_region_code,province,city,district,address_line,postal_code,is_default,administrative_region_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",id,a.get("address_type"),a.get("recipient_name"),a.get("recipient_phone"),region.name(),region.code(),a.get("province"),a.get("city"),a.get("district"),a.get("address_line"),a.get("postal_code"),Boolean.TRUE.equals(a.get("is_default")),addressRegions.get(i)); }
         if (b.containsKey("categoryId")) {
             String value = Objects.toString(b.get("categoryId"), "").trim();
             jdbc.update("UPDATE customer_master SET category_id=? WHERE customer_id=?", value.isEmpty() ? null : Long.valueOf(value), id);
@@ -364,7 +393,7 @@ public class CustomerController {
             if(oldCode.isEmpty() && name.equals(oldName.trim())) return new CountryValue(null,oldName);
             throw new IllegalArgumentException(label+"请从国家/地区资料中选择");
         }
-        List<Map<String,Object>> rows=jdbc.queryForList("SELECT name_zh,status FROM sys_country_region WHERE country_code=?",code);
+        List<Map<String,Object>> rows=jdbc.queryForList("SELECT name_zh,status FROM sys_country_region WHERE country_code=? AND del_flag='0' FOR SHARE",code);
         if(rows.isEmpty()) throw new IllegalArgumentException(label+"编码不存在");
         Map<String,Object> region=rows.get(0);
         if(!"0".equals(Objects.toString(region.get("status"))) && !code.equals(oldCode)) throw new IllegalArgumentException(label+"已停用，请选择其他地区");

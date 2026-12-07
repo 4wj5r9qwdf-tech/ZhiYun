@@ -13,9 +13,9 @@
 | 工具 | 权限 | 机器契约 |
 |---|---|---|
 | `company_list` | `system:company:list` | 只读分页 |
-| `company_get` | `system:company:query` | 只读详情 |
+| `company_get` | `system:company:list` 或 `system:company:query` | 只读详情；兼容原详情权限 |
 | `company_file_usage` | `system:company:list` | 只读文件引用查询，最多100个ID |
-| `company_create` | `system:company:add` | 写；展示完整档案并确认 |
+| `company_create` | `system:company:add`；设为默认时另需 `system:company:edit` | 写；展示完整档案并确认 |
 | `company_update` | `system:company:edit` | 写；展示变化并确认 |
 | `company_set_default` | `system:company:edit` | 写；展示新旧默认项并确认 |
 | `company_delete` | `system:company:remove` | 软删除；展示身份并确认 |
@@ -25,9 +25,9 @@
 | 方法 + 路径 | 说明 | 权限 | 机器契约 |
 |---|---|---|---|
 | `GET /system/company/list` | 分页列表，pageNum/pageSize | `system:company:list` | 只读幂等；无副作用；无需审批 |
-| `GET /system/company/{companyId}` | 公司详情及logo/背景URL | `system:company:query` | 只读幂等；无需审批 |
+| `GET /system/company/{companyId}` | 公司详情及logo/背景URL | `system:company:list` 或 `system:company:query` | 只读幂等；无需审批 |
 | `GET /system/company/file-usage/{ids}` | 查询最多100个OSS文件被哪些公司logo/背景引用 | `system:company:list` | 只读幂等；无需审批 |
-| `POST /system/company` | 新增档案 | `system:company:add` | 非幂等；新增公司与审计；无需审批，智能体需员工确认 |
+| `POST /system/company` | 新增档案；设为默认需额外校验编辑权 | `system:company:add`；设为默认时另需 `system:company:edit` | 非幂等；新增公司与审计；无需审批，智能体需员工确认 |
 | `PUT /system/company` | 编辑档案 | `system:company:edit` | 更新档案与审计；需员工确认 |
 | `PUT /system/company/default/{companyId}` | 设置唯一默认展示公司 | `system:company:edit` | 修改默认关系并记录前后值；需员工确认 |
 | `DELETE /system/company/{companyId}` | 软删除档案 | `system:company:remove` | 非幂等；标记删除并记录审计；需员工确认 |

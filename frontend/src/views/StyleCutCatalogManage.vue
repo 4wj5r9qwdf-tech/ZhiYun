@@ -1,6 +1,6 @@
 <!--
 文件用途：独立维护部件、裁剪类型或裁片中的一种基础资料目录。
-文件版本：1.1.0
+文件版本：1.2.0
 功能目的：将可复用基础档案按业务功能分开管理，供款式部件裁剪构成引用。
 设计思路：通过固定路由属性选择一种目录；共享展示和表单代码，但每种资料使用独立菜单、权限和数据库表。
 实现方法：按 kind 调用白名单目录 API，服务端生成数字编码和助记码建议，并执行引用检查、启停和审计。
@@ -11,11 +11,11 @@
 当前责任人：JY
 最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-27
-修改标记：ZY-ERP-20261127-基础资料数字编码与全名称助记码
-最近测试时间：2026-11-27
+最近修改时间：2026-12-01
+修改标记：ZY-ERP-20261201-裁剪类型资料审计列及全列宽度适配；基础目录增删改权限拆分
+最近测试时间：2026-12-01
 测试人员：Codex（开发自测）
-测试状态：npm run build 的 TypeScript 检查与 Vite 生产构建通过；实际 CRUD 页面流程待 JY 验收
+测试状态：npm run build 的 TypeScript 检查和 Vite 生产构建通过；实际 CRUD 页面流程及全列宽度待 JY 验收
 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
 -->
 <script setup lang="ts">
@@ -26,22 +26,25 @@ import Modal from 'ant-design-vue/es/modal'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
+import PermissionGate from '../components/PermissionGate.vue'
 import { foundationError, foundationRequest } from '../utils/foundation'
 import { can } from '../utils/perms'
 
 type CatalogKind = 'part' | 'cutType' | 'piece'
-type CatalogRow = { id: string; code: string; mnemonicCode: string; name: string; status: string; sortOrder: number; remark: string; referenceCount: number }
+type CatalogRow = { id: string; code: string; mnemonicCode: string; name: string; status: string; sortOrder: number; remark: string; referenceCount: number; creatorName?: string; createTime?: string; updaterName?: string; updateTime?: string }
 type CatalogForm = { id?: string; code?: string; name: string; mnemonicCode: string; sortOrder: number; remark: string }
 
 const props = defineProps<{ kind: CatalogKind }>()
-const labels: Record<CatalogKind, { title: string; listPermission: string; editPermission: string }> = {
-  part: { title: '部件资料', listPermission: 'rd:component:list', editPermission: 'rd:component:edit' },
-  cutType: { title: '裁剪类型资料', listPermission: 'rd:cut-type:list', editPermission: 'rd:cut-type:edit' },
-  piece: { title: '裁片资料', listPermission: 'rd:pattern-piece:list', editPermission: 'rd:pattern-piece:edit' },
+const labels: Record<CatalogKind, { title: string; listPermission: string; addPermission: string; editPermission: string; removePermission: string }> = {
+  part: { title: '部件资料', listPermission: 'rd:component:list', addPermission: 'rd:component:add', editPermission: 'rd:component:edit', removePermission: 'rd:component:remove' },
+  cutType: { title: '裁剪类型资料', listPermission: 'rd:cut-type:list', addPermission: 'rd:cut-type:add', editPermission: 'rd:cut-type:edit', removePermission: 'rd:cut-type:remove' },
+  piece: { title: '裁片资料', listPermission: 'rd:pattern-piece:list', addPermission: 'rd:pattern-piece:add', editPermission: 'rd:pattern-piece:edit', removePermission: 'rd:pattern-piece:remove' },
 }
 const endpoint = '/rd/style-cut'
 const title = computed(() => labels[props.kind].title)
-const canEdit = computed(() => can(labels[props.kind].editPermission))
+const canList = computed(() => can(labels[props.kind].listPermission))
+// 操作按钮与服务端一致：目录可见权限和对应单项操作权限必须同时具备。
+const canEdit = computed(() => canList.value && can(labels[props.kind].editPermission))
 const rows = ref<CatalogRow[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -54,15 +57,22 @@ let mnemonicTimer: ReturnType<typeof setTimeout> | undefined
 const mnemonicManual = ref(false)
 let generatedForName = ''
 const form = ref<CatalogForm>({ name: '', mnemonicCode: '', sortOrder: 0, remark: '' })
-const columns = [
-  { key: 'code', title: '编码', width: 130 },
-  { key: 'mnemonicCode', title: '助记码', width: 140 },
-  { key: 'name', title: '名称', width: 210 },
-  { key: 'referenceCount', title: '款式引用数', width: 120, numeric: true },
-  { key: 'sortOrder', title: '排序', width: 90, numeric: true },
-  { key: 'status', title: '状态', width: 110 },
-  { key: 'remark', title: '备注', width: 220 },
-]
+const columns = computed(() => [
+  { key: 'code', title: '编码', width: 130, minWidth: 110 },
+  { key: 'mnemonicCode', title: '助记码', width: 140, minWidth: 90 },
+  { key: 'name', title: '名称', width: 210, minWidth: 105 },
+  { key: 'referenceCount', title: '款式引用数', width: 120, minWidth: 120, numeric: true },
+  { key: 'sortOrder', title: '排序', width: 90, minWidth: 70, numeric: true },
+  { key: 'status', title: '状态', width: 110, minWidth: 80 },
+  { key: 'remark', title: '备注', width: 220, minWidth: 100 },
+  // 裁剪类型需可追溯维护人员和时间；列设置默认隐藏，避免常用列表过宽。
+  ...(props.kind === 'cutType' ? [
+    { key: 'creatorName', title: '创建人', width: 140, minWidth: 100, defaultVisible: false },
+    { key: 'createTime', title: '创建时间', width: 180, minWidth: 150, defaultVisible: false },
+    { key: 'updaterName', title: '最后修改人', width: 140, minWidth: 128, defaultVisible: false },
+    { key: 'updateTime', title: '最后修改时间', width: 180, minWidth: 150, defaultVisible: false },
+  ] : []),
+])
 
 let loadSequence = 0
 // 每个目录单独缓存最近一次完整列表；再次切换时立即展示并在后台刷新。
@@ -232,12 +242,12 @@ watch(() => props.kind, (kind) => {
     </template>
     <template #default>
       <FoundationTable :storage-key="`style_cut_catalog_${kind}`" :columns="columns" :rows="rows" :loading="loading" :action-width="160">
-        <template #actions><a-button v-if="canEdit" type="primary" @click="add"><template #icon><PlusOutlined /></template>新增{{ title }}</a-button></template>
+        <template #actions><PermissionGate :permissions="[labels[props.kind].listPermission, labels[props.kind].addPermission]"><a-button type="primary" @click="add"><template #icon><PlusOutlined /></template>新增{{ title }}</a-button></PermissionGate></template>
         <template #cell="{column,row}">
           <template v-if="column.key==='status'"><a-switch :checked="row.status==='0'" :disabled="!canEdit" checked-children="启用" un-checked-children="停用" @change="toggleStatus(row)" /></template>
           <template v-else>{{ row[String(column.key)] ?? '—' }}</template>
         </template>
-        <template #action="{row}"><a-space><a-button v-if="canEdit" type="primary" size="small" @click="edit(row)">编辑</a-button><a-button v-if="canEdit" danger size="small" @click="remove(row)">删除</a-button></a-space></template>
+        <template #action="{row}"><a-space><PermissionGate :permissions="[labels[props.kind].listPermission, labels[props.kind].editPermission]"><a-button type="primary" size="small" @click="edit(row)">编辑</a-button></PermissionGate><PermissionGate :permissions="[labels[props.kind].listPermission, labels[props.kind].removePermission]"><a-button danger size="small" @click="remove(row)">删除</a-button></PermissionGate></a-space></template>
       </FoundationTable>
       <a-alert class="catalog-hint" type="info" show-icon :message="`${title}是可复用的独立基础资料；编码可自行填写或按参数规则自动生成，助记码按名称生成后可编辑。`" />
     </template>
