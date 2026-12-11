@@ -13,6 +13,7 @@
  * AI辅助工具：Codex（智能体）
  * 最近修改时间：2026-11-20
  * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
+ * 本次修改：ZY-ERP-20261211-超管审批待办；JY 决定超管可直接通过或退回他人待办，办理人使用会话身份。
  * 最近测试时间：本次整理未执行功能测试
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
@@ -66,8 +67,8 @@ public class FlwTaskController extends BaseController {
         return INTERNAL_VARIABLES.stream().anyMatch(variables::containsKey);
     }
 
-    /** 按任务关联的业务实例检查单据权限；普通工作流继续使用原有办理权限。 */
-    private void requireBusinessTaskPermission(Long taskId) {
+    /** 按业务类型、实例状态及任务分配校验；超管仅在通过或退回时可处理他人待办。 */
+    private void requireBusinessTaskPermission(Long taskId, boolean allowAdminDecision) {
         cn.dev33.satoken.stp.StpUtil.checkPermission("approval:waiting:list");
         var rows=jdbc.queryForList("""
             SELECT a.business_type,a.state, EXISTS(SELECT 1 FROM flow_user u WHERE u.associated=t.id
@@ -81,7 +82,10 @@ public class FlwTaskController extends BaseController {
             cn.dev33.satoken.stp.StpUtil.checkPermission("approval:waiting:handle");
             return;
         }
-        if (!Boolean.TRUE.equals(rows.getFirst().get("assigned"))) throw new org.dromara.common.core.exception.ServiceException("该待办未分配给当前人员");
+        // 超管代审是明确授权的例外；委派、转办、加减签及终止仍保留本人分配校验。
+        boolean assigned = Boolean.TRUE.equals(rows.getFirst().get("assigned"));
+        if (!assigned && !(allowAdminDecision && org.dromara.common.satoken.utils.LoginHelper.isSuperAdmin()))
+            throw new org.dromara.common.core.exception.ServiceException("该待办未分配给当前人员");
         if (!"pending".equals(rows.getFirst().get("state"))) throw new org.dromara.common.core.exception.ServiceException("审批实例状态已变化，请刷新待办");
         String permission=switch(java.util.Objects.toString(rows.getFirst().get("business_type"), "")) {
             case "customer_order" -> "order:customer-order:review";
@@ -135,8 +139,10 @@ public class FlwTaskController extends BaseController {
             return R.fail("办理人由当前登录账号确定");
         }
         if (hasInternalVariable(completeTaskBo.getVariables())) return R.fail("请求包含不允许的审批控制参数");
-        requireBusinessTaskPermission(completeTaskBo.getTaskId());
+        requireBusinessTaskPermission(completeTaskBo.getTaskId(), true);
         if (completeTaskBo.getFlowCopyList() != null) requireNodeAction(completeTaskBo.getTaskId(), ButtonPermissionEnum.COPY);
+        // 办理人必须来自服务端会话，让代审历史记录真实操作者，不能冒用原审批人。
+        completeTaskBo.setHandler(org.dromara.common.satoken.utils.LoginHelper.getUserIdStr());
         return toAjax(flwTaskService.completeTask(completeTaskBo));
     }
 
@@ -239,7 +245,7 @@ public class FlwTaskController extends BaseController {
     @RepeatSubmit()
     @PostMapping("/terminationTask")
     public R<Boolean> terminationTask(@RequestBody FlowTerminationBo bo) {
-        requireBusinessTaskPermission(bo.taskId());
+        requireBusinessTaskPermission(bo.taskId(), false);
         requireNodeAction(bo.taskId(), ButtonPermissionEnum.TERMINATION);
         return R.ok(flwTaskService.terminationTask(bo));
     }
@@ -255,7 +261,7 @@ public class FlwTaskController extends BaseController {
     @RepeatSubmit
     @PostMapping("/taskOperation/{taskOperation}")
     public R<Void> taskOperation(@Validated @RequestBody TaskOperationBo bo, @PathVariable String taskOperation) {
-        requireBusinessTaskPermission(bo.getTaskId());
+        requireBusinessTaskPermission(bo.getTaskId(), false);
         ButtonPermissionEnum action = switch (taskOperation) {
             case "delegateTask" -> ButtonPermissionEnum.TRUST;
             case "transferTask" -> ButtonPermissionEnum.TRANSFER;
@@ -292,7 +298,7 @@ public class FlwTaskController extends BaseController {
     @RepeatSubmit()
     @PostMapping("/backProcess")
     public R<Void> backProcess(@Validated({AddGroup.class}) @RequestBody BackProcessBo bo) {
-        requireBusinessTaskPermission(bo.getTaskId());
+        requireBusinessTaskPermission(bo.getTaskId(), true);
         if (hasInternalVariable(bo.getVariables())) return R.fail("请求包含不允许的审批控制参数");
         requireNodeAction(bo.getTaskId(), ButtonPermissionEnum.BACK);
         return toAjax(flwTaskService.backProcess(bo));

@@ -13,6 +13,7 @@
  * AI辅助工具：Codex（智能体）
  * 最近修改时间：2026-11-20
  * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
+ * 本次修改：ZY-ERP-20261211-超管审批待办；验证超管审批、退回及普通人权限边界。
  * 最近测试时间：本次整理未执行功能测试
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
@@ -106,6 +107,120 @@ class FlwTaskControllerSecurityTest {
             login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("1");
             when(jdbc.queryForList(anyString(), eq("1"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type","customer_order_unapprove", "state","pending", "assigned",false)));
             org.junit.jupiter.api.Assertions.assertThrows(org.dromara.common.core.exception.ServiceException.class, () -> controller.completeTask(request));
+            verifyNoInteractions(service);
+        }
+    }
+    /** 超管可审批他人待办，但必须将会话中的实际办理人交给工作流记录。 */
+    @Test
+    void superAdminCanApproveUnassignedTaskAsSelf() {
+        CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
+            login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
+            when(jdbc.queryForList(anyString(), eq("admin-id"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type","customer_order", "state","pending", "assigned",false)));
+            when(service.completeTask(any())).thenReturn(true);
+            assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
+            assertEquals("admin-id",request.getHandler());
+            auth.verify(() -> cn.dev33.satoken.stp.StpUtil.checkPermission("order:customer-order:review"));
+            verify(service).completeTask(request);
+        }
+    }
+    /** 已接入的每种业务审批和反审核都支持超管以本人身份介入。 */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "customer_order,order:customer-order:review",
+        "customer_order_unapprove,order:customer-order:unapprove",
+        "material_demand_plan,order:material-demand-plan:review",
+        "material_demand_plan_unapprove,order:material-demand-plan:unapprove"
+    })
+    void superAdminCanDecideEachSupportedBusinessType(String type, String permission) {
+        CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
+            login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
+            when(jdbc.queryForList(anyString(), eq("admin-id"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type",type,"state","pending","assigned",false)));
+            when(service.completeTask(any())).thenReturn(true);
+            assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
+            assertEquals("admin-id",request.getHandler());
+            auth.verify(() -> cn.dev33.satoken.stp.StpUtil.checkPermission(permission));
+            verify(service).completeTask(request);
+        }
+    }
+    /** 未关联业务单据的工作流继续使用框架办理权限，并使用当前会话身份。 */
+    @Test
+    void superAdminCanSubmitGenericWorkflowDecisionAsSelf() {
+        CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
+            login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
+            when(jdbc.queryForList(anyString(),eq("admin-id"),eq(1L))).thenReturn(java.util.List.of());
+            when(service.completeTask(any())).thenReturn(true);
+            assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
+            assertEquals("admin-id",request.getHandler());
+            auth.verify(() -> cn.dev33.satoken.stp.StpUtil.checkPermission("approval:waiting:handle"));
+        }
+    }
+    /** 从控制器走到引擎命令，确认代审操作者为真实超管而非原办理人。 */
+    @Test
+    void superAdminDecisionPassesAuthenticatedIdentityToEngine() {
+        CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
+        var engine=mock(org.dromara.warm.flow.core.workflow.WorkflowService.class);
+        var component=spy(new org.dromara.workflow.liteflow.complete.CompleteExecuteComponent());
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class); var flow=mockStatic(org.dromara.warm.flow.core.FlowEngine.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
+            login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
+            flow.when(org.dromara.warm.flow.core.FlowEngine::workflow).thenReturn(engine);
+            when(jdbc.queryForList(anyString(), eq("admin-id"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type","customer_order", "state","pending", "assigned",false)));
+            when(service.completeTask(any())).thenAnswer(invocation -> {
+                var context=new org.dromara.workflow.domain.context.CompleteTaskContext(invocation.getArgument(0));
+                var task=new org.dromara.warm.flow.orm.entity.FlowTask(); task.setId(1L); context.setFlowTask(task);
+                doReturn(context).when(component).getContextBean(org.dromara.workflow.domain.context.CompleteTaskContext.class);
+                component.process();
+                return true;
+            });
+            assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
+            var command=org.mockito.ArgumentCaptor.forClass(org.dromara.warm.flow.core.workflow.command.CompleteCommand.class);
+            verify(engine).complete(command.capture());
+            assertEquals("admin-id",command.getValue().getOperator().getHandler());
+            org.junit.jupiter.api.Assertions.assertTrue(command.getValue().getOperator().isIgnore());
+        }
+    }
+    /** 超管介入也不能处理已结束或状态发生变化的业务审批。 */
+    @Test
+    void superAdminCannotApproveClosedBusinessTask() {
+        CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
+            login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
+            when(jdbc.queryForList(anyString(), eq("admin-id"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type","customer_order", "state","approved", "assigned",false)));
+            org.junit.jupiter.api.Assertions.assertThrows(org.dromara.common.core.exception.ServiceException.class, () -> controller.completeTask(request));
+            verifyNoInteractions(service);
+        }
+    }
+    /** 超管退回他人待办仍遵守节点操作配置。 */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"customer_order","customer_order_unapprove","material_demand_plan","material_demand_plan_unapprove"})
+    void superAdminCanReturnUnassignedTaskWhenNodeAllows(String type) {
+        var request=new org.dromara.workflow.domain.bo.BackProcessBo(); request.setTaskId(1L); request.setNodeCode("apply");
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
+            login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
+            when(jdbc.queryForList(anyString(), eq("admin-id"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type",type, "state","pending", "assigned",false)));
+            when(service.selectById(1L)).thenReturn(new org.dromara.workflow.domain.vo.FlowTaskVo());
+            when(service.backProcess(request)).thenReturn(true);
+            assertEquals(HttpStatus.SUCCESS,controller.backProcess(request).getCode());
+            verify(service).backProcess(request);
+        }
+    }
+    /** 直接审批的例外不扩大到终止其他人的任务。 */
+    @Test
+    void superAdminCannotTerminateUnassignedBusinessTask() {
+        var request=new org.dromara.workflow.domain.bo.FlowTerminationBo(1L,"测试");
+        try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
+            login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
+            when(jdbc.queryForList(anyString(), eq("admin-id"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type","customer_order", "state","pending", "assigned",false)));
+            org.junit.jupiter.api.Assertions.assertThrows(org.dromara.common.core.exception.ServiceException.class, () -> controller.terminationTask(request));
             verifyNoInteractions(service);
         }
     }
