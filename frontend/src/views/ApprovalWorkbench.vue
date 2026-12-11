@@ -13,6 +13,7 @@
 AI辅助工具：Codex（智能体）
 最近修改时间：2026-11-20
 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
 最近测试时间：本次整理未执行功能测试
 测试人员：本次整理未执行
 测试状态：待功能回归；历史测试记录待追溯
@@ -27,6 +28,8 @@ import api from '../api'
 import { can } from '../utils/perms'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
+import ReferenceSelectField from '../components/ReferenceSelectField.vue'
+import StandardPicker from '../components/StandardPicker.vue'
 import { useRoute, useRouter } from 'vue-router'
 const props = defineProps<{ kind: 'definition' | 'waiting' | 'finished' | 'copy' }>()
 const route = useRoute()
@@ -169,6 +172,16 @@ const taskRatio = ref(0)
 const runtimePeople = ref<{value:string; label:string}[]>([])
 const runtimeUsers = ref<string[]>([])
 const runtimeAction = ref('')
+const runtimePickerOpen = ref(false), runtimePickerSelected = ref<string[]>([])
+const runtimePickerMultiple = computed(() => !['delegateTask','transferTask'].includes(runtimeAction.value))
+const runtimePickerItems = computed(() => runtimePeople.value.map(person => {
+  // 某些历史账号可能缺少姓名；仍按原人员 ID 显示，避免筛选时空值报错。
+  const label=String(person.label || person.value)
+  return {id:String(person.value),name:label,orgId:'',searchText:[label,person.value].join(' ')}
+}))
+const runtimeRefs = computed(() => runtimeUsers.value.map(id => ({id,name:runtimePeople.value.find(person=>String(person.value)===id)?.label || id})))
+// 选人只更新操作弹窗的临时值；外层确认仍是执行委派、转办、加减签或抄送的入口。
+function openRuntimePicker() { runtimePickerSelected.value=[...runtimeUsers.value]; runtimePickerOpen.value=true }
 const defaultCopies = ref<{userId:string; nickName:string}[]>([])
 const editCopies = ref(false)
 const manualCopies = ref<{userId:string;nickName:string}[]>([])
@@ -210,7 +223,7 @@ async function submitRuntimeAction() {
   const action = runtimeAction.value
   const users = runtimeUsers.value
   if (action === 'copy') {
-    manualCopies.value = users.map(userId => ({userId,nickName:runtimePeople.value.find(user => user.value === userId)?.label.split(' · ')[0] || userId}))
+    manualCopies.value = users.map(userId => ({userId,nickName:runtimePeople.value.find(user => user.value === userId)?.label?.split(' · ')[0] || userId}))
     editCopies.value = true
     runtimeAction.value = ''
     return
@@ -346,9 +359,12 @@ onMounted(load)
   </a-modal>
   <a-modal :open="!!runtimeAction" :title="runtimeActions.find(item=>item.value===runtimeAction)?.label || '选择抄送人'" :confirm-loading="processing" @cancel="runtimeAction=''" @ok="submitRuntimeAction">
     <p v-if="runtimeAction==='termination'">{{ String(order?.businessType||'').endsWith('_unapprove') ? '终止后反审核申请将取消，原单继续保持已审核。' : `终止后当前审批将结束，${businessTypeNames[order?.businessType] || '业务单据'}退回草稿。` }}请确认审批意见已填写终止原因。</p>
-    <a-select v-else-if="['delegateTask','transferTask'].includes(runtimeAction)" :value="runtimeUsers[0]" show-search option-filter-prop="label" :options="runtimePeople" style="width:100%" placeholder="请选择人员" @change="value => runtimeUsers=[String(value)]" />
-    <a-select v-else v-model:value="runtimeUsers" mode="multiple" show-search option-filter-prop="label" :options="runtimePeople" style="width:100%" placeholder="请选择人员" />
+    <a-form-item v-else label="人员"><ReferenceSelectField label="审批人员" :items="runtimeRefs" :multiple="runtimePickerMultiple" :disabled="processing" field-clickable placeholder="请选择人员" @choose="openRuntimePicker" @remove="id=>runtimeUsers=runtimeUsers.filter(userId=>userId!==id)" /></a-form-item>
   </a-modal>
+  <StandardPicker v-model:open="runtimePickerOpen" v-model="runtimePickerSelected" title="选择审批人员"
+    :width="'min(760px, calc(100vw - 32px))'" :tree="[]" :items="runtimePickerItems" :multiple="runtimePickerMultiple"
+    hide-tree allow-empty row-select show-selected-filter search-placeholder="搜索人员名称或编号"
+    description="确认后仅回填当前操作；仍需在外层确认才能执行。" @confirm="ids=>runtimeUsers=[...ids]" />
   <a-modal :open="!!current" :title="(kind === 'copy' ? '抄送的' : kind === 'waiting' ? '审批' : '查看') + (businessTypeNames[order?.businessType] || '业务单据') + ' ' + (order?.orderNo || order?.planNo || '')" :width="'min(1600px, 96vw)'" :closable="!processing" :mask-closable="false" :footer="null" @cancel="current = undefined">
     <div class="approval-layout"><section class="approval-history"><h3>审批进度</h3>
       <a-timeline><a-timeline-item v-for="(item,index) in order?.history || []" :key="index" :color="item.action === 'REJECT' ? 'red' : 'green'"><strong>{{ item.nodeName || '审批节点' }}</strong><div>{{ item.approver || '系统' }} · {{ item.action === 'REJECT' ? '退回' : item.nodeName === '申请人' ? '提交审批' : item.action === 'PASS' ? '通过' : '记录' }}</div><small>{{ item.updateTime ? new Date(item.updateTime).toLocaleString('zh-CN',{hour12:false}) : '' }}</small><div v-if="item.message" class="approval-opinion">{{ item.message }}</div></a-timeline-item>
