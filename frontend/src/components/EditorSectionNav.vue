@@ -1,6 +1,6 @@
 <!--
 文件用途：为织云 ERP 页面提供可复用的EditorSectionNav展示或交互能力。
-文件版本：1.0.0
+文件版本：1.0.1
 功能目的：为织云 ERP 页面提供可复用的EditorSectionNav展示或交互能力。
 设计思路：以属性接收调用页面提供的数据和配置，以事件返回用户操作；组件不决定业务授权。
 实现方法：封装稳定视觉结构与通用交互，由业务页面传入数据并处理事件。
@@ -11,12 +11,12 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261209-公共树面板与选择器优化；强化分区导航当前状态和焦点
+最近测试时间：2026-12-09
+测试责任人：JY；AI辅助执行：Codex
+测试状态：构建及组件检查通过，浏览器目视待验收
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-功能模板样式扩展.md
 -->
 <script setup lang="ts">
 /** 左侧编号导航仅定位表单分区，不限制用户的填写顺序。 */
@@ -39,9 +39,10 @@ defineEmits<{ select: [key: string] }>()
 .nav-intro strong { display:block; margin-top:10px; color:#263854; font-size:16px; }
 .nav-intro p { margin:10px 0 0; color:#8998ad; font-size:12px; line-height:1.6; }
 nav { display:grid; gap:4px; margin-top:16px; }
-nav button { display:flex; align-items:center; gap:12px; padding:10px; border:0; border-radius:8px; background:transparent; text-align:left; color:#344660; font-weight:600; cursor:pointer; }
-nav button:hover,nav button:focus-visible,nav button.active { background:#eef4ff; }
+nav button { display:flex; align-items:center; gap:12px; padding:9px; border:1px solid transparent; border-radius:8px; background:transparent; text-align:left; color:#344660; font-weight:600; cursor:pointer; }
+nav button:hover { background:#f5f8fd; } nav button.active { border-color:#d7e5ff; color:#245ec1; background:#eef4ff; } nav button:focus-visible { outline:2px solid #80a4ff; outline-offset:2px; }
 nav b { display:grid; place-items:center; width:32px; height:32px; flex:none; border-radius:9px; background:#edf3ff; color:#3970ce; font-size:12px; }
+nav button.active b { color:#fff; background:#3975da; }
 nav small { display:block; margin-top:2px; color:#94a1b4; font-size:12px; font-weight:400; }
 .nav-footer { margin:auto 10px 0; padding-top:16px; color:#91a0b4; font-size:12px; }
 .nav-footer span { color:#e45c5c; }
