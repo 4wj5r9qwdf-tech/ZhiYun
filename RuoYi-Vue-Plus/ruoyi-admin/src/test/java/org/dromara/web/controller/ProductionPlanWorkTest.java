@@ -1,0 +1,132 @@
+/*
+ * 文件用途：验证生产计划分项保存的字段归属。
+ * 文件版本：1.1.0
+ * 功能目的：确保分项保存不覆盖其他环节、日期和投产数量。
+ * 设计及实现：用同一 PO 的两个批次验证服务端合并，以及拒绝越界来源。
+ * 依赖与引用：ProductionPlanController；Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 初始及最近修改时间：2026-12-09
+ * 责任人：待确认；AI 辅助工具：Codex；测试结果见任务文档。
+ */
+package org.dromara.web.controller;
+
+import org.dromara.common.core.exception.ServiceException;
+import org.dromara.web.controller.ProductionPlanController.*;
+import org.junit.jupiter.api.Test;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ProductionPlanWorkTest {
+    private static final LocalDate DAY=LocalDate.of(2026,12,9);
+    private static final List<Quantity> ORIGINAL=List.of(new Quantity("spec",10,2));
+    private static final Outsourcing OLD_OUT=new Outsourcing("stage","cut","","spec",3);
+    private static final Outsourcing NEW_OUT=new Outsourcing("stage","cut","","spec",4,DAY,DAY.plusDays(1));
+    private static final GroupInput FIRST=new GroupInput("PO",0,"2026-12-20",ORIGINAL,
+        List.of(new StageDates("cut",DAY,DAY)),DAY.plusDays(3),List.of(OLD_OUT));
+    private static final GroupInput SECOND=new GroupInput("PO",1,"2026-12-23",ORIGINAL,List.of(),null,List.of());
+
+    private final OrderInput saved=plan(List.of(FIRST,SECOND),DAY,"original");
+
+    @Test
+    void orderArrivalReadsItsSavedStagesAndRetainsTheLegacyFallback() {
+        var configured = List.of(new Stage("stage-7","水洗",null,null), new Stage("stage-9","包装",null,null));
+        var stored = Map.<String,Object>of("payload",Map.of("document",Map.of("stages",List.of(
+            Map.of("key","stage-7","name","水洗"),Map.of("key","stage-9","name","包装")))));
+        assertEquals(configured,ProductionPlanController.arrivalStages(stored));
+        var empty = Map.<String,Object>of("payload",Map.of("document",Map.of("stages",List.of())));
+        assertTrue(ProductionPlanController.arrivalStages(empty).isEmpty());
+        assertEquals(List.of("cut","sew","finish"),
+            ProductionPlanController.arrivalStages(Map.of()).stream().map(Stage::key).toList());
+    }
+
+    @Test
+    void scheduleRemarkBelongsToItsOwnWorkDocument() {
+        var payload=ProductionPlanController.prepareWorkPayload("schedule",saved,plan(List.of(FIRST),DAY,"测试排期备注"),null,false);
+        assertEquals("测试排期备注",payload.get("remark"));
+        assertEquals("original",saved.remark());
+    }
+
+    @Test
+    void scheduleChangesOnlyDateFieldsForTheExactBatch() {
+        var request=plan(List.of(change(0)),DAY.plusDays(1),"request");
+        var merged=ProductionPlanController.mergeWork("schedule",saved,request);
+        var first=merged.groups().getFirst();
+        assertEquals(FIRST.dueDate(),first.dueDate());
+        assertEquals(ORIGINAL,first.lines());
+        assertEquals(FIRST.outsourcing(),first.outsourcing());
+        assertEquals(change(0).shippingOverride(),first.shippingOverride());
+        assertEquals(SECOND,merged.groups().get(1));
+        assertEquals(request.stages(),merged.stages());
+        assertEquals(saved.materialDate(),merged.materialDate());
+        assertEquals(saved.remark(),merged.remark());
+    }
+
+    @Test
+    void outsourcingAndArrivalDoNotRewriteOtherWork() {
+        var request=plan(List.of(change(0)),DAY.plusDays(1),"request");
+        var outsourcing=ProductionPlanController.mergeWork("outsourcing",saved,request);
+        assertEquals(List.of(NEW_OUT),outsourcing.groups().getFirst().outsourcing());
+        assertEquals(FIRST.stageOverrides(),outsourcing.groups().getFirst().stageOverrides());
+        assertEquals(ORIGINAL,outsourcing.groups().getFirst().lines());
+        assertEquals(saved.stages(),outsourcing.stages());
+        var arrival=ProductionPlanController.mergeWork("arrival",saved,request);
+        assertEquals(saved.groups(),arrival.groups());
+        assertEquals(request.materialDate(),arrival.materialDate());
+        assertEquals(saved.shippingDate(),arrival.shippingDate());
+        assertEquals(saved.stages(),arrival.stages());
+    }
+
+    @Test
+    void rejectsUnrelatedAndDuplicateDeliveryBatches() {
+        assertThrows(ServiceException.class,()->ProductionPlanController.mergeWork("schedule",saved,
+            plan(List.of(change(2)),DAY,"request")));
+        assertThrows(ServiceException.class,()->ProductionPlanController.mergeWork("outsourcing",saved,
+            plan(List.of(change(0),change(0)),DAY,"request")));
+    }
+
+    @Test
+    void projectsDatesPerDeliveryBatchAndPreservesTheOtherSchedule() {
+        var controller=new ProductionPlanController(null,null,null);
+        var next=DAY.plusDays(10);
+        var first=plan(List.of(FIRST),DAY,"");
+        var later=plan(List.of(SECOND),next,"");
+        var projected=controller.mergeWorkSlices("schedule",saved,3,List.of(first,later));
+        assertEquals(DAY,projected.groups().getFirst().stageOverrides().getFirst().start());
+        assertEquals(next,projected.groups().get(1).stageOverrides().getFirst().start());
+        assertEquals(next,projected.groups().get(1).shippingOverride());
+        assertNull(projected.stages().getFirst().start());
+        assertEquals(FIRST.outsourcing(),projected.groups().getFirst().outsourcing());
+        assertThrows(ServiceException.class,()->controller.mergeWorkSlices("schedule",saved,3,List.of(first,first)));
+        var removed=controller.mergeWorkSlices("schedule",saved,3,List.of(later));
+        assertTrue(removed.groups().getFirst().stageOverrides().isEmpty());
+        assertNull(removed.groups().getFirst().shippingOverride());
+    }
+
+    @Test
+    void combinesFactoryAllocationsWithoutRewritingScheduleOrQuantities() {
+        var controller=new ProductionPlanController(null,null,null);
+        var projected=controller.mergeWorkSlices("outsourcing",saved,3,
+            List.of(plan(List.of(FIRST),DAY,""),plan(List.of(change(0)),DAY,"")));
+        var group=projected.groups().getFirst();
+        assertEquals(List.of(OLD_OUT,NEW_OUT),group.outsourcing());
+        assertEquals(ORIGINAL,group.lines());
+        assertEquals(FIRST.shippingOverride(),group.shippingOverride());
+        assertEquals(FIRST.stageOverrides(),group.stageOverrides());
+        assertEquals(List.of(),ProductionPlanController.prepareWorkPayload("outsourcing",saved,plan(List.of(),DAY,""),"厂商",true).get("groups"));
+        assertThrows(ServiceException.class,()->ProductionPlanController.prepareWorkPayload("outsourcing",saved,
+            plan(List.of(FIRST),DAY,"")," ",false));
+    }
+
+    private static GroupInput change(int batch) {
+        return new GroupInput("PO",batch,"invalid change",List.of(new Quantity("spec",99,0)),
+            List.of(),DAY.plusDays(5),List.of(NEW_OUT));
+    }
+
+    private static OrderInput plan(List<GroupInput> groups,LocalDate date,String remark) {
+        return new OrderInput(2,groups,List.of(new Stage("cut","裁剪",date,date)),"unified",date,List.of(),
+            date,remark,null,null,"quantity",List.of());
+    }
+}

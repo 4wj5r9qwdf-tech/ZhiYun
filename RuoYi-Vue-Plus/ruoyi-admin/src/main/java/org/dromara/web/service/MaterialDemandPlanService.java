@@ -1,9 +1,9 @@
 /*
- * 文件用途：把已审核客户订单的算料结果转为可调整、可审批的物料需求计划，并保留来源订单修订快照。
- * 文件版本：1.0.0
- * 功能目的：把已审核客户订单的算料结果转为可调整、可审批的物料需求计划，并保留来源订单修订快照。
+ * 文件用途：按已审核客户订单和有效 BOM 编制可调整、可审批的物料需求，并保留来源修订。
+ * 文件版本：1.0.3
+ * 功能目的：按已审核客户订单和有效 BOM 编制可调整、可审批的物料需求，并保留来源修订。
  * 设计思路：用来源订单修订号、计划修订号、数据库锁和状态机保护人工调整与审批回调，防止旧数据静默覆盖。
- * 实现方法：在订单审核事务中幂等创建/同步计划；按算料快照生成明细；审批回调只更新对应提交版本。
+ * 实现方法：订单审核幂等建单。需求单可独立算料，历史草稿仍可同步订单预算；审批回调只更新对应提交版本。
  * 关键约束：人工调整或已提交计划不得被重新算料覆盖；审批回调必须匹配提交修订号。
  * 依赖与引用：Docs/规划/系统与流程/生产流程规划.md；sql/物料需求计划_20261117.sql；sql/订单算料快照历史_20261114.sql
  * 初始开发人员：JY（织云项目自研内容）
@@ -11,20 +11,21 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-27
- * 修改标记：ZY-ERP-20261127-需求计划主表行锁修复；对左连接查询只锁定计划表
+ * 最近修改时间：2026-12-12
+ * 修改标记：ZY-ERP-20261212-复用需求单的整单分类授权
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
  *   测试人员：本次整理未执行
- *   测试状态：待功能回归；历史测试记录待追溯
+ *   测试状态：相关定向测试及开发环境流程验证通过，验收见生产计划任务文档。
  *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
- * 最近测试时间：2026-11-27
- * 测试人员：Codex（智能体）
- * 测试状态：PostgreSQL 左连接锁定及临时计划取消状态回滚验证通过；Controller 目标测试3项通过
- * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261113-订单与跟单.md；认证页面取消尚未实测
+ * 最近测试时间：2026-12-11
+ * 测试人员：Codex
+ * 测试状态：开发库验证首次改量保存、调整历史回读、过期试算及错误行号整体回滚
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261117-物料需求计划.md
  */
 package org.dromara.web.service;
 
+import cn.hutool.crypto.digest.DigestUtil;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.json.utils.JsonUtils;
@@ -50,6 +51,25 @@ import java.util.*;
 public class MaterialDemandPlanService {
     private static final TypeReference<List<Map<String,Object>>> MAP_LIST = new TypeReference<>() {};
     private final JdbcTemplate jdbc;
+    private final OrderMaterialCalculation materialCalculation;
+
+    /** 整单分类授权。历史明细缺分类时，仅超管可读取以供修复。 */
+    public static void assertItemCategories(Map<String,Object> detail,CategoryAccessService categoryAccess) {
+        for (Object raw : (List<?>)detail.get("items")) {
+            if (!(raw instanceof Map<?,?> item)) continue;
+            if (item.get("categoryId")==null) {
+                Long userId=LoginHelper.getUserId();
+                if (userId==null || !LoginHelper.isSuperAdmin(userId))
+                    throw new ServiceException("需求计划存在未保存物料分类的历史明细，无法确认您的数据范围，请联系管理员核对物料档案");
+                continue;
+            }
+            Long categoryId;
+            try { categoryId=Long.valueOf(item.get("categoryId").toString()); }
+            catch (NumberFormatException error) { throw new ServiceException("需求计划的物料分类快照无效，请联系管理员"); }
+            if (!categoryAccess.categoryAllowed(categoryId))
+                throw new ServiceException("需求计划包含您无权查看的物料分类，请联系管理员调整人员分类权限");
+        }
+    }
 
     /** 审批回调只更新发起时锁定修订号的计划；旧实例不能覆盖后续编辑。 / Apply workflow callbacks only to the submitted revision so stale instances cannot overwrite later edits. */
     @EventListener
@@ -85,7 +105,7 @@ public class MaterialDemandPlanService {
         var order = order(orderId, true);
         if (!"approved".equals(order.get("status"))) throw new ServiceException("只有已审核订单可以生成物料需求计划");
         assertOrderNotReversing(orderId);
-        var existing = jdbc.queryForList("SELECT id FROM biz_material_demand_plan WHERE order_id=? AND status<>'cancelled' FOR UPDATE", Long.class, orderId);
+        var existing = jdbc.queryForList("SELECT id FROM biz_material_demand_plan WHERE order_id=? AND output_plan_id IS NULL AND status<>'cancelled' FOR UPDATE", Long.class, orderId);
         if (!existing.isEmpty()) return existing.getFirst();
         return create(order);
     }
@@ -96,20 +116,26 @@ public class MaterialDemandPlanService {
         var order = order(orderId, true);
         if (!"approved".equals(order.get("status"))) throw new ServiceException("只有已审核订单可以同步物料需求计划");
         assertOrderNotReversing(orderId);
-        var active = jdbc.queryForList("SELECT id,status FROM biz_material_demand_plan WHERE order_id=? AND status<>'cancelled' FOR UPDATE", orderId);
+        var active = jdbc.queryForList("""
+            SELECT id,status,plan_no AS "planNo",document->>'calculationSource' AS "calculationSource",
+                   document::text AS "currentDocument"
+            FROM biz_material_demand_plan WHERE order_id=? AND output_plan_id IS NULL AND status<>'cancelled' FOR UPDATE
+            """, orderId);
         if (active.isEmpty()) return create(order);
         var plan = active.getFirst();
         Long planId = ((Number)plan.get("id")).longValue();
+        // 需求计划员已经独立算过料时，后来保存的订单预算快照不能替换计划依据。
+        if ("plan".equals(plan.get("calculationSource"))) return planId;
         if (!"draft".equals(plan.get("status"))) throw new ServiceException("需求计划已提交或审核，不能被订单重新算料覆盖");
         Boolean adjusted = jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM biz_material_demand_plan_adjustment WHERE plan_id=?)", Boolean.class, planId);
         if (Boolean.TRUE.equals(adjusted)) throw new ServiceException("需求计划已有人工作量调整；请先取消旧计划，再重新算料并生成新计划，避免覆盖调整记录");
 
         var document = snapshot(order);
+        preserveLegacyPurchase(JsonUtils.parseMap(plan.get("currentDocument").toString()),document);
         var source = demands(order.get("demand"));
         String calculationStatus = calculationStatus(source);
         String calculationMessage = calculationMessage(source);
         List<Map<String,Object>> items = List.of();
-        int previousLineCount=activeItemsCount(planId);
         if ("ready".equals(calculationStatus)) {
             try {
                 items = buildItems(source, document);
@@ -120,25 +146,228 @@ public class MaterialDemandPlanService {
                 calculationMessage = error.getMessage();
             }
         }
-        replaceItems(planId, items);
+        replaceDraftCalculation(planId,Objects.toString(plan.get("planNo")),order,document,items,calculationStatus,calculationMessage,"同步订单预算算料");
+        return planId;
+    }
+
+    /** 锁单顺序与订单审批一致。直接使用订单规格和发布 BOM，完整通过后才更换需求明细。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void calculateFromOrder(Long planId,Long orderId,Integer revision) {
+        calculateFromOrder(planId,orderId,revision,null);
+    }
+
+    /** 首次保存预编制时，确认正式算料的来源版本与逐行结果仍与用户看到的一致。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void calculateFromOrder(Long planId,Long orderId,Integer revision,String calculationBasis) {
+        var source=order(orderId,true);
+        if (!"approved".equals(source.get("status"))) throw new ServiceException("仅已审核客户订单可以计算需求");
+        assertOrderNotReversing(orderId);
+        var before=detail(planId,true);
+        if (!orderId.toString().equals(Objects.toString(before.get("orderId")))) throw new ServiceException("来源订单已变化");
+        if (revision==null || !revision.equals(before.get("revision"))) throw new ServiceException("需求计划版本已变化，请刷新");
+        if (!"draft".equals(before.get("status"))) throw new ServiceException("仅草稿需求计划可重新算料");
+        Boolean adjusted=jdbc.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM biz_material_demand_plan_adjustment WHERE plan_id=?)
+            """,Boolean.class,planId);
+        if (Boolean.TRUE.equals(adjusted)) throw new ServiceException("需求计划已有人工调整，请先处理旧计划");
+        Long outputPlanId=longValue(before.get("outputPlanId"));
+        // 订单口径取下单数量，投产口径取已确认的实际色码、PO 批次及加放后的净投产量。
+        var output=outputPlanId==null?null:outputSource(outputPlanId,orderId,true);
+        var document=snapshot(source);
+        var items=calculateItems(source,document,output);
+        if (calculationBasis!=null) {
+            // 试算行号只有在整份有序明细一致时才可用于定位正式行。校验失败会回滚本次建单。
+            applyInventoryPrecision(items);
+            assertCalculationBasis(calculationBasis,calculationBasis(source,outputPlanId,output,items));
+        }
+        document.put("calculationSource","plan");
+        if (before.get("document") instanceof Map<?,?> previous) {
+            preserveLegacyPurchase(previous,document);
+            // 重算只替换来源快照，需求单自身备注不能被订单抬头覆盖。
+            if (previous.containsKey("demandRemark")) document.put("demandRemark",previous.get("demandRemark"));
+        }
+        if(output!=null) {
+            retainOutputPos(document,output);
+            document.put("outputRevision",output.get("revision"));
+            document.remove("legacyDemand");
+        }
+        replaceDraftCalculation(planId,Objects.toString(before.get("planNo")),source,document,items,"ready","",
+            output==null?"按订单重新计算物料需求":"按投产重新计算物料需求");
+    }
+
+    /** 只试算并返回算料依据和临时行号，供首次保存时复核；此处不分配单号或写入快照。 */
+    public Map<String,Object> previewCalculation(Long orderId,Long outputPlanId) {
+        var source=order(orderId,false);
+        if (!"approved".equals(source.get("status"))) throw new ServiceException("仅已审核客户订单可以计算需求");
+        assertOrderNotReversing(orderId);
+        var output=outputPlanId==null?null:outputSource(outputPlanId,orderId,true);
+        var items=calculateItems(source,snapshot(source),output);
+        applyInventoryPrecision(items);
+        String basis=calculationBasis(source,outputPlanId,output,items);
+        for (var item:items) {
+            var required=(BigDecimal)item.get("originalQuantity");
+            item.put("itemId","preview-"+item.get("lineNo"));
+            item.put("originalRaw",required.stripTrailingZeros().toPlainString());
+            item.put("plannedRaw",item.get("originalRaw"));
+            item.put("usageRaw",Objects.toString(item.get("perUnitUsage"),""));
+            item.put("purchaseUnits",purchaseUnits(JsonUtils.toJsonString(item.get("purchaseUnits")),required));
+        }
+        return Map.of("items",items,"summary",summarize(items,Map.of(),Map.of(),Map.of()),"calculated",true,"calculationBasis",basis);
+    }
+
+    /** 单位精度同时影响备货分摊和试算依据。相同库存单位只读取一次。 */
+    private void applyInventoryPrecision(List<Map<String,Object>> items) {
+        var precisions=new HashMap<Long,Integer>();
+        for (var item:items) {
+            var unit=longValue(item.get("inventoryUnitId"));
+            if (unit!=null) item.put("unitPlaces",precisions.computeIfAbsent(unit,id->
+                jdbc.queryForObject("SELECT decimal_places FROM base_unit WHERE unit_id=?",Integer.class,id)));
+        }
+    }
+
+    // 订单、投产版本以及有序 BOM 明细（含规格和单位）共同约束临时行号。
+    private String calculationBasis(Map<String,Object> source,Long outputPlanId,Map<String,Object> output,List<Map<String,Object>> items) {
+        return DigestUtil.sha256Hex(JsonUtils.toJsonString(Arrays.asList(source.get("id"),source.get("revision"),
+            outputPlanId,output==null?null:output.get("revision"),items)));
+    }
+
+    private void assertCalculationBasis(String expected,Object current) {
+        if (!Objects.equals(expected,current))
+            throw new ServiceException("来源或 BOM 用料已变化，请重新选择来源并核对数量");
+    }
+
+    /** 预览和正式算料共用来源数量、BOM 就绪校验和用料明细生成。 */
+    private List<Map<String,Object>> calculateItems(Map<String,Object> source,Map<String,Object> document,Map<String,Object> output) {
+        var input=JsonUtils.parseObject(source.get("document").toString(),org.dromara.web.controller.CustomerOrderController.Input.class);
+        var calculated=materialCalculation.calculate(input,false,output==null?null:outputQuantities(output));
+        // 试算返回来源行键；用订单快照中的款式名称补充缺项，不依赖款式管理权限。
+        calculated=describeMissingBoms(calculated,document);
+        if (!"ready".equals(calculationStatus(calculated))) throw new ServiceException(calculationMessage(calculated));
+        var items=buildItems(calculated,document);
+        if (items.isEmpty()) throw new ServiceException("已审核 BOM 没有产生物料需求");
+        return items;
+    }
+
+    /** 按 PO 和来源行定位缺 BOM 的款式；多色码共用同一文案，汇总时自然去重。 */
+    static List<Map<String,Object>> describeMissingBoms(List<Map<String,Object>> calculated,Map<String,Object> document) {
+        var labels=new HashMap<String,String>();
+        for (var po:listOfMaps(document.get("pos"))) {
+            String number=Objects.toString(po.get("number"),"");
+            for (var line:listOfMaps(po.get("lines"))) {
+                String style=Objects.toString(line.get("styleName"),"").trim();
+                if (style.isBlank()) style="款式 ID "+Objects.toString(line.get("styleId"),"未知");
+                labels.put(number+"|"+Objects.toString(line.get("key"),""),style);
+            }
+        }
+        var result=new ArrayList<Map<String,Object>>();
+        for (var row:calculated) {
+            if (!"缺少已审核 BOM".equals(row.get("issue"))) { result.add(row); continue; }
+            String po=Objects.toString(row.get("po"),"");
+            String style=labels.getOrDefault(po+"|"+Objects.toString(row.get("lineKey"),""),"来源款式");
+            var described=new LinkedHashMap<>(row);
+            described.put("issue","PO "+po+" · "+style+" 缺少已审核 BOM，请先建立并审核对应款式 BOM");
+            result.add(described);
+        }
+        return result;
+    }
+
+    /** 投产草稿可先建立需求单，确认投产后才以正式数量生成需求明细。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Long ensureDraftForOutput(Long orderId, Long outputPlanId) {
+        var source=order(orderId,true);
+        if (!"approved".equals(source.get("status"))) throw new ServiceException("请选择已审核的客户订单");
+        assertOrderNotReversing(orderId);
+        var output=outputSource(outputPlanId,orderId,false);
+        var existing=jdbc.queryForList("""
+            SELECT id FROM biz_material_demand_plan WHERE output_plan_id=? AND status<>'cancelled' FOR UPDATE
+            """,Long.class,outputPlanId);
+        if (!existing.isEmpty()) return existing.getFirst();
+        String number=nextNumber();
+        Long actor=LoginHelper.getUserId();
+        var document=snapshot(source);
+        retainOutputPos(document,output);
+        Long id=jdbc.queryForObject("""
+            INSERT INTO biz_material_demand_plan
+                (order_id,output_plan_id,order_revision,plan_no,source_order_no,customer_id,document,created_by,updated_by)
+            VALUES (?,?,?,?,?,?,?::jsonb,?,?) RETURNING id
+            """,Long.class,orderId,outputPlanId,source.get("revision"),number,source.get("order_no"),source.get("customer_id"),
+            JsonUtils.toJsonString(document),actor,actor);
+        BusinessAudit.record("生成投产口径物料需求计划",id,"计划单号",Map.of(),Map.of("计划单号",number,"投产来源",outputPlanId));
+        return id;
+    }
+
+    private Map<String,Object> outputSource(Long outputPlanId,Long orderId,boolean requireConfirmed) {
+        var rows=jdbc.queryForList("""
+            SELECT revision,status,document::text AS document FROM biz_production_plan
+            WHERE id=? AND order_id=? AND deleted_at IS NULL AND status<>'cancelled'
+            """,outputPlanId,orderId);
+        if (rows.isEmpty()) throw new ServiceException("请选择同一订单的有效投产计划");
+        var output=rows.getFirst();
+        var document=JsonUtils.parseMap(output.get("document").toString());
+        if (requireConfirmed && !"confirmed".equals(output.get("status")) && document.get("outputConfirmedAt")==null)
+            throw new ServiceException("请先审核投产计划，再按该计划算料");
+        output.put("document",document);
+        return output;
+    }
+
+    private List<Map<String,Object>> outputGroups(Map<String,Object> output) {
+        var document=(Map<?,?>)output.get("document");
+        return document.containsKey("groups")?listOfMaps(document.get("groups")):List.of(JsonUtils.parseMap(JsonUtils.toJsonString(document)));
+    }
+
+    /** 单头只展示本次投产纳入的 PO，先用完整订单快照匹配规格，再缩小展示范围。 */
+    private void retainOutputPos(Map<String,Object> document,Map<String,Object> output) {
+        var included=new HashSet<>();
+        for (var group:outputGroups(output)) included.add(group.get("poNumber"));
+        document.put("pos",listOfMaps(document.get("pos")).stream().filter(po->included.contains(po.get("number"))).toList());
+    }
+
+    /** 同一 PO 规格出现在多个交付批次时，每一批的实际投产量独立进入需求明细。 */
+    private Map<OrderMaterialCalculation.SourceLine,List<OrderMaterialCalculation.DemandQuantity>> outputQuantities(Map<String,Object> output) {
+        var quantities=new LinkedHashMap<OrderMaterialCalculation.SourceLine,List<OrderMaterialCalculation.DemandQuantity>>();
+        for (var group:outputGroups(output)) {
+            String po=Objects.toString(group.get("poNumber"),"");
+            Integer batch=group.get("deliveryIndex") instanceof Number index?index.intValue():null;
+            var date=dateValue(group.get("dueDate"));
+            for (var line:listOfMaps(group.get("lines"))) {
+                if (!(line.get("production") instanceof Number production) || production.intValue()<=0) continue;
+                var key=new OrderMaterialCalculation.SourceLine(po,Objects.toString(line.get("lineKey"),""));
+                var quantity=new OrderMaterialCalculation.DemandQuantity(production.intValue(),batch,date==null?null:date.toLocalDate());
+                quantities.computeIfAbsent(key,ignored->new ArrayList<>()).add(quantity);
+            }
+        }
+        if (quantities.isEmpty()) throw new ServiceException("该投产计划没有可计算的投产数量");
+        return quantities;
+    }
+
+    private void replaceDraftCalculation(Long planId,String planNo,Map<String,Object> order,Map<String,Object> document,
+                                         List<Map<String,Object>> items,String calculationStatus,String calculationMessage,String action) {
+        int previousLineCount=activeItemsCount(planId);
+        replaceItems(planId,items);
         jdbc.update("""
             UPDATE biz_material_demand_plan SET order_revision=?,source_order_no=?,customer_id=?,document=?::jsonb,
                 calculation_status=?,calculation_message=?,revision=revision+1,updated_by=?,updated_at=now()
             WHERE id=? AND status='draft'
             """, order.get("revision"), order.get("order_no"), order.get("customer_id"),
             JsonUtils.toJsonString(document), calculationStatus, calculationMessage, LoginHelper.getUserId(), planId);
-        BusinessAudit.record("同步物料需求计划算料", planId, "计划单号",
-            Map.of("来源订单",Objects.toString(order.get("order_no"),""),"需求行数",previousLineCount),
-            Map.of("来源订单",Objects.toString(order.get("order_no"),""),"需求行数",items.size(),"算料状态",calculationStatus));
-        return planId;
+        // 保留单号供操作日志定位，同时只记录数量和状态的变化。
+        BusinessAudit.record(action, planId, "计划单号",
+            Map.of("计划单号",planNo,"来源订单",Objects.toString(order.get("order_no"),""),"需求行数",previousLineCount),
+            Map.of("计划单号",planNo,"来源订单",Objects.toString(order.get("order_no"),""),"需求行数",items.size(),"算料状态",calculationStatus));
     }
 
     /** 保存草稿明细的计划量并追加前后值调整历史。 / Save draft planned quantities and append immutable before-and-after adjustment history. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<String,Object> saveQuantities(Long planId, int revision, List<QuantityChange> changes, String reason) {
         var before = detail(planId, true);
+        return saveQuantities(planId,revision,changes,reason,before,null);
+    }
+
+    /** 数量和组设定在同一版本提交。手工改量保留当时的加备比例及取整快照。 */
+    private Map<String,Object> saveQuantities(Long planId,int revision,List<QuantityChange> changes,String reason,
+                                              Map<String,Object> before,BackupCalculation backup) {
         if (!"draft".equals(before.get("status"))) throw new ServiceException("只有草稿需求计划可以调整数量");
-        if (!"ready".equals(before.get("calculationStatus"))) throw new ServiceException("请先在来源订单完成完整算料，再调整需求计划");
+        if (!"ready".equals(before.get("calculationStatus"))) throw new ServiceException("请先在本单按订单算料，再调整需求数量");
         if (!Objects.equals(revision, before.get("revision"))) throw new ServiceException("计划版本已变化，请重新加载后再保存");
         if (changes == null || changes.isEmpty()) return before;
         String cleanReason = reason == null ? "" : reason.trim();
@@ -175,16 +404,356 @@ public class MaterialDemandPlanService {
                 """, planId, itemId, previous, next, cleanReason, LoginHelper.getUserId());
             changed.add(Map.of("明细", itemLabel(row), "原计划量", previous, "新计划量", next, "原因", cleanReason));
         }
-        if (changed.isEmpty()) return before;
+        var documentPatch=new LinkedHashMap<String,Object>();
+        var auditBefore=new LinkedHashMap<String,Object>();
+        var auditAfter=new LinkedHashMap<String,Object>(Map.of("计划单号",before.get("planNo"),"调整明细",changed,"原因",cleanReason));
+        if (backup!=null) {
+            // 即使数量碰巧一样（例如包装取整后相同），也保存新的设定比例并更新版本。
+            recordBackupChange(before,"backupRates","加备比例",backup.rates(),documentPatch,auditBefore,auditAfter);
+            recordBackupChange(before,"backupRounding","采购单位取整",backup.rounding(),documentPatch,auditBefore,auditAfter);
+            recordBackupChange(before,"backupSettings","物料加备设置",backup.settings(),documentPatch,auditBefore,auditAfter);
+        }
+        if (changed.isEmpty() && documentPatch.isEmpty()) return before;
+        // 只合并发生变化的组设定字段，保留来源和现有历史快照。
         int updated = jdbc.update("""
-            UPDATE biz_material_demand_plan SET revision=revision+1,updated_by=?,updated_at=now()
+            UPDATE biz_material_demand_plan SET revision=revision+1,updated_by=?,updated_at=now(),
+                document=document || ?::jsonb
             WHERE id=? AND revision=? AND status='draft'
-            """, LoginHelper.getUserId(), planId, revision);
+            """,LoginHelper.getUserId(),JsonUtils.toJsonString(documentPatch),planId,revision);
         if (updated != 1) throw new ServiceException("计划版本已变化，请重新加载后再保存");
         var after = detail(planId, false);
-        BusinessAudit.record("调整物料需求计划数量", planId, "计划单号", Map.of("调整明细",changed),
-            Map.of("计划单号",after.get("planNo"),"调整明细",changed,"原因",cleanReason));
+        BusinessAudit.record("调整物料需求计划数量",planId,"计划单号",auditBefore,auditAfter);
         return after;
+    }
+
+    private void recordBackupChange(Map<String,Object> before,String key,String label,Map<String,Object> value,
+                                    Map<String,Object> patch,Map<String,Object> auditBefore,Map<String,Object> auditAfter) {
+        var previous=storedBackupSettings(before,key);
+        if (value.equals(previous)) return;
+        patch.put(key,value);
+        auditBefore.put(label,previous);
+        auditAfter.put(label,value);
+    }
+
+    /** 汇总同值批量、行入口和分别填写比例共同复用组计算和版本校验。 */
+    public Map<String,Object> setBackup(Long id,Integer revision,BackupSetting setting) {
+        return setBackups(id,revision,List.of(setting));
+    }
+
+    /** 一次应用一批共用调整原因的物料组设置，整批使用同一版本。 */
+    public Map<String,Object> setBackups(Long id,Integer revision,List<BackupSetting> settings) {
+        if (settings==null || settings.isEmpty() || settings.stream().anyMatch(Objects::isNull))
+            throw new ServiceException("请选择要设定加备的物料");
+        var reason=settings.getFirst().reason();
+        if (settings.stream().anyMatch(setting->!Objects.equals(reason,setting.reason())))
+            throw new ServiceException("同一批加备设置须填写同一个调整原因");
+        var plan=detail(id,true);
+        requireReadyDraft(plan,revision);
+        var calculation=calculateBackups(plan,settings);
+        return saveQuantities(id,revision,calculation.quantities().entrySet().stream()
+            .map(entry->new QuantityChange(Long.valueOf(entry.getKey()),entry.getValue())).toList(),reason,plan,calculation);
+    }
+
+    private BackupCalculation calculateBackups(Map<String,Object> plan,List<BackupSetting> settings) {
+        // 旧单未记录设定比例时保持为空，不能从含取整或手改的实际加备量倒推。
+        var result=new BackupCalculation(new LinkedHashMap<>(),storedBackupSettings(plan,"backupRounding"),
+            storedBackupSettings(plan,"backupRates"),storedBackupSettings(plan,"backupSettings"));
+        if (settings!=null) for (var setting:settings) calculateBackup(plan,setting,result);
+        return result;
+    }
+
+    /** 试算与保存复用整组备货分摊规则，试算行键无需是已保存的主键。 */
+    private void calculateBackup(Map<String,Object> plan,BackupSetting setting,BackupCalculation result) {
+        var keys=setting.groupKeys();
+        var mode=setting.mode();
+        var reason=setting.reason();
+        if (keys==null || keys.isEmpty() || keys.stream().anyMatch(Objects::isNull) || new HashSet<>(keys).size()!=keys.size())
+            throw new ServiceException("请选择要设定备货的物料");
+        // 未勾选时整单只算备货。显式勾选时，取整范围必须属于本次备货范围。
+        var roundingKeys=roundingScope(setting);
+        if (!"fixed".equals(mode) && !"rate".equals(mode) && !"purchase".equals(mode)) throw new ServiceException("请选择有效的加备方式");
+        // 采购单位数量有物料专属换算关系，禁止将同一数值隐式套用到多组。
+        if ("purchase".equals(mode) && keys.size()!=1) throw new ServiceException("按采购单位加备请逐种物料设置");
+        if (reason==null || reason.trim().isEmpty() || reason.trim().length()>500) throw new ServiceException("请填写计划数量调整原因（最多500字）");
+        BigDecimal input=requirePreparationQuantity(setting.value(),"备货数值");
+        for (String key:keys) {
+            var group=demandGroup(plan,key);
+            var lines=listOfMaps(group.get("sources"));
+            var base=(BigDecimal)group.get("originalQuantity");
+            int scale=unitScale(lines.getFirst().get("unitPlaces"));
+            Map<String,Object> purchaseUnit=null;
+            BigDecimal backup;
+            if ("rate".equals(mode)) backup=base.multiply(input).movePointLeft(2).setScale(scale,RoundingMode.CEILING);
+            else if ("purchase".equals(mode)) {
+                Object unitId=setting.purchaseUnitsByGroup()==null?null:setting.purchaseUnitsByGroup().get(key);
+                if (unitId!=null && !(unitId instanceof String)) throw new ServiceException("采购单位 ID 必须以字符串传递");
+                purchaseUnit=selectFixedPurchaseUnit(group,(String)unitId);
+                backup=convertPurchaseBackup(input,purchaseUnit,scale);
+            } else backup=requireUnitScale(input,scale,"固定备货量");
+            // 在包装取整前保留真实加备量；取整差额和后续手工调整不可混为加备比例。
+            BigDecimal preparation=backup;
+            BigDecimal roundingIncrement=BigDecimal.ZERO;
+            // 整组重新设置时取代旧参数。固定加备没有设定比例，包装取整每次由人员选择。
+            if ("rate".equals(mode)) result.rates().put(key,input.toPlainString());
+            else result.rates().remove(key);
+            result.rounding().remove(key);
+            if (roundingKeys.contains(key)) {
+                var selectedUnitId=setting.purchaseUnitsByGroup()==null?null:setting.purchaseUnitsByGroup().get(key);
+                // 单位 ID 按原始 JSON 类型校验，避免长整型经过浏览器数值精度转换。
+                if (selectedUnitId!=null && !(selectedUnitId instanceof String))
+                    throw new ServiceException("采购单位 ID 必须以字符串传递");
+                var rounded=roundBackup(group,base.add(backup),scale,(String)selectedUnitId);
+                result.rounding().put(key,rounded);
+                roundingIncrement=new BigDecimal(rounded.get("increment"));
+                // 按整组计划需用量向上取整，折回库存单位后再分摊，防止每个 PO 都多进一包。
+                backup=new BigDecimal(rounded.get("roundedQuantity")).subtract(base);
+            }
+            if (base.signum()==0 && backup.signum()>0) throw new ServiceException("BOM 用量为零的物料请在来源明细单独调整");
+            // 保存加备方式、原始输入及取整结果；后续手工调整不会伪装成该设置的原始计算结果。
+            var savedSetting=new LinkedHashMap<String,Object>();
+            savedSetting.put("mode",mode);
+            savedSetting.put("value",input.toPlainString());
+            savedSetting.put("rounded",roundingKeys.contains(key));
+            savedSetting.put("baseQuantity",base.stripTrailingZeros().toPlainString());
+            savedSetting.put("preparationQuantity",preparation.stripTrailingZeros().toPlainString());
+            savedSetting.put("roundingIncrement",roundingIncrement.stripTrailingZeros().toPlainString());
+            savedSetting.put("resultQuantity",base.add(backup).stripTrailingZeros().toPlainString());
+            if (purchaseUnit!=null) {
+                savedSetting.put("purchaseUnitId",purchaseUnit.get("unitId"));
+                savedSetting.put("purchaseUnitName",purchaseUnit.get("unitName"));
+                savedSetting.put("purchaseFactor",purchaseUnit.get("inventoryFactor"));
+            }
+            if (result.rounding().get(key) instanceof Map<?,?> rounded) {
+                savedSetting.put("unitId",rounded.get("unitId"));
+                savedSetting.put("unitName",rounded.get("unitName"));
+            }
+            result.settings().put(key,savedSetting);
+            // 历史 BOM 可能含更细的小数，分摊时保留差额精度，最后一行收齐应分摊总量。
+            int allocationScale=Math.max(scale,backup.stripTrailingZeros().scale());
+            BigDecimal cumulative=BigDecimal.ZERO, allocated=BigDecimal.ZERO;
+            for (var line:lines) {
+                var original=(BigDecimal)line.get("originalQuantity");
+                cumulative=cumulative.add(original);
+                var throughLine=base.signum()==0?BigDecimal.ZERO:backup.multiply(cumulative).divide(base,allocationScale,RoundingMode.DOWN);
+                result.quantities().put(line.get("itemId").toString(),
+                    requirePreparationQuantity(original.add(throughLine.subtract(allocated)),"计划需用量"));
+                allocated=throughLine;
+            }
+        }
+    }
+
+    /** 空取整范围表示全部按普通备货。旧调用省略取整范围时，仍按它明确勾选的整批处理。 */
+    static Set<String> roundingScope(BackupSetting setting) {
+        if (!Boolean.TRUE.equals(setting.roundToPurchaseUnit())) return Set.of();
+        var keys=setting.roundingGroupKeys()==null?setting.groupKeys():setting.roundingGroupKeys();
+        var scope=new HashSet<>(keys);
+        if (scope.contains(null) || scope.size()!=keys.size() || !new HashSet<>(setting.groupKeys()).containsAll(scope))
+            throw new ServiceException("取整范围必须是本次备货选中的物料组");
+        return scope;
+    }
+
+    /** 取整选项仅对确定的固定换算采购单位开放；多个可选单位时由计划员明确选择。 */
+    Map<String,String> roundBackup(Map<String,Object> group,BigDecimal required,int scale,String selectedUnitId) {
+        String label=Objects.toString(group.get("materialCode"),"")+" "+Objects.toString(group.get("materialName"),"");
+        var unit=selectFixedPurchaseUnit(group,selectedUnitId);
+        BigDecimal factor=new BigDecimal(unit.get("inventoryFactor").toString());
+        BigDecimal packageQuantity=required.divide(factor,0,RoundingMode.CEILING);
+        BigDecimal rounded=packageQuantity.multiply(factor);
+        // 如果整包装折回库存量不能无损表示，提示核对单位精度，避免把一包拆出小数差。
+        requireUnitScale(rounded,scale,label+" 取整后的库存数量");
+        return Map.of("unitId",unit.get("unitId").toString(),"unitName",unit.get("unitName").toString(),
+            "purchaseQuantity",packageQuantity.toPlainString(),"roundedQuantity",rounded.stripTrailingZeros().toPlainString(),
+            "increment",rounded.subtract(required).stripTrailingZeros().toPlainString());
+    }
+
+    /** 同一物料组共用的固定换算单位由服务端核验，不能信任客户端提供的系数。 */
+    private Map<String,Object> selectFixedPurchaseUnit(Map<String,Object> group,String selectedUnitId) {
+        var candidates=listOfMaps(group.get("roundingUnits"));
+        String label=Objects.toString(group.get("materialCode"),"")+" "+Objects.toString(group.get("materialName"),"");
+        if (candidates.isEmpty()) throw new ServiceException(label+" 没有固定换算采购单位");
+        return selectedUnitId==null && candidates.size()==1?candidates.getFirst():candidates.stream()
+            .filter(candidate->Objects.equals(selectedUnitId,candidate.get("unitId"))).findFirst()
+            .orElseThrow(()->new ServiceException("请选择 "+label+" 的固定换算采购单位"));
+    }
+
+    private int parsePurchaseUnitScale(Object value) {
+        if (value==null || value.toString().isBlank()) return 8; // 历史快照未记录单位精度时，仍由库存单位精度校验最终换算值。
+        try { return Math.clamp(Integer.parseInt(value.toString()),0,8); }
+        catch (NumberFormatException error) { throw new ServiceException("采购单位精度无效，请核对物料档案"); }
+    }
+
+    /** 固定换算精确折回库存单位；任一单位精度不足时拒绝，绝不静默取整。 */
+    BigDecimal convertPurchaseBackup(BigDecimal input,Map<String,Object> unit,int inventoryScale) {
+        requireUnitScale(input,parsePurchaseUnitScale(unit.get("unitPlaces")),"采购单位加备量");
+        BigDecimal factor=decimal(unit.get("inventoryFactor"),BigDecimal.ZERO);
+        if (factor.signum()<=0) throw new ServiceException("采购单位缺少有效的固定换算关系");
+        var result=requirePreparationQuantity(input.multiply(factor),"换算后的加备量");
+        return requireUnitScale(result,inventoryScale,"换算后的库存单位加备量");
+    }
+
+    private record BackupCalculation(Map<String,BigDecimal> quantities,Map<String,Object> rounding,Map<String,Object> rates,Map<String,Object> settings) {}
+    public record BackupSetting(List<String> groupKeys,String mode,BigDecimal value,String reason,
+                                Boolean roundToPurchaseUnit,Map<String,Object> purchaseUnitsByGroup,List<String> roundingGroupKeys) {}
+    // 预览行号仅用于本次算料，正式主键仍由数据库生成。
+    public record PreviewQuantityChange(Integer lineNo,BigDecimal plannedQuantity) {}
+    public record Preparation(List<BackupSetting> backups,String calculationBasis,List<PreviewQuantityChange> items,String reason,String remark,Map<String,Object> manualTotalUnits) {}
+
+    /** 仅首次编制允许原因留空；审计用明确的系统说明，不伪装成用户填写。 */
+    static String initialReason(String reason,String fallback) {
+        return reason==null || reason.isBlank()?fallback:reason.trim();
+    }
+
+    private List<BackupSetting> initialBackups(List<BackupSetting> settings) {
+        if (settings==null) return List.of();
+        return settings.stream().map(setting->new BackupSetting(setting.groupKeys(),setting.mode(),setting.value(),
+            initialReason(setting.reason(),"首次编制：设置加备"),setting.roundToPurchaseUnit(),setting.purchaseUnitsByGroup(),setting.roundingGroupKeys())).toList();
+    }
+
+    /** 试算仅用内存明细应用组设定，界面反复选择或退出时都不会建单。 */
+    public Map<String,Object> previewPreparation(Long orderId,Long outputPlanId,Preparation request) {
+        var preview=new LinkedHashMap<>(previewCalculation(orderId,outputPlanId));
+        if (request.calculationBasis()!=null)
+            assertCalculationBasis(request.calculationBasis(),preview.get("calculationBasis"));
+        var calculation=calculateBackups(preview,initialBackups(request.backups()));
+        var items=listOfMaps(preview.get("items"));
+        for (var item:items) {
+            var quantity=calculation.quantities().get(item.get("itemId"));
+            if (quantity==null) continue;
+            item.put("plannedQuantity",quantity);
+            item.put("plannedRaw",quantity.toPlainString());
+            item.put("purchaseUnits",purchaseUnits(JsonUtils.toJsonString(item.get("purchaseUnits")),quantity));
+        }
+        var summary=summarize(items,calculation.rounding(),calculation.rates(),calculation.settings());
+        preview.put("items",items);
+        preview.put("summary",summary);
+        return preview;
+    }
+
+    /** 先应用整组备货，再用手工值覆盖指定来源行。沿用草稿的精度校验、修订和逐笔审计。 */
+    public Map<String,Object> applyPreparation(Long id,Map<String,Object> plan,Preparation request) {
+        if (request.backups()!=null) {
+            // 连续同原因的设置一次写入，保留不同原因及重叠设置的原顺序。
+            var settings=initialBackups(request.backups());
+            int start=0;
+            while (start<settings.size()) {
+                var setting=settings.get(start);
+                int end=start+1;
+                if (setting.groupKeys()!=null) {
+                    var included=new HashSet<>(setting.groupKeys());
+                    while (end<settings.size()) {
+                        var next=settings.get(end);
+                        if (!Objects.equals(setting.reason(),next.reason()) || next.groupKeys()==null
+                            || !Collections.disjoint(included,next.groupKeys())) break;
+                        included.addAll(next.groupKeys());
+                        end++;
+                    }
+                }
+                plan=setBackups(id,(Integer)plan.get("revision"),settings.subList(start,end));
+                start=end;
+            }
+        }
+        if (request.items()!=null && !request.items().isEmpty()) {
+            // 算料依据已验证，正式行号此时可安全映射到明细主键。重复主键仍由保存调整统一拒绝。
+            var itemIds=new HashMap<Integer,Long>();
+            for (var item:listOfMaps(plan.get("items")))
+                itemIds.put((Integer)item.get("lineNo"),Long.valueOf(item.get("itemId").toString()));
+            var changes=new ArrayList<QuantityChange>();
+            for (var change:request.items()) {
+                Long itemId=change==null?null:itemIds.get(change.lineNo());
+                if (itemId==null) throw new ServiceException("预览的需求明细已变化，请重新选择来源");
+                changes.add(new QuantityChange(itemId,change.plannedQuantity()));
+            }
+            plan=saveQuantities(id,(Integer)plan.get("revision"),changes,initialReason(request.reason(),"首次编制：调整需求数量"));
+        }
+        return plan;
+    }
+
+    /** 需求单备注独立于客户订单备注，按草稿状态、修订号及权限调用边界保存并记录审计。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String,Object> saveRemark(Long id,int revision,String remark) {
+        var before=detail(id,true);
+        if (!"draft".equals(before.get("status"))) throw new ServiceException("只有草稿需求计划可以修改备注");
+        if (!Objects.equals(revision,before.get("revision"))) throw new ServiceException("计划版本已变化，请重新加载后再保存");
+        if (remark==null) throw new ServiceException("备注不能为空值，请使用空字符串清空");
+        String clean=remark.trim();
+        if (clean.length()>500) throw new ServiceException("备注最多500字");
+        String old=before.get("document") instanceof Map<?,?> doc ? Objects.toString(doc.get("demandRemark"),"") : "";
+        if (old.equals(clean)) return before;
+        int updated=jdbc.update("""
+            UPDATE biz_material_demand_plan SET document=jsonb_set(document,'{demandRemark}',to_jsonb(?::text),true),
+                updated_by=?,updated_at=now(),revision=revision+1 WHERE id=? AND revision=? AND status='draft'
+            """,clean,LoginHelper.getUserId(),id,revision);
+        if (updated!=1) throw new ServiceException("计划版本已变化，请重新加载后再保存");
+        BusinessAudit.record("修改物料需求计划备注",id,"计划单号",Map.of("计划单号",before.get("planNo"),"备注",old),Map.of("计划单号",before.get("planNo"),"备注",clean));
+        return detail(id,false);
+    }
+
+    /** 按需求物料组保存人员选定的采购单位；只接受当前快照中共同有效的固定换算单位。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String,Object> saveManualTotalUnits(Long id,int revision,Map<String,Object> selections) {
+        var before=detail(id,true);
+        if (!"draft".equals(before.get("status"))) throw new ServiceException("只有草稿需求计划可以修改采购单位选择");
+        if (!Objects.equals(revision,before.get("revision"))) throw new ServiceException("计划版本已变化，请重新加载后再保存");
+        if (selections==null) return before;
+        var checked=new LinkedHashMap<String,Object>();
+        for(var entry:selections.entrySet()) {
+            if (!(entry.getValue() instanceof String unitId) || !unitId.matches("[0-9]{1,19}"))
+                throw new ServiceException("采购单位 ID 必须以十进制字符串传递");
+            var group=demandGroup(before,entry.getKey());
+            selectFixedPurchaseUnit(group,unitId);
+            checked.put(entry.getKey(),unitId);
+        }
+        var old=storedBackupSettings(before,"manualTotalUnits");
+        if(old.equals(checked)) return before;
+        int updated=jdbc.update("""
+            UPDATE biz_material_demand_plan SET document=jsonb_set(document,'{manualTotalUnits}',?::jsonb,true),
+                updated_by=?,updated_at=now(),revision=revision+1 WHERE id=? AND revision=? AND status='draft'
+            """,JsonUtils.toJsonString(checked),LoginHelper.getUserId(),id,revision);
+        if(updated!=1) throw new ServiceException("计划版本已变化，请重新加载后再保存");
+        BusinessAudit.record("调整物料需求计划采购单位",id,"计划单号",Map.of("计划单号",before.get("planNo"),"单位选择",old),Map.of("计划单号",before.get("planNo"),"单位选择",checked));
+        return detail(id,false);
+    }
+
+    private Map<String,Object> demandGroup(Map<String,Object> plan,String key) {
+        return listOfMaps(plan.get("summary")).stream().filter(group->Objects.equals(key,group.get("key")))
+            .findFirst().orElseThrow(()->new ServiceException("需求物料已变化，请刷新后重新选择"));
+    }
+
+    private void requireReadyDraft(Map<String,Object> plan,Integer revision) {
+        if (revision==null || !revision.equals(plan.get("revision"))) throw new ServiceException("计划版本已变化，请重新加载后再保存");
+        if (!"draft".equals(plan.get("status")) || !"ready".equals(plan.get("calculationStatus")))
+            throw new ServiceException("仅已算料的草稿可以设置备货量");
+    }
+
+    private BigDecimal requirePreparationQuantity(BigDecimal value,String name) {
+        if (value==null) throw new ServiceException("请填写"+name);
+        var decimal=value.stripTrailingZeros();
+        if (decimal.signum()<0 || decimal.scale()>8 || (long)decimal.precision()-decimal.scale()>16)
+            throw new ServiceException(name+"必须为非负数，整数最多16位，小数最多8位");
+        return decimal;
+    }
+
+    private int unitScale(Object value) {
+        return value instanceof Number precision?Math.clamp(precision.intValue(),0,8):8;
+    }
+
+    private BigDecimal requireUnitScale(BigDecimal value,int scale,String name) {
+        if (value.stripTrailingZeros().scale()>scale) throw new ServiceException(name+"最多允许"+scale+"位小数");
+        return value;
+    }
+
+    // 旧单据可能有采购安排快照，重建需求快照时保留原记录供历史追溯。
+    private void preserveLegacyPurchase(Map<?,?> previous,Map<String,Object> document) {
+        for (String key:List.of("purchasePreparation","purchaseCalculationRevision"))
+            if (previous.containsKey(key)) document.put(key,previous.get(key));
+    }
+
+    /** 组设定快照保存在计划原有 JSON 文档中，旧单未设置时按空处理。 */
+    private Map<String,Object> storedBackupSettings(Map<String,Object> plan,String key) {
+        var copy=new LinkedHashMap<String,Object>();
+        if (plan.get("document") instanceof Map<?,?> document && document.get(key) instanceof Map<?,?> saved)
+            saved.forEach((group,value)->copy.put(group.toString(),value));
+        return copy;
     }
 
     /** 查询需求计划和其结构化明细，统一回传汇总及调整历史。 / Load a plan with structured lines, grouped totals and quantity adjustment history. */
@@ -194,21 +763,27 @@ public class MaterialDemandPlanService {
         var plans = jdbc.queryForList("""
             SELECT p.id::text AS id,p.plan_no AS "planNo",p.order_id::text AS "orderId",p.order_revision AS "orderRevision",
                    p.source_order_no AS "sourceOrderNo",p.customer_id::text AS "customerId",p.status,
+                   p.output_plan_id::text AS "outputPlanId",CASE WHEN output.plan_no LIKE 'PP%' THEN 'TP'||substr(output.plan_no,3)
+                       WHEN output.plan_no IS NOT NULL THEN 'TP-'||output.plan_no END AS "outputNo",
                    p.calculation_status AS "calculationStatus",p.calculation_message AS "calculationMessage",p.revision,p.workflow_instance_id::text AS "workflowInstanceId",
                    p.created_by::text AS "createdBy",COALESCE(creator.nick_name,creator.user_name) AS "createdByName",
                    p.updated_by::text AS "updatedBy",COALESCE(editor.nick_name,editor.user_name) AS "updatedByName",p.submitted_by::text AS "submittedBy",
                    p.approved_by::text AS "approvedBy",p.approved_at AS "approvedAt",p.cancel_reason AS "cancelReason",
                    p.review_note AS "reviewNote",p.created_at AS "createdAt",p.updated_at AS "updatedAt",p.document::text AS document
             FROM biz_material_demand_plan p
+            LEFT JOIN biz_production_plan output ON output.id=p.output_plan_id
             LEFT JOIN sys_user creator ON creator.user_id=p.created_by
             LEFT JOIN sys_user editor ON editor.user_id=p.updated_by
-            WHERE p.id=?
+            WHERE p.id=? AND p.deleted_at IS NULL
             """ + lockClause, planId);
         if (plans.isEmpty()) throw new ServiceException("物料需求计划不存在");
         var plan = new LinkedHashMap<String,Object>(plans.getFirst());
-        plan.put("document", JsonUtils.parseMap(Objects.toString(plan.get("document"),"{}")));
+        var document=new LinkedHashMap<>(JsonUtils.parseMap(Objects.toString(plan.get("document"),"{}")));
+        // 历史原始快照保存在数据库。接口只返回已经过分类授权的结构化明细。
+        plan.put("legacyImported",document.remove("legacyDemand")!=null);
+        plan.put("document",document);
         var itemRows = jdbc.queryForList("""
-            SELECT item_id::text AS "itemId",plan_id::text AS "planId",line_no AS "lineNo",po_number AS "poNumber",po_due_date AS "poDueDate",
+            SELECT item_id::text AS "itemId",plan_id::text AS "planId",line_no AS "lineNo",po_number AS "poNumber",po_due_date AS "poDueDate",delivery_index AS "deliveryIndex",
                    supply_mode AS "supplyMode",source_line_key AS "sourceLineKey",source_style_id::text AS "sourceStyleId",
                    source_style_code AS "sourceStyleCode",source_style_name AS "sourceStyleName",set_spec_id::text AS "setSpecId",
                    set_spec_name AS "setSpecName",child_style_id::text AS "childStyleId",child_style_code AS "childStyleCode",
@@ -232,7 +807,7 @@ public class MaterialDemandPlanService {
             items.add(item);
         }
         plan.put("items",items);
-        plan.put("summary",summarize(items));
+        plan.put("summary",summarize(items,storedBackupSettings(plan,"backupRounding"),storedBackupSettings(plan,"backupRates"),storedBackupSettings(plan,"backupSettings")));
         var reversalHistory=jdbc.queryForList("""
             SELECT r.instance_id::text AS "instanceId",r.reason,r.state,r.result_message AS "resultMessage",
                    r.requested_by::text AS "requestedBy",COALESCE(u.nick_name,u.user_name) AS "requestedByName",
@@ -257,8 +832,8 @@ public class MaterialDemandPlanService {
         return plan;
     }
 
-    /** 列出计划草稿可补生成的已审核订单，供部署前历史订单补建计划。 / List approved orders without a plan so existing records can be backfilled after rollout. */
-    public List<Map<String,Object>> eligibleOrders(String keyword) {
+    /** 投产方式在订单选择前检查可用来源，与下一步筛选一致，草稿仍可用于新建需求草稿。 */
+    public List<Map<String,Object>> eligibleOrders(String keyword,boolean includeExisting,boolean requireActiveOutput) {
         String query = keyword == null ? "" : keyword.trim();
         return jdbc.queryForList("""
             SELECT o.id::text AS "orderId",o.order_no AS "orderNo",o.customer_id::text AS "customerId",
@@ -268,11 +843,13 @@ public class MaterialDemandPlanService {
             FROM biz_customer_order o
             WHERE o.status='approved'
               AND (?='' OR o.order_no ILIKE ? OR o.document::text ILIKE ?)
-              AND NOT EXISTS(SELECT 1 FROM biz_material_demand_plan p WHERE p.order_id=o.id AND p.status<>'cancelled')
+              AND (? OR NOT EXISTS(SELECT 1 FROM biz_material_demand_plan p WHERE p.order_id=o.id AND p.output_plan_id IS NULL AND p.status<>'cancelled'))
+              AND (NOT ? OR EXISTS(SELECT 1 FROM biz_production_plan output
+                  WHERE output.order_id=o.id AND output.deleted_at IS NULL AND output.status<>'cancelled'))
               AND NOT EXISTS(SELECT 1 FROM biz_document_reversal_request r WHERE r.business_type='customer_order_unapprove'
                   AND r.business_id=o.id AND r.state='pending')
             ORDER BY o.updated_at DESC,o.id DESC LIMIT 200
-            """,query,"%"+query+"%","%"+query+"%");
+            """,query,"%"+query+"%","%"+query+"%",includeExisting,requireActiveOutput);
     }
 
     /** 从已保存订单快照构造主单，只有完整算料快照会展开为需求明细。 / Build the plan header from the saved order and materialize lines only from a complete saved demand snapshot. */
@@ -314,17 +891,15 @@ public class MaterialDemandPlanService {
         throw new ServiceException("无可用的物料需求计划单号");
     }
 
-    /** 锁定来源订单并解析 JSON 快照，防止审核回调与订单编辑并发改写来源。 / Lock and decode the source order to prevent concurrent changes during generation. */
+    /** 锁定来源订单，保留抬头和算料结果的 JSON 文本供生成或同步时分别解析。 */
     private Map<String,Object> order(Long orderId, boolean lock) {
         var rows=jdbc.queryForList("""
             SELECT id,order_no,customer_id,status,revision,created_by,sales_id,follower_id,
                    document::text AS document,demand::text AS demand FROM biz_customer_order WHERE id=?
             """+(lock?" FOR UPDATE":""),orderId);
         if(rows.isEmpty())throw new ServiceException("来源客户订单不存在");
-        var row=new LinkedHashMap<String,Object>(rows.getFirst());
-        row.put("document",JsonUtils.parseMap(Objects.toString(row.get("document"),"{}")));
-        row.put("demand",demands(row.get("demand")));
-        return row;
+        // 下游按各字段的结构解析一次，避免把 Map 或 List 的 Java 字符串当作 JSON 再解析。
+        return rows.getFirst();
     }
 
     /** 反审核审批期间禁止补建或重新同步需求计划，避免上游撤销请求与下游计划并发。 / Block plan creation or synchronization while its source order reversal is pending. */
@@ -338,8 +913,7 @@ public class MaterialDemandPlanService {
 
     /** 将订单抬头信息保留为只读快照，供列表、审批和历史计划回查。 / Preserve order header and PO data as a read-only snapshot for list, approval and historical review. */
     private Map<String,Object> snapshot(Map<String,Object> order) {
-        // 来源查询将 JSONB 显式转为文本，统一通过项目 JSON 工具解析，避免未经校验的泛型强转。
-        // The source query selects JSONB as text; parse it with the shared JSON utility instead of an unchecked cast.
+        // 将查询返回的订单抬头 JSON 文本解析为计划快照的基础字段。
         var source = JsonUtils.parseMap(Objects.toString(order.get("document"), "{}"));
         var result=new LinkedHashMap<String,Object>(source);
         result.put("orderId",Objects.toString(order.get("id"),""));
@@ -368,7 +942,7 @@ public class MaterialDemandPlanService {
 
     /** 将订单算料的不完整原因压成主单提示，避免计划人员面对只有状态但没有原因的空明细。 / Preserve actionable calculation blockers on the plan header for users who cannot infer why no rows were created. */
     private String calculationMessage(List<Map<String,Object>> source) {
-        if (source == null || source.isEmpty()) return "来源订单尚未保存算料结果";
+        if (source == null || source.isEmpty()) return "本单还没有算料明细";
         var messages = new LinkedHashSet<String>();
         for (var row : source) {
             Object issue = row.get("issue");
@@ -408,7 +982,8 @@ public class MaterialDemandPlanService {
                 String styleId=Objects.toString(orderLine.get("styleId"),"");
                 String styleLabel=Objects.toString(orderLine.get("styleName"),"");
                 String[] sourceStyle=splitStyleLabel(styleLabel);
-                row.put("lineNo",++lineNo);row.put("poNumber",poNo);row.put("poDueDate",dateValue(po.get("due")));
+                row.put("lineNo",++lineNo);row.put("poNumber",poNo);row.put("deliveryIndex",source.get("deliveryIndex"));
+                row.put("poDueDate",dateValue(source.getOrDefault("sourceDueDate",po.get("due"))));
                 row.put("supplyMode",supply(detail.get("supply"),po,orderDocument));
                 row.put("sourceLineKey",lineKey);row.put("sourceStyleId",longValue(styleId));row.put("sourceStyleCode",sourceStyle[0]);row.put("sourceStyleName",sourceStyle[1]);
                 row.put("setSpecId",longValue(orderLine.get("setSpecId")));
@@ -416,7 +991,7 @@ public class MaterialDemandPlanService {
                 row.put("childStyleId",null);row.put("childStyleCode","");row.put("childStyleName","");
                 row.put("colorId",longValue(orderLine.get("colorId")));row.put("colorName",lookupName(colorCache,"color:"+Objects.toString(orderLine.get("colorId"),""),"SELECT color_name FROM base_color WHERE color_id=?",orderLine.get("colorId")));
                 row.put("sizeId",longValue(orderLine.get("sizeId")));row.put("sizeName",lookupName(sizeCache,"size:"+Objects.toString(orderLine.get("sizeId"),""),"SELECT name FROM sys_size WHERE id=?",orderLine.get("sizeId")));
-                BigDecimal ordered=decimal(orderLine.get("quantity"),BigDecimal.ZERO);
+                BigDecimal ordered=decimal(source.getOrDefault("calculationQuantity",orderLine.get("quantity")),BigDecimal.ZERO);
                 String part=Objects.toString(detail.get("part"),"");
                 if(orderLine.get("configuration") instanceof Collection<?> config){
                     boolean shared="整套共用".equals(part);
@@ -475,7 +1050,7 @@ public class MaterialDemandPlanService {
     private List<Map<String,Object>> demandListSafe(List<Map<String,Object>> source) { return source == null ? List.of() : source; }
 
     /** 从 JSON 数组中提取对象行并复制为可写 Map，忽略非对象值。 / Copy JSON object entries into mutable maps and ignore unexpected scalar entries. */
-    private List<Map<String,Object>> listOfMaps(Object value) {
+    private static List<Map<String,Object>> listOfMaps(Object value) {
         if (!(value instanceof Collection<?> collection)) return List.of();
         var result = new ArrayList<Map<String,Object>>();
         for (Object item : collection) if (item instanceof Map<?,?> raw) {
@@ -501,8 +1076,17 @@ public class MaterialDemandPlanService {
     /** 查询款式子件的编码/名称快照，供套装需求明细追溯子款。 / Resolve a set component style snapshot for child-specific demand lines. */
     private Map<String,String> styleSnapshot(String childId){if(childId==null||childId.isBlank())return Map.of();var rows=jdbc.queryForList("SELECT internal_code,style_name FROM rd_style WHERE style_id=?",Long.valueOf(childId));if(rows.isEmpty())return Map.of();String code=Objects.toString(rows.getFirst().get("internal_code"),"");String name=Objects.toString(rows.getFirst().get("style_name"),"");return Map.of("code",code,"name",name,"label",code+" · "+name);}
 
-    /** 查询物料编码及分类快照；需求计划仍保留物料分类人员范围检查所需的分类主键。 / Resolve material code and category snapshots for traceability and server-side category-scope checks. */
-    private Map<String,Object> materialSnapshot(String materialId){if(materialId==null||materialId.isBlank())return Map.of();var rows=jdbc.queryForList("SELECT m.material_code AS \"materialCode\",m.material_name AS \"materialName\",m.category_id::text AS \"categoryId\",c.category_name AS \"categoryName\" FROM inv_material m LEFT JOIN base_category c ON c.category_id=m.category_id WHERE m.material_id=? AND m.del_flag='0'",Long.valueOf(materialId));return rows.isEmpty()?Map.of():rows.getFirst();}
+    /** 查询物料编码及分类快照；保留数值型分类主键用于明细写入及人员分类范围检查。 */
+    private Map<String,Object> materialSnapshot(String materialId) {
+        if (materialId == null || materialId.isBlank()) return Map.of();
+        var rows = jdbc.queryForList("""
+            SELECT m.material_code AS "materialCode", m.material_name AS "materialName",
+                   m.category_id AS "categoryId", c.category_name AS "categoryName"
+            FROM inv_material m LEFT JOIN base_category c ON c.category_id=m.category_id
+            WHERE m.material_id=? AND m.del_flag='0'
+            """, Long.valueOf(materialId));
+        return rows.isEmpty() ? Map.of() : rows.getFirst();
+    }
 
     /** 从缓存或数据库解析只读名称快照，缓存键按业务 ID 隔离。 / Resolve a display snapshot through an ID-keyed cache to avoid repeated reference queries. */
     private <T> String lookupName(Map<String,String> cache,String key,String query,Object id){if(id==null||id.toString().isBlank())return "";return cache.computeIfAbsent(key,k->{Object parameter=id instanceof Number?id:Long.valueOf(id.toString());var values=jdbc.queryForList(query,String.class,parameter);return values.isEmpty()?"":values.getFirst();});}
@@ -516,8 +1100,8 @@ public class MaterialDemandPlanService {
             source_style_id,source_style_code,source_style_name,set_spec_id,set_spec_name,child_style_id,child_style_code,child_style_name,
             color_id,color_name,size_id,size_name,order_quantity,bom_id,bom_version,usage_type,part_name,material_id,material_code,
             material_name,category_id,category_name,material_variant_id,material_spec,material_color_id,material_color_name,
-            inventory_unit_id,inventory_unit_name,per_unit_usage,original_quantity,planned_quantity,purchase_units,sort_order)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?)
+            inventory_unit_id,inventory_unit_name,per_unit_usage,original_quantity,planned_quantity,purchase_units,sort_order,delivery_index)
+        VALUES (?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?::jsonb,?,?)
         """,planId,row.get("lineNo"),row.get("poNumber"),row.get("poDueDate"),row.get("supplyMode"),row.get("sourceLineKey"),
         row.get("sourceStyleId"),row.get("sourceStyleCode"),row.get("sourceStyleName"),row.get("setSpecId"),row.get("setSpecName"),
         row.get("childStyleId"),row.get("childStyleCode"),row.get("childStyleName"),row.get("colorId"),row.get("colorName"),
@@ -525,13 +1109,13 @@ public class MaterialDemandPlanService {
         row.get("partName"),row.get("materialId"),row.get("materialCode"),row.get("materialName"),row.get("categoryId"),
         row.get("categoryName"),row.get("materialVariantId"),row.get("materialSpec"),row.get("materialColorId"),row.get("materialColorName"),
         row.get("inventoryUnitId"),row.get("inventoryUnitName"),row.get("perUnitUsage"),row.get("originalQuantity"),row.get("plannedQuantity"),
-        JsonUtils.toJsonString(row.get("purchaseUnits")),row.get("sortOrder"));}
+        JsonUtils.toJsonString(row.get("purchaseUnits")),row.get("sortOrder"),row.get("deliveryIndex"));}
 
     /** 读取同步前的明细行数，用于审计计划重算前后的变化规模。 / Count existing lines before synchronization so the audit records the before-and-after scope. */
     private int activeItemsCount(Long planId){Integer count=jdbc.queryForObject("SELECT count(*) FROM biz_material_demand_plan_item WHERE plan_id=?",Integer.class,planId);return count==null?0:count;}
 
     /** 按物料档案/规格/颜色/供料方式汇总，同时保留订单 PO 色码来源子行。 / Aggregate by material variant, color, supply mode and unit while retaining each PO and style-color-size source. */
-    private List<Map<String,Object>> summarize(List<Map<String,Object>> items){
+    private List<Map<String,Object>> summarize(List<Map<String,Object>> items,Map<String,Object> rounding,Map<String,Object> rates,Map<String,Object> settings){
         var groups = new LinkedHashMap<String,Map<String,Object>>();
         var sourcesByGroup = new LinkedHashMap<String,List<Map<String,Object>>>();
         for (var item : items) {
@@ -568,8 +1152,40 @@ public class MaterialDemandPlanService {
                 .add(new BigDecimal(item.get("plannedQuantity").toString())));
             sourcesByGroup.computeIfAbsent(key, ignored -> new ArrayList<>()).add(item);
         }
-        groups.forEach((key, group) -> group.put("sources", sourcesByGroup.getOrDefault(key, List.of())));
+        groups.forEach((key, group) -> {
+            var sources=sourcesByGroup.get(key);
+            group.put("sources",sources);
+            group.put("roundingUnits",roundingUnits(sources));
+            if (rates.get(key) instanceof String rate) group.put("backupRate",rate);
+            if (settings.get(key) instanceof Map<?,?> setting) group.put("backupSetting",setting);
+            // 手工改量导致整组总量变化时不展示原包装建议，已保存的快照仍可追溯。
+            if (rounding.get(key) instanceof Map<?,?> result &&
+                decimal(result.get("roundedQuantity"),BigDecimal.valueOf(-1)).compareTo((BigDecimal)group.get("plannedQuantity"))==0)
+                group.put("backupRounding",result);
+        });
         return new ArrayList<>(groups.values());
+    }
+
+    /** 只有每条来源行均配置同一固定换算系数的采购单位，才可给整组使用。 */
+    private List<Map<String,String>> roundingUnits(List<Map<String,Object>> sources) {
+        var common=new LinkedHashMap<String,Map<String,String>>();
+        for (int index=0;index<sources.size();index++) {
+            var fixed=new LinkedHashMap<String,Map<String,String>>();
+            for (var unit:listOfMaps(sources.get(index).get("purchaseUnits"))) {
+                var id=Objects.toString(unit.get("unitId"),"");
+                var factor=decimal(unit.get("inventoryFactor"),BigDecimal.ZERO);
+                if (!id.isBlank() && "FIXED".equalsIgnoreCase(Objects.toString(unit.get("mode"),"")) && factor.signum()>0)
+                    fixed.put(id,Map.of("unitId",id,"unitName",Objects.toString(unit.get("unitName"),id),
+                        "inventoryFactor",factor.stripTrailingZeros().toPlainString(),"unitPlaces",Objects.toString(unit.get("unitPlaces"),"")));
+            }
+            if (index==0) common.putAll(fixed);
+            else common.entrySet().removeIf(entry->{
+                var unit=fixed.get(entry.getKey());
+                return unit==null || !unit.get("inventoryFactor").equals(entry.getValue().get("inventoryFactor")) || !unit.get("unitPlaces").equals(entry.getValue().get("unitPlaces"));
+            });
+            if (common.isEmpty()) break;
+        }
+        return List.copyOf(common.values());
     }
 
     /** 生成无分隔符碰撞的汇总维度键；该键仅供结果展开状态使用，不是业务主键。 / Build a collision-safe grouping key used only for UI expansion, never as a business ID. */

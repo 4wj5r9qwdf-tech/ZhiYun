@@ -1,0 +1,130 @@
+/*
+ * 文件用途：订单及订单口径需求单共用的 BOM 算料。
+ * 文件版本：1.0.0
+ * 功能目的：从已审核 BOM 和订单规格生成用量、供料及采购单位参考。
+ * 设计及实现：只计算并返回快照，订单与需求计划各自决定是否保存及执行审批。
+ * 关键约束：缺少 BOM 或规格仅返回缺项；严格模式阻止不完整用量。查询不写订单或库存。
+ * 依赖与引用：StyleBomController；Docs/功能任务/ZY-ERP-20261117-物料需求计划.md
+ * 初始和最近修改时间：2026-12-09；人员待确认；AI 辅助工具 Codex；测试见任务记录。
+ */
+package org.dromara.web.service;
+
+import lombok.RequiredArgsConstructor;
+import org.dromara.common.core.exception.ServiceException;
+import org.dromara.web.controller.CustomerOrderController.Input;
+import org.dromara.web.controller.CustomerOrderController.Line;
+import org.dromara.web.controller.CustomerOrderController.Po;
+import org.dromara.web.controller.StyleBomController;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.util.*;
+
+@Service
+@RequiredArgsConstructor
+public class OrderMaterialCalculation {
+    private final JdbcTemplate jdbc;
+    private final StyleBomController boms;
+
+    /** 投产计划传入实际投产条目，按原 PO 与款式规格键定位订单行。 */
+    public record SourceLine(String poNumber,String lineKey) {}
+    public record DemandQuantity(int quantity,Integer deliveryIndex,LocalDate dueDate) {}
+
+    /** 校验订单与 PO 默认值，空值用于继承或读取旧单。 */
+    public static String supplyMode(String value) {
+        if (value==null || value.isBlank()) return null;
+        if (!Set.of("customer","purchase","mixed").contains(value)) throw new ServiceException("供料安排无效");
+        return value;
+    }
+
+    /** 复用已审核 BOM 的规格匹配与库存单位换算，并记录每行计划来源。 */
+    public List<Map<String,Object>> calculate(Input input,boolean complete) {
+        return calculate(input,complete,null);
+    }
+
+    /** 同一订单行可分多批投产，共用 BOM 规则但按每次承接的数量保存来源。 */
+    public List<Map<String,Object>> calculate(Input input,boolean complete,Map<SourceLine,List<DemandQuantity>> quantities) {
+        var result = new ArrayList<Map<String,Object>>();
+        var purchaseUnits = new HashMap<String,List<Map<String,Object>>>();
+        var releasedVersions = new HashMap<Long,Optional<Long>>();
+        int matchedScopes=0;
+        for (var po : input.pos()==null?List.<Po>of():input.pos()) for (var line : po.lines()==null?List.<Line>of():po.lines()) {
+            var scopes=quantities==null?List.of(new DemandQuantity(line.quantity(),null,po.due()))
+                :quantities.getOrDefault(new SourceLine(po.number(),Objects.toString(line.key(),"")),List.of());
+            if (scopes.isEmpty()) continue;
+            matchedScopes+=scopes.size();
+            // 同款不同 PO 或颜色复用已查到的审核版本，仍按各自规格数量展开。
+            var version = releasedVersions.computeIfAbsent(line.styleId(), boms::latestReleasedBom);
+            if (version.isEmpty()) {
+                if (complete) throw new ServiceException("PO "+po.number()+" 有款式缺少已审核 BOM");
+                result.add(Map.of("po",po.number(),"lineKey",line.key(),"issue","缺少已审核 BOM"));
+                continue;
+            }
+            Long bomId = version.orElseThrow();
+            for (var scope:scopes) {
+                var preview = boms.preview(bomId,scope.quantity(),line.setSpecId(),line.colorId(),line.sizeId()).getData();
+                if (complete && preview.get("gaps") instanceof Collection<?> gaps && !gaps.isEmpty())
+                    throw new ServiceException("PO "+po.number()+" 的用料不完整："+gaps);
+                var item = new LinkedHashMap<String,Object>(preview);
+                // 优先采用 PO 设置，再继承订单设置，旧单仍可读取原规格默认值。
+                String defaultSupply = supplyMode(po.supply());
+                if (defaultSupply==null) defaultSupply=supplyMode(input.supply());
+                if (defaultSupply==null) defaultSupply=Objects.requireNonNullElse(line.supply(),"customer");
+                if (preview.get("details") instanceof List<?> details) {
+                    for (Object detail : details) {
+                        @SuppressWarnings("unchecked")
+                        var material = (Map<String,Object>) detail;
+                        String key = line.key()+":"+bomId+":"+material.get("slotId");
+                        // 混合供料允许两种入库来源，实际来源保留到收货确认。
+                        String supply = "mixed".equals(defaultSupply) ? "mixed" : input.sources()==null ? null : input.sources().get(key);
+                        if (supply==null) supply=defaultSupply;
+                        if (complete && !"customer".equals(supply) && !"purchase".equals(supply) && !"mixed".equals(supply))
+                            throw new ServiceException("PO "+po.number()+" 有物料尚未安排供料方式");
+                        material.put("sourceKey",key);
+                        material.put("supply",Objects.toString(supply,""));
+                        // 采购单位按物料配置；浮动换算不预估采购件数。
+                        String materialId=Objects.toString(material.get("materialId"),"");
+                        var units=purchaseUnits.computeIfAbsent(materialId, ignored -> jdbc.queryForList("""
+                            SELECT a.unit_id::text AS "unitId",u.unit_name AS "unitName",u.decimal_places AS "unitPlaces",a.conversion_mode AS mode,
+                                   trim_scale(a.inventory_factor)::text AS "inventoryFactor"
+                            FROM inv_material_aux_unit a JOIN base_unit u ON u.unit_id=a.unit_id
+                            WHERE a.material_id=? AND a.purchase_enabled=true AND u.status='0' AND u.del_flag='0'
+                            ORDER BY u.sort_order,u.unit_id
+                            """,Long.valueOf(materialId)));
+                        var suggestions=new ArrayList<Map<String,Object>>();
+                        for (var unit : units) {
+                            var suggestion=new LinkedHashMap<>(unit);
+                            Object factor=unit.get("inventoryFactor");
+                            if ("FIXED".equals(unit.get("mode")) && factor!=null && new BigDecimal(factor.toString()).signum()>0) {
+                                var inventoryQty=new BigDecimal(material.get("quantity").toString());
+                                var unitFactor=new BigDecimal(factor.toString());
+                                // 换算值只作采购参考，保留精度且不按包装取整。
+                                var converted=inventoryQty.divide(unitFactor,8,RoundingMode.HALF_UP);
+                                suggestion.put("quantity",converted.stripTrailingZeros().toPlainString());
+                                suggestion.put("approximate",converted.multiply(unitFactor).compareTo(inventoryQty)!=0);
+                            } else suggestion.put("quantity",null);
+                            suggestions.add(suggestion);
+                        }
+                        material.put("purchaseUnits",suggestions);
+                    }
+                }
+                item.put("po",po.number());
+                item.put("lineKey",line.key());
+                item.put("bomId",bomId.toString());
+                // 订单试算保留既有快照契约；仅投产口径追加批次、交期及实际算料基数。
+                if (quantities!=null) {
+                    item.put("deliveryIndex",scope.deliveryIndex());
+                    item.put("sourceDueDate",scope.dueDate());
+                    item.put("calculationQuantity",scope.quantity());
+                }
+                result.add(item);
+            }
+        }
+        if (quantities!=null && matchedScopes!=quantities.values().stream().mapToInt(List::size).sum())
+            throw new ServiceException("投产范围内的订单规格已变化，请核对来源");
+        return result;
+    }
+}

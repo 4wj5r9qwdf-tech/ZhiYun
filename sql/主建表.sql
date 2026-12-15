@@ -11,8 +11,9 @@
 -- 最近修改人员：JY（Codex 协助）
 -- AI辅助工具：Codex（智能体）
 -- 既有修改记录（2026-11-21）：ZY-ERP-20261121-注释审查；补齐 sys_building.plant_name 字段数据库注释。
--- 最近修改时间：2026-12-07
--- 修改标记：ZY-ERP-20261207-数据库初始化；补齐新库依赖的模块表、基础菜单及操作权限
+-- 最近修改时间：2026-12-15
+-- 修改标记：ZY-ERP-20261215-生产业务关联设置，验证见同名功能任务。
+-- 修改标记：ZY-ERP-20261207-生产计划列表删除；新库加载生产计划删除字段及权限
 -- 既有测试记录（2026-11-20）：
 --   测试时间：本次整理未执行功能测试
 --   测试人员：本次整理未执行
@@ -2665,6 +2666,15 @@ ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS approved_by bigint
 ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS approved_at timestamptz;
 ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS cancel_reason varchar(500);
 ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS review_note varchar(500);
+ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS deleted_by bigint;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='biz_material_demand_plan'::regclass
+                    AND conname='ck_material_demand_plan_delete_cancelled') THEN
+        ALTER TABLE biz_material_demand_plan ADD CONSTRAINT ck_material_demand_plan_delete_cancelled
+            CHECK (deleted_at IS NULL OR status='cancelled');
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_material_demand_plan_active_order
     ON biz_material_demand_plan(order_id) WHERE status <> 'cancelled';
 CREATE INDEX IF NOT EXISTS ix_material_demand_plan_status_updated
@@ -2692,6 +2702,8 @@ COMMENT ON COLUMN biz_material_demand_plan.approved_by IS '未绑定流程时直
 COMMENT ON COLUMN biz_material_demand_plan.approved_at IS '计划最近一次审核通过时间；流程办理时间以 Warm-Flow 审批记录为准';
 COMMENT ON COLUMN biz_material_demand_plan.cancel_reason IS '取消草稿计划的业务原因，最长500字';
 COMMENT ON COLUMN biz_material_demand_plan.review_note IS '最近一次直接审核或退回说明；绑定流程后的节点意见保存在 Warm-Flow';
+COMMENT ON COLUMN biz_material_demand_plan.deleted_at IS '逻辑删除时间，删除后保留快照及审计';
+COMMENT ON COLUMN biz_material_demand_plan.deleted_by IS '执行逻辑删除的员工账号，关联 sys_user.user_id';
 COMMENT ON COLUMN biz_material_demand_plan.created_at IS '需求计划首次创建时间';
 COMMENT ON COLUMN biz_material_demand_plan.updated_at IS '需求计划最近一次保存或状态更新的时间';
 
@@ -2830,6 +2842,7 @@ FROM sys_menu m CROSS JOIN (VALUES
     (1765000000000000101,'新增计划',4,'order:material-demand-plan:add'),
     (1765000000000000102,'计划提审',5,'order:material-demand-plan:submit'),
     (1765000000000000103,'计划反审核',6,'order:material-demand-plan:unapprove'),
+    (1765000000000000104,'删除计划',7,'order:material-demand-plan:delete'),
     (1763100000000000302,'计划审核',2,'order:material-demand-plan:review'),
     (1763100000000000303,'取消计划',3,'order:material-demand-plan:cancel')
 ) v(id,name,n,perm)
@@ -3452,6 +3465,23 @@ END $$;
 \ir 计量单位导入导出权限_20261201.sql
 \ir 颜色导入导出权限_20261201.sql
 \ir 物料需求计划操作权限拆分_20261202.sql
+\ir 生产计划_20261207.sql
+\ir 生产计划多PO_20261207.sql
+\ir 生产计划删除_20261209.sql
+\ir 生产计划分项单据_20261209.sql
+\ir 投产分批排期外协_20261209.sql
+\ir 生产分项订单来源_20261209.sql
+\ir 物料需求来源与调度_20261209.sql
+\ir 生产工段与工序资料_20261212.sql
+\ir 工段工序资料归入研发_20261212.sql
+\ir 工段工序资料维护及编码参数_20261212.sql
+\ir 工序导入导出权限_20261212.sql
+\ir 款式工艺方案_20261214.sql
+\ir 款式裁剪构成反审核_20261215.sql
+-- 2026-12-15，Codex：建立可由企业自行维护的生产业务关联，不预设档案。
+\ir 生产业务关联设置_20261215.sql
+\ir 工段关联归档_20261215.sql
+\ir 款式工艺要求_20261215.sql
 
 -- 建筑用途在公共分类和编码历史均初始化后挂载。
 \ir 建筑用途分类_20261207.sql

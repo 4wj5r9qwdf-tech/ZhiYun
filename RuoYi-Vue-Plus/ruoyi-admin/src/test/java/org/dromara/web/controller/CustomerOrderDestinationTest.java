@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 class CustomerOrderDestinationTest {
     private final JdbcTemplate jdbc=mock(JdbcTemplate.class);
-    private final CustomerOrderController controller=new CustomerOrderController(jdbc,null,null,null,null,null);
+    private final CustomerOrderController controller=new CustomerOrderController(jdbc,null,null,null,null,null,null);
     private Object resolve(CustomerOrderController.Place place,Object previous) throws Exception {
         Method m=CustomerOrderController.class.getDeclaredMethod("resolveDestination",CustomerOrderController.Place.class,Object.class);
         m.setAccessible(true);return m.invoke(controller,place,previous);

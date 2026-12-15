@@ -11,17 +11,14 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-精度审查；补充加工金额精确到分的条件说明，不改变计算行为
+ * 最近修改时间：2026-12-09
+ * 修改标记：ZY-ERP-20261207-订单反审核只检查仍占承接量的生产计划
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
  *   测试人员：本次整理未执行
  *   测试状态：待功能回归；历史测试记录待追溯
  *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
- * 最近测试时间：2026-11-21
- * 测试人员：Codex（智能体）
- * 测试状态：本次只补充注释，未改变订单金额逻辑；本类业务行为未单独回归
- * 测试范围与记录位置：精度审查记录见 Docs/功能任务/ZY-ERP-20261121-注释与数值精度审查.md
+ * 最近测试时间、测试人员及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
  */
 package org.dromara.web.controller;
 
@@ -40,7 +37,6 @@ import org.springframework.web.bind.annotation.*;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.*;
 
 /** 客户订单录入、交付分配和审核快照。 / Customer orders, delivery allocations and review snapshots. */
@@ -55,6 +51,7 @@ public class CustomerOrderController {
     private final org.dromara.web.service.MaterialDemandPlanService demandPlans;
     private final StyleController styles;
     private final StyleBomController boms;
+    private final org.dromara.web.service.OrderMaterialCalculation materialCalculation;
 
     /** 一行款式或子款的颜色尺码数量及供料/加工单价，key 用于 PO 内关联交付分配。 / One style or set-component color-size line; its UUID links delivery allocations. */
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
@@ -396,7 +393,7 @@ public class CustomerOrderController {
         Map<String,Object> oldDocument=before.isEmpty()?Map.of():JsonUtils.parseMap(JsonUtils.toJsonString(before.get("document")));
         document.put("destinationRegion",resolveDestination(input.destinationRegion(),oldDocument.get("destinationRegion")));
         document.put("remark",clean(input.remark()));
-        document.put("supply",supplyMode(input.supply()));
+        document.put("supply",org.dromara.web.service.OrderMaterialCalculation.supplyMode(input.supply()));
         var pos = input.pos()==null ? List.<Po>of() : input.pos();
         document.put("sources",input.sources()==null?Map.of():input.sources());
         // 基础资料编辑仅保留旧单价；价格增删改必须拥有专门权限。
@@ -572,90 +569,13 @@ public class CustomerOrderController {
                 throw new ServiceException("PO "+no+" 还有未分配的交付数量");
             var saved = JsonUtils.parseMap(JsonUtils.toJsonString(po));
             saved.put("number",no);
-            saved.put("supply",supplyMode(po.supply()));
+            saved.put("supply",org.dromara.web.service.OrderMaterialCalculation.supplyMode(po.supply()));
             saved.put("lines",lines);
             result.add(saved);
         }
         return result;
     }
 
-    /** 校验订单与 PO 默认值，空值用于继承或读取旧单。 / Validate inherited sourcing defaults. / Validate order and PO defaults; blank values represent inheritance or legacy records. / Validate inherited sourcing defaults. */
-    private String supplyMode(String value) {
-        if (value==null || value.isBlank()) return null;
-        if (!Set.of("customer","purchase","mixed").contains(value)) throw new ServiceException("供料安排无效");
-        return value;
-    }
-
-    /** 复用已审核 BOM 的规格匹配与库存单位换算，并记录每行计划来源。 / Reuse released-BOM matching and inventory-unit conversion, recording the source for each demand line. */
-    private List<Map<String,Object>> plan(Input input,boolean complete) {
-        var result = new ArrayList<Map<String,Object>>();
-        var purchaseUnits = new HashMap<String,List<Map<String,Object>>>();
-        for (var po : input.pos()) for (var line : po.lines()==null?List.<Line>of():po.lines()) {
-            var versions = jdbc.queryForList("SELECT id FROM rd_style_bom WHERE style_id=? AND status='released' ORDER BY version DESC LIMIT 1",Long.class,line.styleId());
-            if (versions.isEmpty()) {
-                if (complete) throw new ServiceException("PO "+po.number()+" 有款式缺少已审核 BOM");
-                result.add(Map.of("po",po.number(),"lineKey",line.key(),"issue","缺少已审核 BOM"));
-                continue;
-            }
-            var preview = boms.preview(versions.getFirst(),line.quantity(),line.setSpecId(),line.colorId(),line.sizeId()).getData();
-            if (complete && preview.get("gaps") instanceof Collection<?> gaps && !gaps.isEmpty())
-                throw new ServiceException("PO "+po.number()+" 的用料不完整："+gaps);
-            var item = new LinkedHashMap<String,Object>(preview);
-            // 优先采用 PO 设置，再继承订单设置，旧单仍可读取原规格默认值。
-            // Prefer the PO override, then the order default, then the legacy line value.
-            String defaultSupply = supplyMode(po.supply());
-            if (defaultSupply==null) defaultSupply=supplyMode(input.supply());
-            if (defaultSupply==null) defaultSupply=Objects.requireNonNullElse(line.supply(),"customer");
-            if (preview.get("details") instanceof List<?> details) {
-                for (Object detail : details) {
-                    @SuppressWarnings("unchecked")
-                    var material = (Map<String,Object>) detail;
-                    String key = line.key()+":"+versions.getFirst()+":"+material.get("slotId");
-        // 混合供料是允许的入库来源范围，实际收货时再确认，不能提前假定为客供。
-        // Mixed supply permits both receipt sources; the receiving transaction decides each actual source.
-                    // Mixed supply permits both receipt sources; determine the actual source at receipt.
-                    String supply = "mixed".equals(defaultSupply) ? "mixed" : input.sources()==null ? null : input.sources().get(key);
-                    if (supply==null) supply=defaultSupply;
-                    if (complete && !"customer".equals(supply) && !"purchase".equals(supply) && !"mixed".equals(supply))
-                        throw new ServiceException("PO "+po.number()+" 有物料尚未安排供料方式");
-                    material.put("sourceKey",key);
-                    material.put("supply",Objects.toString(supply,""));
-        // 采购单位为物料独立配置；变动换算不能根据库存数量推算卷数。
-        // Purchase units belong to the material; variable conversions cannot be inferred from inventory quantity.
-                    // Purchase units are material-specific; variable conversions cannot be inferred.
-                    String materialId=Objects.toString(material.get("materialId"),"");
-                    var units=purchaseUnits.computeIfAbsent(materialId, ignored -> jdbc.queryForList("""
-                        SELECT a.unit_id::text AS "unitId",u.unit_name AS "unitName",u.decimal_places AS "unitPlaces",a.conversion_mode AS mode,
-                               trim_scale(a.inventory_factor)::text AS "inventoryFactor"
-                        FROM inv_material_aux_unit a JOIN base_unit u ON u.unit_id=a.unit_id
-                        WHERE a.material_id=? AND a.purchase_enabled=true AND u.status='0' AND u.del_flag='0'
-                        ORDER BY u.sort_order,u.unit_id
-                        """,Long.valueOf(materialId)));
-                    var suggestions=new ArrayList<Map<String,Object>>();
-                    for (var unit : units) {
-                        var suggestion=new LinkedHashMap<>(unit);
-                        Object factor=unit.get("inventoryFactor");
-                        if ("FIXED".equals(unit.get("mode")) && factor!=null && new BigDecimal(factor.toString()).signum()>0) {
-                            var inventoryQty=new BigDecimal(material.get("quantity").toString());
-                            var unitFactor=new BigDecimal(factor.toString());
-        // 保留高精度参考值；不是采购单的最终数量，也不提前按整包装取整。
-        // Keep the high-precision reference only; it is not a purchase quantity and must not be rounded to packs here.
-                            var converted=inventoryQty.divide(unitFactor,8,RoundingMode.HALF_UP);
-                            suggestion.put("quantity",converted.stripTrailingZeros().toPlainString());
-                            suggestion.put("approximate",converted.multiply(unitFactor).compareTo(inventoryQty)!=0);
-                        } else suggestion.put("quantity",null);
-                        suggestions.add(suggestion);
-                    }
-                    material.put("purchaseUnits",suggestions);
-                }
-            }
-            item.put("po",po.number());
-            item.put("lineKey",line.key());
-            item.put("bomId",versions.getFirst().toString());
-            result.add(item);
-        }
-        return result;
-    }
     /** 读取已保存订单并转换为校验及更新所需的输入对象。 / Rebuild the validated input model from an existing saved order. */
 
     private Input storedInput(Map<String,Object> row) {
@@ -668,7 +588,7 @@ public class CustomerOrderController {
         var row = load(id,false).getData();
         if (!"draft".equals(row.get("status"))) return R.ok(JsonUtils.parseObject(JsonUtils.toJsonString(row.get("demand")),
             new tools.jackson.core.type.TypeReference<List<Map<String,Object>>>() {}));
-        return R.ok(plan(storedInput(row),false));
+        return R.ok(materialCalculation.calculate(storedInput(row),false));
     }
 
     /** 已审核订单可在 BOM 就绪后算料；不完整结果仅预览，不覆盖既有快照。 / Allow recalculation after approval when BOM is ready; incomplete results are previews and never replace saved snapshots. */
@@ -683,16 +603,17 @@ public class CustomerOrderController {
         if (!Objects.equals(request.revision(),before.get("revision"))) throw new ServiceException("订单版本已变化，请重新加载");
         boolean hasExisting=before.get("demand") instanceof Collection<?> existing && !existing.isEmpty();
         if (hasExisting && !Boolean.TRUE.equals(request.recalculate())) throw new ServiceException("该订单已有用料快照，请明确选择重新算料");
-        // 未调整的计划草稿可随订单算料快照同步；已调整或已流转的计划必须先处理，避免覆盖计划部门的工作。
-        // Sync only untouched drafts; preserve planner edits and any plan that has entered workflow.
-        // An untouched draft may follow the refreshed order snapshot; adjusted or progressed plans must be handled first.
-        var linkedPlans=jdbc.queryForList("SELECT id,status FROM biz_material_demand_plan WHERE order_id=? AND status<>'cancelled' FOR UPDATE",id);
+        // 只有依赖订单快照的历史需求单需要检查覆盖边界，独立算料的计划保留自身结果。
+        var linkedPlans=jdbc.queryForList("""
+            SELECT id,status FROM biz_material_demand_plan WHERE order_id=? AND output_plan_id IS NULL AND status<>'cancelled'
+              AND document->>'calculationSource' IS DISTINCT FROM 'plan' FOR UPDATE
+            """,id);
         for(var plan:linkedPlans){
             if(!"draft".equals(plan.get("status")))throw new ServiceException("订单已关联已提交或已审核的需求计划，请先处理该计划");
             Boolean adjusted=jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM biz_material_demand_plan_adjustment WHERE plan_id=?)",Boolean.class,plan.get("id"));
             if(Boolean.TRUE.equals(adjusted))throw new ServiceException("需求计划已有人工调整，请先取消旧计划，再重新算料并生成新计划");
         }
-        var result=plan(storedInput(before),false);
+        var result=materialCalculation.calculate(storedInput(before),false);
         boolean incomplete=result.isEmpty() || result.stream().anyMatch(item -> item.containsKey("issue") || item.get("gaps") instanceof Collection<?> gaps && !gaps.isEmpty());
         if (incomplete) return R.ok(Map.of("saved",false,"plans",result));
         if (hasExisting) jdbc.update("INSERT INTO biz_order_demand_history(order_id,order_revision,demand,replaced_by) VALUES(?,?,?::jsonb,?)",id,before.get("revision"),JsonUtils.toJsonString(before.get("demand")),LoginHelper.getUserId());
@@ -717,6 +638,12 @@ public class CustomerOrderController {
         String reason=clean(request.reason());
         if(reason.isEmpty()||reason.length()>500)throw new ServiceException("请填写反审核原因（最多500字）");
         if(Boolean.TRUE.equals(before.get("reverseApprovalPending")))throw new ServiceException("该订单已有反审核申请正在审批");
+
+        // 在订单锁内检查仍占承接量的计划；已删除草稿和已取消计划不阻止反审核。
+        Boolean hasProductionPlan=jdbc.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM biz_production_plan WHERE order_id=? AND status<>'cancelled' AND deleted_at IS NULL)
+            """,Boolean.class,id);
+        if(Boolean.TRUE.equals(hasProductionPlan))throw new ServiceException("请先处理关联的生产计划，再申请订单反审核");
 
         var linkedPlans=jdbc.queryForList("""
             SELECT plan_no AS "planNo",status FROM biz_material_demand_plan WHERE order_id=? AND status<>'cancelled' FOR UPDATE
