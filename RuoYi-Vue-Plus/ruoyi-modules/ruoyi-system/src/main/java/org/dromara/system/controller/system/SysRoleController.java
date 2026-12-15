@@ -11,12 +11,12 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：JY
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
- * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近修改时间：2026-12-09
+ * 修改标记：ZY-ERP-20261209-角色数据范围保存；隔离权限并校验并发和组织范围
+ * 最近测试时间：2026-12-09
+ * 测试人员：JY；AI辅助工具：Codex
+ * 测试状态：后端回归及隔离数据库权限、保存回读和浏览器交互通过；真实员工会话待验收
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-角色数据范围保存.md
  */
 package org.dromara.system.controller.system;
 
@@ -48,6 +48,10 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import org.dromara.common.core.exception.ServiceException;
 
 /**
  * 角色信息
@@ -118,6 +122,8 @@ public class SysRoleController extends BaseController {
     @PostMapping
     public R<Void> add(@Validated @RequestBody SysRoleBo role) {
         roleService.checkRoleAllowed(role);
+        // 新建自定义范围沿用角色新增权限，但所有节点仍需存在且位于操作者范围。
+        if ("2".equals(role.getDataScope())) validateOrgChanges(Set.of(), role.getOrgIds(), false);
         if (!roleService.checkRoleNameUnique(role)) {
             return R.fail("新增角色'" + role.getRoleName() + "'失败，角色名称已存在");
         } else if (!roleService.checkRoleKeyUnique(role)) {
@@ -130,7 +136,7 @@ public class SysRoleController extends BaseController {
     }
 
     /**
-     * 修改角色基础信息（不包含菜单权限、数据权限）。
+     * 原子修改角色基础信息及显式提交的数据范围，不修改菜单权限。
      *
      * @param role 角色参数
      * @return 操作结果
@@ -141,6 +147,7 @@ public class SysRoleController extends BaseController {
     @RepeatSubmit()
     @PutMapping
     public R<Void> edit(@Validated @RequestBody SysRoleBo role) {
+        if (role.getRoleId() == null) throw new ServiceException("角色ID不能为空");
         roleService.checkRoleAllowed(role);
         roleService.checkRoleDataScope(role.getRoleId());
         if (!roleService.checkRoleNameUnique(role)) {
@@ -148,9 +155,23 @@ public class SysRoleController extends BaseController {
         } else if (!roleService.checkRoleKeyUnique(role)) {
             return R.fail("修改角色'" + role.getRoleName() + "'失败，角色权限已存在");
         }
-
+        // 行锁覆盖范围快照比对和写入，避免并发操作静默覆盖其他人的选择。
         var auditBefore = auditSnapshot(role.getRoleId(),true);
+        if (auditBefore.isEmpty()) throw new ServiceException("角色不存在或已删除");
+        SysRoleVo current = roleService.selectRoleById(role.getRoleId());
+        if (current == null) throw new ServiceException("角色不存在或已删除");
+        SysRoleBo.ScopeChange change = role.getScopeChange();
+        if (change == null && (role.getOrgIds() != null ||
+            (role.getDataScope() != null && !Objects.equals(role.getDataScope(), current.getDataScope())))) {
+            throw new ServiceException("数据范围保存方式已更新，请刷新页面后重试");
+        }
+        if (change != null) validateScopeChange(role.getRoleId(), current.getDataScope(), change);
+        // 普通基础编辑不能从旧客户端的字段意外改写范围或树联动设置。
+        role.setDataScope(null);
+        role.setOrgCheckStrictly(null);
+        role.setMenuCheckStrictly(null);
         if (roleService.updateRoleBaseInfo(role) > 0) {
+            if (change != null) roleService.updateRoleDataScope(role.getRoleId(), change);
             SpringUtils.context().publishEvent(OnlineUserCleanEvent.byRole(role.getRoleId()));
             BusinessAudit.record("修改角色",role.getRoleId(),"名称",auditBefore,auditSnapshot(role.getRoleId(),false));
             return R.ok();
@@ -159,7 +180,7 @@ public class SysRoleController extends BaseController {
     }
 
     /**
-     * 修改角色权限信息（菜单权限 + 数据权限）。
+     * 修改角色菜单权限；已有数据范围及组织关联保持不变。
      *
      * @param role 角色参数
      * @return 操作结果
@@ -170,6 +191,10 @@ public class SysRoleController extends BaseController {
     @RepeatSubmit()
     @PutMapping("/permission")
     public R<Void> editPermission(@RequestBody SysRoleBo role) {
+        if (role.getRoleId() == null || role.getMenuIds() == null) throw new ServiceException("角色和菜单权限列表不能为空");
+        if (role.getDataScope() != null || role.getOrgIds() != null || role.getScopeChange() != null) {
+            throw new ServiceException("请在角色编辑中单独保存数据范围");
+        }
         roleService.checkRoleAllowed(role);
         roleService.checkRoleDataScope(role.getRoleId());
         var auditBefore = auditSnapshot(role.getRoleId(),true);
@@ -336,6 +361,7 @@ public class SysRoleController extends BaseController {
     @SaCheckPermission("system:role:list")
     @GetMapping(value = "/orgTree/{roleId}")
     public R<OrgTreeSelectVo> roleOrgTreeselect(@PathVariable("roleId") Long roleId) {
+        roleService.checkRoleDataScope(roleId);
         OrgTreeSelectVo selectVo = new OrgTreeSelectVo(
             orgService.selectOrgListByRoleId(roleId),
             orgService.selectOrgTreeList(new SysOrgBo()));
@@ -349,6 +375,62 @@ public class SysRoleController extends BaseController {
      * @param orgs       下拉树结构列表
      */
     public record OrgTreeSelectVo(Collection<Long> checkedKeys, List<Tree<Long>> orgs) {
+    }
+
+    /** 读取精确保存的范围与节点，供编辑时回显及并发检查；不改变原组织树接口。 */
+    @SaCheckPermission("system:role:list")
+    @org.springframework.transaction.annotation.Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    @GetMapping("/{roleId}/data-scope")
+    public R<RoleDataScopeVo> roleDataScope(@PathVariable Long roleId) {
+        roleService.checkRoleDataScope(roleId);
+        SysRoleVo role = roleService.selectRoleById(roleId);
+        if (role == null) throw new ServiceException("角色不存在或已删除");
+        return R.ok(new RoleDataScopeVo(role.getDataScope(), roleService.selectRoleOrgIds(roleId)));
+    }
+
+    public record RoleDataScopeVo(String dataScope, List<Long> orgIds) { }
+
+    /** 在角色行锁内比较完整范围快照；不同则拒绝保存并要求重新加载。 */
+    private void validateScopeChange(Long roleId, String currentScope, SysRoleBo.ScopeChange change) {
+        Set<Long> currentIds = new TreeSet<>(roleService.selectRoleOrgIds(roleId));
+        Set<Long> expectedIds = validOrgIds(change.getExpectedOrgIds());
+        if (!Objects.equals(currentScope, change.getExpectedDataScope()) || !currentIds.equals(expectedIds)) {
+            throw new ServiceException("角色数据范围已被其他人修改，请重新打开后再保存");
+        }
+        if (!Set.of("1", "2", "3", "4", "5", "6").contains(Objects.toString(change.getDataScope(), ""))) {
+            throw new ServiceException("数据范围无效");
+        }
+        if ("2".equals(change.getDataScope())) {
+            validateOrgChanges(currentIds, change.getOrgIds(), "2".equals(currentScope));
+        } else if (change.getOrgIds() != null) {
+            throw new ServiceException("非自定义范围不应提交组织节点");
+        }
+    }
+
+    /** 校验新增、移除或重新启用的节点；未变更的不可见节点原样保留。 */
+    private void validateOrgChanges(Set<Long> currentIds, Long[] submitted, boolean currentCustom) {
+        Set<Long> next = validOrgIds(submitted);
+        Set<Long> changed = new TreeSet<>(next);
+        if (currentCustom) {
+            changed.removeAll(currentIds);
+            Set<Long> removed = new TreeSet<>(currentIds);
+            removed.removeAll(next);
+            changed.addAll(removed);
+        }
+        for (Long id : changed) {
+            if (orgService.selectOrgById(id) == null) throw new ServiceException("组织节点不存在或已删除");
+            orgService.checkOrgDataScope(id);
+        }
+    }
+
+    /** 拒绝缺省、无效和重复节点，空数组表示明确未选择。 */
+    private Set<Long> validOrgIds(Long[] ids) {
+        if (ids == null) throw new ServiceException("组织节点列表不能为空，请重新加载");
+        Set<Long> result = new TreeSet<>();
+        for (Long id : ids) {
+            if (id == null || id <= 0 || !result.add(id)) throw new ServiceException("组织节点ID无效或重复");
+        }
+        return result;
     }
 
     private java.util.Map<String,Object> auditSnapshot(Object id,boolean lock) {

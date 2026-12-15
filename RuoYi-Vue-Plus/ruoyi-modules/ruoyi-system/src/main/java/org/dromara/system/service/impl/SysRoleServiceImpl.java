@@ -11,12 +11,12 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：JY
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
- * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近修改时间：2026-12-09
+ * 修改标记：ZY-ERP-20261209-角色数据范围保存；分离菜单权限和组织范围
+ * 最近测试时间：2026-12-09
+ * 测试人员：JY；AI辅助工具：Codex
+ * 测试状态：后端回归及隔离数据库范围和菜单关联互不覆盖检查通过；真实员工会话待验收
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-角色数据范围保存.md
  */
 package org.dromara.system.service.impl;
 
@@ -348,24 +348,52 @@ public class SysRoleServiceImpl implements ISysRoleService, RoleService {
     }
 
     /**
-     * 修改角色权限信息（菜单权限 + 数据权限）。
+     * 查询关联表内实际保存的全部节点，避免树回显过滤父节点后丢失授权。
+     */
+    @Override
+    public List<Long> selectRoleOrgIds(Long roleId) {
+        return roleOrgMapper.lambda().select(SysRoleOrg::getOrgId)
+            .eq(SysRoleOrg::getRoleId, roleId).list().stream()
+            .map(SysRoleOrg::getOrgId).sorted().toList();
+    }
+
+    /**
+     * 在外层角色事务及行锁内更新范围；非自定义时保留节点以便以后切回。
+     * 不操作菜单关联，失败抛出异常使基础资料和范围同时回滚。
+     */
+    @CacheEvict(cacheNames = CacheNames.SYS_ROLE_CUSTOM, key = "#roleId")
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateRoleDataScope(Long roleId, SysRoleBo.ScopeChange change) {
+        SysRole scope = new SysRole();
+        scope.setRoleId(roleId);
+        scope.setDataScope(change.getDataScope());
+        if (roleMapper.updateById(scope) != 1) throw new ServiceException("角色数据范围更新失败");
+        // 只有显式选择自定义范围才替换节点；其他范围不使用这些休眠的关联。
+        if ("2".equals(change.getDataScope())) {
+            roleOrgMapper.lambda().eq(SysRoleOrg::getRoleId, roleId).delete();
+            SysRoleBo orgs = new SysRoleBo();
+            orgs.setRoleId(roleId);
+            orgs.setOrgIds(change.getOrgIds());
+            if (insertRoleOrg(orgs) < 1) throw new ServiceException("角色组织节点保存失败");
+        }
+    }
+
+    /**
+     * 仅修改菜单权限，绝不重建角色数据范围组织节点。
      *
      * @param bo 角色权限参数
      * @return 结果
      */
-    @CacheEvict(cacheNames = CacheNames.SYS_ROLE_CUSTOM, key = "#bo.roleId")
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int updateRolePermission(SysRoleBo bo) {
-        SysRole role = MapstructUtils.convert(bo, SysRole.class);
-        // 更新权限相关配置字段（数据范围、树联动）。
-        roleMapper.updateById(role);
+        if (bo.getMenuIds() == null) throw new ServiceException("请明确提供菜单权限列表");
         // 先清理旧菜单权限，再重建。
-        roleMenuMapper.lambda().eq(SysRoleMenu::getRoleId, role.getRoleId()).delete();
-        insertRoleMenu(bo);
-        // 先清理旧数据权限，再按当前配置重建。
-        roleOrgMapper.lambda().eq(SysRoleOrg::getRoleId, role.getRoleId()).delete();
-        return insertRoleOrg(bo);
+        roleMenuMapper.lambda().eq(SysRoleMenu::getRoleId, bo.getRoleId()).delete();
+        int rows = insertRoleMenu(bo);
+        if (rows < 1) throw new ServiceException("角色菜单权限保存失败");
+        return rows;
     }
 
     /**
