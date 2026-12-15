@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP CategoryManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP CategoryManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,17 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /**
  * 分类类型和分类节点的统一管理。分类类型本身不分层，类型下的分类节点可建立多级树。
  * Maintain isolated taxonomy schemes and hierarchical nodes through shared foundation contracts.
@@ -127,7 +130,7 @@ onMounted(loadSchemes)
     </div>
   </StandardListLayout>
   <a-modal v-model:open="manageOpen" title="分类类型" :width="900" :mask-closable="false" :keyboard="false" :footer="null"><a-alert type="info" show-icon message="分类类型本身不分层，用于区分物料分类、款式分类、设备分类等业务目录；分类最大层级限制的是类型下分类节点的深度。节点不能跨类型移动；类型编码是业务集成标识，创建后不可修改。全部分类类型会同时显示在左侧树中。" style="margin-bottom:16px" /><a-button v-if="can('system:category:add')" type="primary" style="margin-bottom:12px" @click="openAdd('scheme')"><PlusOutlined />新增分类类型</a-button><a-table :data-source="schemes" :columns="[{key:'code',dataIndex:'code',title:'类型编码'},{key:'name',dataIndex:'name',title:'类型名称'},{key:'maxDepth',dataIndex:'maxDepth',title:'分类最大层级'},{key:'status',title:'状态'},{key:'action',title:'操作',width:160}]" row-key="id" :pagination="{pageSize:10}"><template #bodyCell="{column,record}"><a-switch v-if="column.key==='status'" :checked="record.status==='0'" checked-children="启用" un-checked-children="停用" :disabled="!can('system:category:edit')" @change="toggle('scheme',record as Scheme)" /><a-space v-if="column.key==='action'"><a-button v-if="!can('system:category:edit')" size="small" @click="openEdit('scheme',record as Scheme)">查看</a-button><a-button v-if="can('system:category:edit')" size="small" @click="openEdit('scheme',record as Scheme)">编辑</a-button><a-button v-if="can('system:category:remove')" danger size="small" @click="remove('scheme',record as Scheme)">删除</a-button></a-space></template></a-table></a-modal>
-  <a-modal :open="formOpen" :title="`${viewOnly?'查看':editId?'编辑':'新增'}${mode==='scheme'?'分类类型':'分类'}`" :width="720" :mask-closable="false" :keyboard="false" :closable="!saving" :body-style="{maxHeight:'68vh',overflowY:'auto',overflowX:'hidden'}" @cancel="closeForm"><a-alert v-if="mode==='category'&&!editId" type="info" :message="`所属分类类型：${currentScheme?.name}；${form.parentId?'编码以上级分类编码为前缀、同级递增':'根分类编码以类型编码为前缀'}，生成值可编辑；保存并新增会沿用当前父级，请检查后保存。${autoCodeEnabled?'':'自动生成已关闭，请手动填写编码。'}`" style="margin-bottom:16px" /><a-form layout="vertical" :disabled="saving||viewOnly"><a-row :gutter="20"><a-col :span="12"><a-form-item :label="mode==='scheme'?'类型编码':'分类编码'" required><a-input ref="codeInput" v-model:value="form.code" :disabled="viewOnly||(mode==='scheme'&&!!editId)" :maxlength="40" :placeholder="mode==='category'?(autoCodeEnabled?'按分类类型编码自动生成，可修改':'自动生成已关闭，请手动填写'):'请输入编码'" @input="mode==='category'&&(codeEditedByUser=true)" /></a-form-item></a-col><a-col :span="12"><a-form-item :label="mode==='scheme'?'类型名称':'分类名称'" required><a-input v-model:value="form.name" :maxlength="80" /></a-form-item></a-col><a-col :span="12"><a-form-item v-if="mode==='category'" label="上级分类"><a-select :value="form.parentId ?? undefined" @change="setParent" allow-clear show-search option-filter-prop="label" :options="parentOptions" placeholder="不选则为根分类" /></a-form-item><a-form-item v-else label="分类最大层级" required><a-input-number v-model:value="form.maxDepth" :min="1" :max="20" :precision="0" style="width:100%" /></a-form-item></a-col><a-col :span="12"><a-form-item label="排序"><a-input-number v-model:value="form.sortOrder" :min="0" :max="999999" :precision="0" style="width:100%" /></a-form-item></a-col><a-col :span="24"><a-form-item label="备注"><a-textarea v-model:value="form.remark" :maxlength="500" :rows="3" /></a-form-item></a-col></a-row></a-form><template #footer><a-button v-if="!editId&&mode==='category'" :disabled="saving" @click="clearForm">清空内容</a-button><a-button :disabled="saving" @click="closeForm">取消</a-button><a-button v-if="!editId&&mode==='category'" :loading="saving" @click="save(true)">保存并新增</a-button><a-button v-if="!viewOnly" type="primary" :loading="saving" @click="save(false)">保存</a-button></template></a-modal>
+  <a-modal :open="formOpen" :title="`${viewOnly?'查看':editId?'编辑':'新增'}${mode==='scheme'?'分类类型':'分类'}`" :width="720" :mask-closable="false" :keyboard="false" :closable="!saving" :body-style="{maxHeight:'68vh',overflowY:'auto',overflowX:'hidden'}" @cancel="closeForm"><a-alert v-if="mode==='category'&&!editId" type="info" :message="`所属分类类型：${currentScheme?.name}；${form.parentId?'编码以上级分类编码为前缀、同级递增':'根分类编码以类型编码为前缀'}，生成值可编辑；保存并新增会沿用当前父级，请检查后保存。${autoCodeEnabled?'':'自动生成已关闭，请手动填写编码。'}`" style="margin-bottom:16px" /><a-form layout="vertical" :disabled="saving||viewOnly" v-business-form-keyboard="{ enabled: formOpen && !editId && !viewOnly && !saving && can('system:category:add'), submit: () => save(false) }"><StandardFormKeyboardHint v-if="formOpen && !editId && !viewOnly && !saving && can('system:category:add')" action="保存" /><a-row :gutter="20"><a-col :span="12"><a-form-item :label="mode==='scheme'?'类型编码':'分类编码'" required><a-input ref="codeInput" v-model:value="form.code" :disabled="viewOnly||(mode==='scheme'&&!!editId)" :maxlength="40" :placeholder="mode==='category'?(autoCodeEnabled?'按分类类型编码自动生成，可修改':'自动生成已关闭，请手动填写'):'请输入编码'" @input="mode==='category'&&(codeEditedByUser=true)" /></a-form-item></a-col><a-col :span="12"><a-form-item :label="mode==='scheme'?'类型名称':'分类名称'" required><a-input v-model:value="form.name" :maxlength="80" /></a-form-item></a-col><a-col :span="12"><a-form-item v-if="mode==='category'" label="上级分类"><a-select :value="form.parentId ?? undefined" @change="setParent" allow-clear show-search option-filter-prop="label" :options="parentOptions" placeholder="不选则为根分类" /></a-form-item><a-form-item v-else label="分类最大层级" required><a-input-number v-model:value="form.maxDepth" :min="1" :max="20" :precision="0" style="width:100%" /></a-form-item></a-col><a-col :span="12"><a-form-item label="排序"><a-input-number v-model:value="form.sortOrder" :min="0" :max="999999" :precision="0" style="width:100%" /></a-form-item></a-col><a-col :span="24"><a-form-item label="备注"><a-textarea v-model:value="form.remark" :maxlength="500" :rows="3" /></a-form-item></a-col></a-row></a-form><template #footer><a-button v-if="!editId&&mode==='category'" :disabled="saving" @click="clearForm">清空内容</a-button><a-button :disabled="saving" @click="closeForm">取消</a-button><a-button v-if="!editId&&mode==='category'" :loading="saving" @click="save(true)">保存并新增</a-button><a-button v-if="!viewOnly" type="primary" :loading="saving" @click="save(false)">保存</a-button></template></a-modal>
   <FoundationImport v-model:open="importOpen" title="分类导入" :headers="headers" help="每行填写分类类型编码；状态填启用或停用，留空默认启用。先导入父级，再导入下级；上级分类编码留空表示根分类。" :parse="parseImport" :submit="importCategory" :duplicate-key="importDuplicateKey" @done="refresh" />
   <a-modal v-model:open="helpOpen" title="分类管理使用指引" :footer="null"><a-typography-paragraph>左侧按分类类型分组展示全部分类树。展开一个类型后，点击类型名称可查看该类型全部节点；点击分类节点可筛选自身及下级。新增根分类前先点击所属类型，新增下级可直接从分类行操作。</a-typography-paragraph><a-typography-paragraph>分类类型本身不分层；分类节点可以按业务需要建立上下级。右侧列表默认展示全部类型的分类；重置会清除树、搜索和状态筛选。</a-typography-paragraph><a-typography-paragraph>停用分类类型会使全部下属分类不可用于新业务；单个分类停用前先停用下级。分类名称可改，历史业务仍关联稳定ID；已有引用不能删除。</a-typography-paragraph></a-modal>
 </template>

@@ -12,7 +12,7 @@
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
 最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
+修改标记：ZY-ERP-20261212-支持发号资料的空编码导入及关联字段预览
 最近测试时间：本次整理未执行功能测试
 测试人员：本次整理未执行
 测试状态：待功能回归；历史测试记录待追溯
@@ -23,16 +23,19 @@ AI辅助工具：Codex（智能体）
  * 基础档案CSV导入编排：预览后逐条真实保存，失败可下载，仅保留成功结果。
  * Preview and import bounded CSV batches using each domain's real create contract.
  */
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import message from 'ant-design-vue/es/message'
 import ImportResultTable from './ImportResultTable.vue'
 import BatchResultModal from './BatchResultModal.vue'
-import { parseCsv, encodeCsv } from '../utils/csv'
+import { parseCsv, encodeCsv, decodeSpreadsheetCell } from '../utils/csv'
 import { foundationError, downloadFoundationFile } from '../utils/foundation'
-const props = defineProps<{ open: boolean; title: string; headers: string[]; legacyHeaders?: string[] | string[][]; help: string; parse: (fields: string[]) => Record<string, any>; submit: (payload: Record<string, any>) => Promise<unknown>; duplicateKey?: (payload: Record<string, any>) => string }>()
+const props = defineProps<{ open: boolean; title: string; headers: string[]; legacyHeaders?: string[] | string[][]; help: string; parse: (fields: string[]) => Record<string, any>; submit: (payload: Record<string, any>) => Promise<unknown>; duplicateKey?: (payload: Record<string, any>) => string; allowEmptyCode?: boolean; protectSpreadsheet?: boolean; previewFields?: {index: number; title: string; width?: number}[] }>()
 const emit = defineEmits<{ (e: 'update:open', value: boolean): void; (e: 'done'): void }>()
 type ImportRow = { line: number; code: string; name: string; error: string; fields: string[]; payload: Record<string, any>; imported?: boolean }
 const rows = ref<ImportRow[]>([]), saving = ref(false), resultOpen = ref(false), succeeded = ref(0), failures = ref<{ name: string; reason: string }[]>([])
+const previewColumns = computed(() => (props.previewFields ?? []).map(({index,title,width}) => ({
+  title,width,key:'field'+index,dataIndex:'field'+index,
+})))
 /** 读取UTF-8模板，拒绝超大文件和过多记录，避免长时间锁住界面。 / Parse a bounded CSV with explicit schema checks. */
 async function selectFile(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (!file) return
@@ -52,6 +55,7 @@ async function selectFile(event: Event) {
     const seen = new Set<string>()
     if (hasFailureColumn) records.forEach(record => { record.fields.pop() })
     rows.value = records.map(record => {
+      if (props.protectSpreadsheet) record.fields = record.fields.map(decodeSpreadsheetCell)
       const validLength = record.fields.length === (legacy ?? props.headers).length
       // 旧模板只缺末尾新增列，补空值后仍走相同的业务校验。
       // Older templates omit trailing fields; validate those rows through the same parser.
@@ -59,8 +63,16 @@ async function selectFile(event: Event) {
         record.fields.push(...Array<string>(props.headers.length - legacy.length).fill(''))
       }
       let payload: Record<string, any> = {}, error = ''
-      try { if (!validLength) throw new Error('列数与模板不一致'); payload = props.parse(record.fields); if (!payload.code || !payload.name) throw new Error('编码和名称不能为空'); const key=props.duplicateKey?.(payload)||payload.code; if (seen.has(key)) throw new Error('文件内业务键重复'); seen.add(key) } catch (e) { error = foundationError(e) }
-      return { line: record.line, code: payload.code || record.fields[0] || '', name: payload.name || record.fields[1] || '', fields: record.fields, payload, error }
+      try {
+        if (!validLength) throw new Error('列数与模板不一致')
+        payload = props.parse(record.fields)
+        if (!payload.name || (!props.allowEmptyCode && !payload.code)) throw new Error(props.allowEmptyCode ? '名称不能为空' : '编码和名称不能为空')
+        const key=props.duplicateKey?.(payload)||payload.code
+        if (key && seen.has(key)) throw new Error('文件内业务键重复')
+        if (key) seen.add(key)
+      } catch (e) { error = foundationError(e) }
+      const preview=Object.fromEntries((props.previewFields ?? []).map(({index}) => ['field'+index,record.fields[index] || '—']))
+      return { ...preview,line: record.line, code: payload.code || record.fields[0] || (!error && props.allowEmptyCode ? '自动生成' : ''), name: payload.name || record.fields[1] || '', fields: record.fields, payload, error }
     })
   } catch (e) { message.error(foundationError(e)) }
 }
@@ -78,7 +90,7 @@ async function runImport() {
   } finally { saving.value = false }
 }
 /** 下载未导入行及错误，成功行不重复提交。 / Export unprocessed rows with actionable failure reasons. */
-function downloadFailures() { downloadFoundationFile('未导入记录.csv', encodeCsv([[...props.headers, '失败原因'], ...rows.value.filter(r => !r.imported).map(r => [...r.fields, r.error])])) }
+function downloadFailures() { downloadFoundationFile('未导入记录.csv', encodeCsv([[...props.headers, '失败原因'], ...rows.value.filter(r => !r.imported).map(r => [...r.fields, r.error])], props.protectSpreadsheet)) }
 /** 关闭后释放预览状态，执行中不允许丢失结果。 / Clear previews only when the operation is idle. */
 function close() { if (saving.value) return; rows.value = []; emit('update:open', false) }
 </script>
@@ -86,8 +98,12 @@ function close() { if (saving.value) return; rows.value = []; emit('update:open'
   <a-modal :open="open" :title="title" :width="900" :mask-closable="false" :keyboard="false" :closable="!saving" @cancel="close">
     <a-alert type="info" show-icon :message="help" style="margin-bottom:16px" />
     <a-space><a-button @click="downloadFoundationFile(`${title}模板.csv`,encodeCsv([headers]))">下载模板</a-button><label><a-button :disabled="saving" @click="($refs.file as HTMLInputElement).click()">选择CSV文件</a-button><input ref="file" type="file" accept=".csv,text/csv" hidden @change="selectFile" /></label></a-space>
-    <ImportResultTable :rows="rows" />
-    <template #footer><a-button :disabled="saving" @click="close">关闭</a-button><a-button type="primary" :loading="saving" :disabled="!rows.some(r=>!r.error&&!r.imported)" @click="runImport">确认导入</a-button></template>
+    <ImportResultTable :rows="rows" :extra-columns="previewColumns" />
+    <template #footer>
+      <a-button v-if="rows.some(r=>r.error) && !rows.some(r=>!r.error&&!r.imported)" :disabled="saving" @click="downloadFailures">下载未导入记录</a-button>
+      <a-button :disabled="saving" @click="close">关闭</a-button>
+      <a-button type="primary" :loading="saving" :disabled="!rows.some(r=>!r.error&&!r.imported)" @click="runImport">确认导入</a-button>
+    </template>
   </a-modal>
   <BatchResultModal v-model:open="resultOpen" title="导入结果" :succeeded="succeeded" :failures="failures"><template #actions><a-button v-if="failures.length" @click="downloadFailures">下载未导入记录</a-button></template></BatchResultModal>
 </template>

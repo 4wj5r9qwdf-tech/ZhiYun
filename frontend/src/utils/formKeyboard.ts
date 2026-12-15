@@ -38,7 +38,7 @@ function advance(root:HTMLElement, current:HTMLElement, onEnd:()=>void) {
   const index=fields.indexOf(current)
   if(index<0)return
   const next=fields[index+1]
-  if(next)next.focus()
+  if(next){next.focus();if(next instanceof HTMLInputElement && next.hasAttribute('data-form-entry-select-all'))next.select()}
   else onEnd()
 }
 
@@ -79,6 +79,8 @@ export function handleFormEntryKey(event:KeyboardEvent, submit:()=>void, enabled
     if(popupOpen || event.altKey)return
     event.preventDefault();queueMicrotask(()=>{void nextTick(()=>{if(root.isConnected && document.activeElement===field && available(field,root))submit()})});return
   }
+  // 特定业务表格自行处理普通回车（含校验与行内跳转）；快捷保存仍由公共表单处理。
+  if(field.hasAttribute('data-form-entry-managed'))return
   if(event.altKey || event.shiftKey)return
   if(field instanceof HTMLInputElement && field.getAttribute('role')==='combobox') {
     // 已打开的单选下拉由组件先确认选项；确认后若下拉确实关闭且焦点未被移走，再前进。

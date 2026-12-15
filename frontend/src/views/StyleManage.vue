@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP StyleManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP StyleManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -9,20 +9,25 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-07
-修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
-最近测试时间：2026-12-07
-测试人员：Codex（智能体）
-测试状态：前端生产构建通过
-测试范围与记录位置：Docs/项目记录/测试与验收清单.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261207-统一档案列表颜色展示；ZY-ERP-20261209-业务新增表单键盘录入
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 款式主档使用公共列表与分类范围，供订单及样衣后续引用。 / Shared style catalog with employee taxonomy scope. */
 import '../assets/standard-list-fill.css'
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DefaultCategorySetup from '../components/DefaultCategorySetup.vue'
+import AvailableColorSummary from '../components/AvailableColorSummary.vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
@@ -109,6 +114,16 @@ const loading = ref(false)
 const detailLoading = ref(false)
 const compositionRestricted = ref(false)
 const specOptions = ref<SpecOptions>({ colors: [], sizes: [], sizeGroups: [] })
+const colorDetails = ref<{ id: string; name: string; code: string; value: string; status: string }[]>([])
+
+/** 关联色值按 ID 匹配，历史缺失记录仍保留数量及原有标签。 */
+function styleColors(ids: string[]) {
+  return (ids || []).map(id => {
+    const color = colorDetails.value.find(item => item.id === String(id))
+    const reference = specOptions.value.colors.find(item => item.value === String(id))
+    return color || { id: String(id), name: reference?.label || String(id), value: '' }
+  })
+}
 const saving = ref(false)
 const show = ref(false)
 const editId = ref<string>()
@@ -366,6 +381,17 @@ async function load() {
     rows.value = catalog
     void loadListCovers(catalog)
     specOptions.value = references
+    // 颜色基础资料包含色值和停用状态，读取失败时仍展示已有名称与数量。
+    try {
+      const response: any = await api.get('/system/color/options')
+      if (response.code !== 200) throw new Error(response.msg || '读取颜色失败')
+      colorDetails.value = (response.data || []).map((color: any) => ({
+        id: String(color.id), name: color.name, code: color.code, value: color.color_value, status: String(color.status),
+      }))
+    } catch {
+      colorDetails.value = []
+      message.warning('颜色色值加载失败，请刷新页面重试')
+    }
     catalogTags.value = ((tagResponse as unknown as { data: { tagId: string; tagName: string; groupName: string }[] }).data || [])
       .map(tag => ({ value: tag.tagId, label: tag.tagName, groupName: tag.groupName }))
     categories.value = scope.rows.map(category => ({ ...category, id: String(category.id), schemeId: String(category.schemeId), parentId: category.parentId ? String(category.parentId) : undefined }))
@@ -846,11 +872,12 @@ onBeforeUnmount(() => {
           <button type="button" class="style-associated-trigger">{{ row.tags.length }} 个标签</button>
         </a-popover>
         <template v-else-if="column.key==='tags'">—</template>
-        <a-popover v-else-if="(column.key==='colors' || column.key==='sizes') && row.productionMode === 'single'" :title="column.key==='colors' ? '款式颜色' : '款式尺码'" :trigger="['hover', 'focus', 'click']">
-          <template #content><div class="style-associated-detail"><a-tag v-for="label in specLabels(column.key === 'colors' ? row.colorIds : row.sizeIds, column.key === 'colors' ? specOptions.colors : specOptions.sizes)" :key="label">{{ label }}</a-tag></div></template>
-          <button type="button" class="style-associated-trigger">{{ (column.key === 'colors' ? row.colorIds : row.sizeIds)?.length || 0 }} {{ column.key==='colors' ? '个颜色' : '个尺码' }}</button>
+        <AvailableColorSummary v-else-if="column.key==='colors' && row.productionMode === 'single'" :colors="styleColors(row.colorIds)" />
+        <a-popover v-else-if="column.key==='sizes' && row.productionMode === 'single'" title="款式尺码" :trigger="['hover', 'focus', 'click']">
+          <template #content><div class="style-associated-detail"><a-tag v-for="label in specLabels(row.sizeIds, specOptions.sizes)" :key="label">{{ label }}</a-tag></div></template>
+          <button type="button" class="style-associated-trigger">{{ row.sizeIds?.length || 0 }} 个尺码</button>
         </a-popover>
-        <span v-else-if="column.key==='colors' || column.key==='sizes'">{{ row.productionMode === 'single' ? '—' : '见子款' }}</span>
+        <span v-else-if="column.key==='colors' || column.key==='sizes'">见子款</span>
         <a-popover v-else-if="column.key==='composition' && row.productionMode !== 'single'" title="套装组成" :trigger="['hover', 'focus', 'click']">
           <template #content>
             <div v-for="member in row.members" :key="member.childId" class="composition-detail">
@@ -919,7 +946,7 @@ onBeforeUnmount(() => {
     <a-alert v-if="setDraft" show-icon type="info" class="editor-tip"
       :message="editId ? '保存会更新此子款的共用档案，随后返回套装草稿。' : '子款会先保存为独立档案并带回套装草稿，套装组成在套装保存后生效。'" />
     <a-alert v-if="compositionRestricted" show-icon type="warning" message="部分子款不在您的分类可见范围内，当前档案仅供查看。" />
-    <a-form class="style-editor" layout="vertical" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit)">
+    <a-form class="style-editor" layout="vertical" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit)" v-business-form-keyboard="{ enabled: show && !editId && !saving && !detailLoading && !compositionRestricted && canAdd, submit: () => save() }"><StandardFormKeyboardHint v-if="show && !editId && !saving && !detailLoading && !compositionRestricted && canAdd" action="保存" />
       <section id="style-form-kind" class="form-section">
       <div class="section-heading"><div><strong>款式类型</strong><p>先选择单款或套装，套装再选择生产方式。</p></div></div>
       <a-form-item class="style-kind-field" label="款式类型" required>
@@ -967,11 +994,11 @@ onBeforeUnmount(() => {
         <section id="style-form-spec" class="form-section"><div class="section-heading"><div><strong>可用规格</strong><p>可先保存款式，之后再补充颜色和尺码。</p></div></div>
         <div class="spec-grid">
           <a-form-item class="spec-panel" label="可用颜色">
-            <div class="selection-field"><a-button v-if="!compositionRestricted && (!editId || canEdit)" @click="colorPickerOpen = true">选择颜色</a-button><span v-if="!form.colorIds.length">尚未选择</span><a-tag v-for="id in form.colorIds" :key="id" :closable="!compositionRestricted && (!editId || canEdit)" @close.prevent="removeSpec('color', id)">{{ chosenLabels([id], specOptions.colors)[0] }}</a-tag></div>
+            <div class="selection-field"><a-button v-if="!compositionRestricted && (!editId || canEdit)" data-form-entry @click="colorPickerOpen = true">选择颜色</a-button><span v-if="!form.colorIds.length">尚未选择</span><a-tag v-for="id in form.colorIds" :key="id" :closable="!compositionRestricted && (!editId || canEdit)" @close.prevent="removeSpec('color', id)">{{ chosenLabels([id], specOptions.colors)[0] }}</a-tag></div>
           </a-form-item>
           <a-form-item class="spec-panel" label="可用尺码">
             <div class="selection-field">
-              <a-button v-if="!compositionRestricted && (!editId || canEdit)" @click="sizePickerOpen = true">选择尺码</a-button>
+              <a-button v-if="!compositionRestricted && (!editId || canEdit)" data-form-entry @click="sizePickerOpen = true">选择尺码</a-button>
               <a-select v-if="!compositionRestricted && (!editId || canEdit)" :value="undefined" :options="availableSizeGroups" show-search option-filter-prop="label"
                 aria-label="按尺码组带入" placeholder="按尺码组带入" not-found-content="暂无含启用尺码的尺码组"
                 class="size-group-select" @change="applySizeGroup" />
@@ -1114,8 +1141,8 @@ onBeforeUnmount(() => {
       <a-button v-if="!editId && canAdd && !setDraft" type="primary" ghost :loading="saving" @click="save(true)">保存并新增</a-button>
     </template>
   </a-modal>
-  <StandardPicker v-model:open="colorPickerOpen" v-model="form.colorIds" title="选择可用颜色" :tree="[]" :items="colorPickerItems" hide-tree multiple allow-empty search-placeholder="搜索颜色名称或编码" />
-  <StandardPicker v-model:open="sizePickerOpen" v-model="form.sizeIds" title="选择可用尺码" :tree="[]" :items="sizePickerItems" hide-tree multiple allow-empty search-placeholder="搜索尺码名称或编码">
+  <StandardPicker v-model:open="colorPickerOpen" v-model="form.colorIds" title="选择可用颜色" :tree="[]" :items="colorPickerItems" :width="'min(760px, calc(100vw - 32px))'" hide-tree multiple allow-empty row-select show-selected-filter dim-disabled-rows search-placeholder="搜索颜色名称或编码" />
+  <StandardPicker v-model:open="sizePickerOpen" v-model="form.sizeIds" title="选择可用尺码" :tree="[]" :items="sizePickerItems" :width="'min(760px, calc(100vw - 32px))'" hide-tree multiple allow-empty row-select show-selected-filter dim-disabled-rows search-placeholder="搜索尺码名称或编码">
     <template #filters="{ addSelected }"><a-select :value="undefined" :options="availableSizeGroups" show-search option-filter-prop="label" placeholder="选择尺码组，带入组内启用尺码" not-found-content="暂无含启用尺码的尺码组" style="width:100%" @change="value => addSelected(availableSizeGroups.find(group => group.value === value)?.sizeIds || [])" /></template>
   </StandardPicker>
   <a-modal :open="!!attachmentPreview" title="图片预览" :footer="null" @cancel="closeAttachmentPreview">

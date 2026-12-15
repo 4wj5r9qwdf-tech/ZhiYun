@@ -19,6 +19,8 @@ AI辅助工具：Codex（智能体）
 测试责任人：JY；AI辅助执行：Codex
 测试状态：组件交互及无头浏览器模拟接口检查通过，用户验收待完成
 测试范围与记录位置：见 Docs/功能任务/ZY-ERP-20261209-功能模板新增与选择示例完善.md；Docs/功能任务/ZY-ERP-20261209-功能模板样式扩展.md
+最近修改：2026-12-15，Codex，接入公共本机备份与异常恢复。仅记录单据字段，恢复前核验当前来源。
+依赖及测试：useDocumentBackup.ts、DocumentRecovery.vue、DocumentBackupStatus.vue，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
 -->
 <!--
   功能模板（系统模块）—— 织云 ERP 列表页标准件全集展览
@@ -38,6 +40,9 @@ AI辅助工具：Codex（智能体）
   演示数据：纯前端内存生成, 不入库不内置——刷新即重置
 -->
 <script setup lang="ts">
+import DocumentBackupStatus from '../components/DocumentBackupStatus.vue'
+import DocumentRecovery from '../components/DocumentRecovery.vue'
+import { useDocumentBackup } from '../composables/useDocumentBackup'
 import '../assets/standard-list-fill.css'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch, defineAsyncComponent } from 'vue'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -56,6 +61,7 @@ import StandardColumnWidthControl from '../components/StandardColumnWidthControl
 import StandardKeyboardGuide from '../components/StandardKeyboardGuide.vue'
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import SystemTemplateShowcase from './SystemTemplateShowcase.vue'
+import { can } from '../utils/perms'
 import { createSavedFormDefaults } from '../utils/savedFormDefaults'
 import { compareTableValues, estimateTableColumnWidth, fitTableColumns } from '../utils/tableColumnLayout'
 import { isComposingKey } from '../utils/keyboard'
@@ -547,7 +553,7 @@ const modeTwoSections = [
   { key:'detail', title:'明细信息', hint:'添加与调整明细' },
   { key:'confirm', title:'填写确认', hint:'检查已填写内容' },
 ]
-function openModeTwo() { modeTwoForm.value = emptyModeTwoForm(); modeTwoDetailId = 2; modeTwoInitial.value=JSON.stringify(modeTwoForm.value); modeTwoActive.value = 'basic'; modeTwoOpen.value = true; void nextTick(()=>{modeTwoFormRef.value?.clearValidate();if(modeTwoContent.value){modeTwoContent.value.scrollTop=0;modeTwoContent.value.querySelector<HTMLInputElement>('input:not([disabled])')?.focus()}}) }
+function openModeTwo() { if (backup.intercept('new')) return; modeTwoForm.value = emptyModeTwoForm(); modeTwoDetailId = 2; modeTwoInitial.value=JSON.stringify(modeTwoForm.value); modeTwoActive.value = 'basic'; modeTwoOpen.value = true; void nextTick(()=>{modeTwoFormRef.value?.clearValidate();if(modeTwoContent.value){modeTwoContent.value.scrollTop=0;modeTwoContent.value.querySelector<HTMLInputElement>('input:not([disabled])')?.focus()}}) }
 function goToModeTwo(key: string) { modeTwoActive.value = key; document.getElementById(`template-mode-two-${key}`)?.scrollIntoView({ behavior:'smooth', block:'start' }) }
 // 手动滚动时同步当前分区，避免侧边导航停留在上一次点击的位置。
 function syncModeTwoSection() {
@@ -560,7 +566,7 @@ function syncModeTwoSection() {
 function closeModeTwo() {
   if (modeTwoSaving.value) return
   if (JSON.stringify(modeTwoForm.value) === modeTwoInitial.value) { modeTwoOpen.value=false; return }
-  Modal.confirm({title:'放弃未保存的内容？',content:'关闭后，本次填写和明细修改不会保留。',okText:'放弃内容',cancelText:'继续填写',onOk:()=>{modeTwoOpen.value=false}})
+  Modal.confirm({title:'放弃未保存的内容？',content:'关闭后，本次填写和明细修改不会保留。',okText:'放弃内容',cancelText:'继续填写',onOk:()=>{backup.clear();modeTwoOpen.value=false}})
 }
 function openModeTwoPicker(kind:'org' | 'person') {
   modeTwoPickerKind.value=kind
@@ -595,6 +601,7 @@ async function saveModeTwo() {
     const data=modeTwoForm.value
     const now=dayjs().format(demoTimeFormat)
     demoRows.value.unshift({id:`mode-two-${Date.now()}`,code:data.code.trim(),name:data.name.trim(),orgId:data.orgId!,type:data.type,status:'0',amount:0,owner:modeTwoOwners.value.map(person=>person.name).join('、'),ownerIds:[...data.ownerIds],remark:data.remark,createdAt:now,updatedAt:now,reviewStatus:'pending',detailGroups:data.details.length ? [{title:'示例明细',items:data.details.map(line=>`${line.name.trim()} · ${line.quantity} 件`)}] : []})
+    backup.clear()
     modeTwoOpen.value=false; message.success('已保存到示例列表，刷新后重置')
   } finally { modeTwoSaving.value=false }
 }
@@ -605,6 +612,46 @@ const basicFormRoot = ref<HTMLElement>()
 const initialForm = ref('')
 const emptyForm = () => ({ id: null as string | null, code: '', name: '', orgId: undefined as string | undefined, type: '部门', status: '0', amount: undefined as number | undefined, owner: '', ownerIds: [] as string[], remark: '', details: [] as BasicDetail[] })
 const form = ref(emptyForm())
+// 两种新增样式共用一份新增备份。恢复时回到原样式，保留未填完的明细与稳定 ID。
+type ExampleBackup = { kind:'basic'; form:ReturnType<typeof emptyForm>; initial:string }
+  | { kind:'section'; form:ReturnType<typeof emptyModeTwoForm>; initial:string }
+const backup = useDocumentBackup<ExampleBackup>({
+  feature: 'template', title: '功能模板 · 录入示例', version: 1,
+  allowed: () => can('system:template:list'),
+  isOpen: () => showDlg.value || modeTwoOpen.value,
+  capture() {
+    if (modeTwoOpen.value && JSON.stringify(modeTwoForm.value) !== modeTwoInitial.value) {
+      return { id:'new', summary:modeTwoForm.value.name || '分区新增示例',
+        data:{ kind:'section', form:modeTwoForm.value, initial:modeTwoInitial.value } }
+    }
+    if (!showDlg.value || JSON.stringify(form.value) === initialForm.value) return
+    return { id:form.value.id || 'new', summary:form.value.name || '普通录入示例',
+      data:{ kind:'basic', form:form.value, initial:initialForm.value } }
+  },
+  async prepare(data, id) {
+    if (!Array.isArray(data.form.details) || !Array.isArray(data.form.ownerIds)) throw new Error('示例备份不完整')
+    if (data.kind === 'section') {
+      return () => {
+        modeTwoForm.value = data.form
+        modeTwoDetailId = Math.max(0, ...data.form.details.map(line => line.id)) + 1
+        modeTwoInitial.value = data.initial
+        modeTwoOpen.value = true
+      }
+    }
+    if (data.kind !== 'basic' || (data.form.id || 'new') !== id) throw new Error('示例记录不匹配')
+    const row = demoRows.value.find(item => item.id === id)
+    if (id !== 'new' && (!row || JSON.stringify(basicRowForm(row)) !== data.initial)) {
+      throw new Error('演示列表已重置或记录已修改，无法直接恢复旧修改。')
+    }
+    return () => {
+      isEdit.value = id !== 'new'
+      reusedPrevious.value = false
+      initialForm.value = data.initial
+      form.value = data.form
+      showDlg.value = true
+    }
+  },
+})
 const codeInput = ref()
 const reusedPrevious = ref(false)
 let basicDetailId = 0
@@ -639,6 +686,7 @@ function addBasicDetail() {
 }
 /** 业务接入时按用户和档案类型隔离缓存；主键始终来自空表单，当前选择的归属优先于缓存。 */
 function openAdd(usePrevious = true) {
+  if (backup.intercept('new')) return
   isEdit.value = false
   form.value = usePrevious ? formDefaults().load() : emptyForm()
   // 兼容旧版缓存仅有姓名的情况，确保后续选择和移除仍按人员 ID 处理。
@@ -649,9 +697,13 @@ function openAdd(usePrevious = true) {
   showDlg.value = true
   void nextTick(() => { formRef.value?.clearValidate(); codeInput.value?.focus({ cursor: 'all' }); const body = basicFormRoot.value?.closest<HTMLElement>('.ant-modal-body'); if (body) body.scrollTop = 0 })
 }
-function openEdit(row: any) {
+function basicRowForm(row: DemoRow) {
+  return { ...emptyForm(), id:row.id, code:row.code, name:row.name, orgId:row.orgId, type:row.type, status:row.status, amount:row.amount, owner:row.owner, ownerIds:ownerIdsFor(row), remark:row.remark, details:(row.sampleDetails || []).map((detail: BasicDetail)=>({ ...detail })) }
+}
+function openEdit(row: DemoRow) {
+  if (backup.intercept(row.id)) return
   isEdit.value = true
-  form.value = { ...emptyForm(), id:row.id, code:row.code, name:row.name, orgId:row.orgId, type:row.type, status:row.status, amount:row.amount, owner:row.owner, ownerIds:ownerIdsFor(row), remark:row.remark, details:(row.sampleDetails || []).map((detail: BasicDetail)=>({ ...detail })) }
+  form.value = basicRowForm(row)
   initialForm.value = JSON.stringify(form.value); showDlg.value = true
   void nextTick(() => { formRef.value?.clearValidate(); const body = basicFormRoot.value?.closest<HTMLElement>('.ant-modal-body'); if (body) body.scrollTop = 0 })
 }
@@ -659,13 +711,13 @@ function openEdit(row: any) {
 function clearBasicForm() {
   if (saving.value) return
   if (JSON.stringify(form.value) === initialForm.value) { openAdd(false); return }
-  Modal.confirm({ title:'清空当前填写内容？', content:selectedOrgId.value ? '已填写的资料和补充明细将清空，当前选中的组织会保留。' : '已填写的资料和补充明细将清空。', okText:'清空内容', cancelText:'继续填写', onOk:()=>openAdd(false) })
+  Modal.confirm({ title:'清空当前填写内容？', content:selectedOrgId.value ? '已填写的资料和补充明细将清空，当前选中的组织会保留。' : '已填写的资料和补充明细将清空。', okText:'清空内容', cancelText:'继续填写', onOk:()=>{backup.clear();openAdd(false)} })
 }
 /** 保留用户未保存的输入；保存进行时不能关闭，避免重复提交。 */
 function closeForm() {
   if (saving.value) return
   if (JSON.stringify(form.value) === initialForm.value) { showDlg.value = false; return }
-  Modal.confirm({ title: '放弃未保存的修改？', content: '关闭后，本次输入不会保存。', okText: '放弃修改', cancelText: '继续编辑', onOk: () => { showDlg.value = false } })
+  Modal.confirm({ title: '放弃未保存的修改？', content: '关闭后，本次输入不会保存。', okText: '放弃修改', cancelText: '继续编辑', onOk: () => { backup.clear(); showDlg.value = false } })
 }
 /** 真实业务将内存写入替换为 await API，确认保存成功后才能记忆表单并准备下一条。 */
 async function saveRow(continueAdding = false) {
@@ -695,6 +747,7 @@ async function saveRow(continueAdding = false) {
     } else {
       demoRows.value.unshift(row)
     }
+    backup.clear()
     formDefaults().save(form.value)
     if (continueAdding && !isEdit.value) {
       form.value.id = null
@@ -851,6 +904,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
 </script>
 
 <template>
+  <DocumentRecovery :backup="backup" />
   <div class="tpl-container">
     <StandardListLayout v-model:collapsed="treeCollapsed">
     <!-- 页头行：查询条件左置（定版布局：无标题无返回） -->
@@ -1013,7 +1067,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
             </template>
             <template v-else-if="column.key === 'ops'">
               <div class="ops-btns">
-                <a-button type="primary" size="small" @click="openEdit(record)">编辑</a-button>
+                <a-button type="primary" size="small" @click="openEdit(record as DemoRow)">编辑</a-button>
                 <a-button danger size="small" @click="removeOne(record)">删除</a-button>
               </div>
             </template>
@@ -1084,7 +1138,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
         </section>
         <section class="basic-form-section basic-remark"><a-form-item label="备注"><a-textarea v-model:value="form.remark" :maxlength="100" :rows="2" placeholder="可填写补充说明" show-count /></a-form-item></section>
       </a-form></div>
-      <template #footer><div class="continuous-add-footer"><a-button :disabled="saving" @click="closeForm">取消</a-button><a-button v-if="!isEdit" :loading="saving" @click="saveRow(true)">保存并新增</a-button><a-button type="primary" :loading="saving" @click="saveRow()">保存</a-button></div></template>
+      <template #footer><div class="continuous-add-footer"><DocumentBackupStatus :text="backup.status.value" /><a-button :disabled="saving" @click="closeForm">取消</a-button><a-button v-if="!isEdit" :loading="saving" @click="saveRow(true)">保存并新增</a-button><a-button type="primary" :loading="saving" @click="saveRow()">保存</a-button></div></template>
     </a-modal>
     <!-- 分区表单示例包含引用选择、明细编辑和保存确认；数据只保留在演示列表。 -->
     <a-modal :open="modeTwoOpen" title="新增页面模式二（示例）" :width="1080" :body-style="{ padding: 0, overflowX: 'hidden' }" :mask-closable="false" :keyboard="!modeTwoSaving" :closable="!modeTwoSaving" :footer="null" @cancel="closeModeTwo">
@@ -1130,7 +1184,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
           </a-form>
         </div>
       </div>
-      <div class="mode-two-footer"><span>示例数据仅在当前页面保留</span><a-button :disabled="modeTwoSaving" @click="closeModeTwo">取消</a-button><a-button type="primary" :loading="modeTwoSaving" @click="saveModeTwo">保存示例</a-button></div>
+      <div class="mode-two-footer"><DocumentBackupStatus v-if="backup.status.value" :text="backup.status.value" /><span v-else>保存示例后仅在当前页面显示</span><a-button :disabled="modeTwoSaving" @click="closeModeTwo">取消</a-button><a-button type="primary" :loading="modeTwoSaving" @click="saveModeTwo">保存示例</a-button></div>
     </a-modal>
     <SystemTemplateShowcase v-model:open="showcaseOpen" @open-section-form="openModeTwo" />
     <SystemTemplateReports v-if="reportsOpen" v-model:open="reportsOpen" />

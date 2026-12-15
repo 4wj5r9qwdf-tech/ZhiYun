@@ -1,26 +1,29 @@
 <!--
 文件用途：提供织云 ERP TagManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP TagManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
 关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
-依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
+依赖与引用：Docs/规范/前端规范.md；frontend/src/components/StandardSidebarToggle.vue；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261209-树侧栏折叠手柄；复用主菜单边缘的公共手柄；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试责任人：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-功能模板样式扩展.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
-import { computed, nextTick, onActivated, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onActivated, onMounted, onBeforeUnmount, ref, useId } from 'vue'
 import { SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
@@ -28,6 +31,9 @@ import { addTag, addTagGroup, deleteTag, deleteTagGroup, editTag, editTagGroup, 
 import api from '../api'
 import { MODULES, MODULE_FUNCTIONS } from '../config/modules'
 import { can } from '../utils/perms'
+import StandardSidebarToggle from '../components/StandardSidebarToggle.vue'
+
+const tagTreeId = useId()
 
 type TagRow = { tagId: string; moduleKey: string; moduleName: string; groupId: string; groupName: string; tagName: string; isCommon: string; status: string }
 type TagGroup = { groupId: string; moduleKey: string; groupName: string; isDefault: string; sortOrder: number; tagCount: number }
@@ -46,6 +52,9 @@ const loading = ref(false)
 const visible = ref(false)
 const viewOnly = ref(false)
 const editing = ref(false)
+// 标签与分组分别锁定保存，避免键盘和鼠标同时发起重复新增。
+const tagSaving = ref(false)
+const groupSaving = ref(false)
 /** 选择已有模块或手动新建模块，避免同一名称出现两个输入框。 */
 const creatingModule = ref(false)
 const form = ref({ tagId: '', moduleKey: '', moduleName: '', groupId: '', tagName: '', isCommon: '0', status: '0' })
@@ -473,8 +482,10 @@ function openGroupEdit(group: TagGroup) {
 }
 
 async function saveGroup() {
+  if (groupSaving.value) return
   const groupName = groupForm.value.groupName.trim()
   if (!groupName) return message.warning('请输入分组名称')
+  groupSaving.value = true
   try {
     if (groupEditing.value) await editTagGroup({ ...groupForm.value, groupName })
     else await addTagGroup({ moduleKey: groupForm.value.moduleKey, groupName })
@@ -484,6 +495,7 @@ async function saveGroup() {
     managedGroups.value = [...formGroups.value]
     if (form.value.moduleKey === groupForm.value.moduleKey) form.value.groupId ||= formGroups.value.find(item => item.groupName === groupName)?.groupId || ''
   } catch (error: any) { message.error(error?.response?.data?.msg || '分组保存失败') }
+  finally { groupSaving.value = false }
 }
 
 function confirmDeleteGroup(group: TagGroup) {
@@ -507,8 +519,10 @@ function asTagRow(row: unknown): TagRow {
 function rowKey(row: TagRow) { return String(row.tagId) }
 
 async function save() {
+  if (tagSaving.value) return
   const tagName = form.value.tagName.trim()
   if (!tagName) return message.warning('请输入标签名')
+  tagSaving.value = true
   try {
     if (editing.value) {
       await editTag({ ...form.value, tagName })
@@ -525,7 +539,7 @@ async function save() {
     await loadModules()
   } catch (error: any) {
     message.error(error?.response?.data?.msg || '保存失败')
-  }
+  } finally { tagSaving.value = false }
 }
 
 /** 删除未被业务记录引用的标签；后端会在事务内再次校验引用关系。 */
@@ -659,7 +673,7 @@ onBeforeUnmount(() => widthObserver?.disconnect())
       </a-dropdown>
     </div>
     <div class="tag-layout" :class="{ 'tree-collapsed': treeCollapsed }">
-      <aside class="tag-tree-panel" :class="{ collapsed: treeCollapsed }">
+      <aside :id="tagTreeId" class="tag-tree-panel" :class="{ collapsed: treeCollapsed }" :inert="treeCollapsed" :aria-hidden="treeCollapsed">
         <div class="tree-head">
           <span class="tree-title">模块 / 功能 / 分组</span>
           <a class="tree-clear" @click="resetFilter">重置</a>
@@ -678,7 +692,8 @@ onBeforeUnmount(() => widthObserver?.disconnect())
           </div>
         </div>
       </aside>
-      <button type="button" class="tree-toggle" :class="{ 'at-left': treeCollapsed }" :aria-label="treeCollapsed ? '展开树' : '收起树'" :title="treeCollapsed ? '展开模块树' : '收起模块树'" @click="toggleTree" />
+      <!-- 保留原有切换后的列宽调整，仅统一手柄位置与状态说明。 -->
+      <StandardSidebarToggle :collapsed="treeCollapsed" :controls="tagTreeId" label="模块树" @toggle="toggleTree" />
       <main class="tag-main">
         <a-table :columns="columns" :data-source="pagedRows" :loading="loading" :pagination="{ current: pageNum, pageSize, total, showSizeChanger: true, showQuickJumper: true, showTotal: showTotalText, onChange: onPageChange, hideOnSinglePage: false }"
           :row-selection="rowSelection" :scroll="{ x: tableScrollWidth, y: 'calc(100vh - 360px)' }" table-layout="fixed" :row-key="rowKey" size="middle" class="tag-table zy-fill-table" @change="onTableChange">
@@ -702,8 +717,8 @@ onBeforeUnmount(() => widthObserver?.disconnect())
       </main>
     </div>
     <!-- 新增允许选择功能归属；编辑锁定功能，避免迁移标签导致历史关联语义改变。 -->
-    <a-modal v-model:open="visible" :title="viewOnly ? '查看标签' : editing ? '编辑标签' : '新增标签'" :mask-closable="false" :keyboard="false" :footer="viewOnly ? null : undefined" @ok="save">
-      <a-form layout="vertical" :disabled="viewOnly">
+    <a-modal v-model:open="visible" :confirm-loading="tagSaving" :title="viewOnly ? '查看标签' : editing ? '编辑标签' : '新增标签'" :mask-closable="false" :keyboard="false" :footer="viewOnly ? null : undefined" @ok="save">
+      <a-form layout="vertical" :disabled="viewOnly" v-business-form-keyboard="{ enabled: visible && !editing && !viewOnly && !tagSaving && can('system:tag:add'), submit: save }"><StandardFormKeyboardHint v-if="visible && !editing && !viewOnly && !tagSaving && can('system:tag:add')" action="保存" />
         <a-form-item label="功能归属" required>
           <a-input v-if="editing || creatingModule" v-model:value="form.moduleName" :disabled="editing" placeholder="请输入新功能名称" :maxlength="100" />
           <a-select v-else v-model:value="form.moduleKey" show-search option-filter-prop="label" placeholder="选择已有功能" @change="selectFormModule(String($event))">
@@ -745,8 +760,8 @@ onBeforeUnmount(() => widthObserver?.disconnect())
         </template>
       </a-list>
     </a-modal>
-    <a-modal v-model:open="groupFormOpen" :title="groupEditing ? '重命名分组' : '新增分组'" ok-text="保存" cancel-text="取消" @ok="saveGroup">
-      <a-form layout="vertical"><a-form-item label="分组名称" required><a-input v-model:value="groupForm.groupName" :maxlength="100" /></a-form-item></a-form>
+    <a-modal v-model:open="groupFormOpen" :confirm-loading="groupSaving" :title="groupEditing ? '重命名分组' : '新增分组'" ok-text="保存" cancel-text="取消" @ok="saveGroup">
+      <a-form layout="vertical" v-business-form-keyboard="{ enabled: groupFormOpen && !groupEditing && !groupSaving && can('system:tag:add'), submit: saveGroup }"><StandardFormKeyboardHint v-if="groupFormOpen && !groupEditing && !groupSaving && can('system:tag:add')" action="保存" /><a-form-item label="分组名称" required><a-input v-model:value="groupForm.groupName" :maxlength="100" /></a-form-item></a-form>
     </a-modal>
     <a-modal v-model:open="batchEditOpen" title="批量编辑标签" ok-text="保存" cancel-text="取消" @ok="saveBatchEdit">
       <a-form layout="vertical">
@@ -789,13 +804,6 @@ onBeforeUnmount(() => widthObserver?.disconnect())
 .tree-node { display: inline-flex; align-items: center; gap: 6px; }
 .type-tag { padding: 1px 5px; line-height: 16px; border: 1px solid #D9DDE5; border-radius: 4px; color: #4E5969; font-size: 11px; }
 .tree-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #E8F3FF; color: #1E5EFF; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; }
-.tree-toggle { position: absolute; top: 50%; transform: translateY(-50%); left: -4px; z-index: 6; width: 8px; min-width: 0; height: 36px; padding: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center; cursor: pointer; background: #fff; border: 1px solid #E5E8EF; border-radius: 4px; transition: left .2s, border-color .15s; }
-.tree-toggle::before { content: ''; width: 0; height: 0; border: 3.5px solid transparent; border-right-color: #86909C; margin-left: -2px; }
-
-.tree-toggle.at-left::before { border-right-color: transparent; border-left-color: #86909C; margin-left: 2px; }
-.tree-toggle:hover { border-color: #1E5EFF; }
-.tree-toggle:hover::before { border-right-color: #1E5EFF; }
-.tree-toggle.at-left:hover::before { border-left-color: #1E5EFF; border-right-color: transparent; }
 .tag-main { flex: 1; min-width: 0; }
 .filter-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: #fff; padding: 12px; border-radius: 10px; box-shadow: 0 2px 8px rgba(29,33,41,.06); margin-bottom: 12px; }
 .filter-spacer { flex: 1 1 auto; min-width: 8px; }

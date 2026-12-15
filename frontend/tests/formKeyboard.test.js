@@ -99,6 +99,17 @@ test('筛选与批量应用字段保留自身回车，连续录入时跨过它�
   filter.focus();assert.equal(key(filter).defaultPrevented,false);await settle();assert.equal(submitted,0)
 })
 
+test('表格数量字段接管普通回车，进入时全选且快捷保存仍有效',async()=>{
+  let saved=0
+  const root=form('<input id="first"><input id="quantity" value="123.5" data-form-entry-managed data-form-entry-select-all><input id="last">',()=>saved++)
+  const first=root.querySelector('#first'),quantity=root.querySelector('#quantity')
+  first.focus();key(first);await settle()
+  assert.equal(browser.document.activeElement,quantity)
+  assert.equal(quantity.selectionStart,0);assert.equal(quantity.selectionEnd,quantity.value.length)
+  assert.equal(key(quantity).defaultPrevented,false);await settle();assert.equal(browser.document.activeElement,quantity)
+  key(quantity,{ctrlKey:true});await settle();assert.equal(saved,1)
+})
+
 test('分页末项执行翻页，快捷键独立执行保存，并聚焦下一页可用字段',async()=>{
   let saved=0,advanced=0
   const root=browser.document.createElement('div')

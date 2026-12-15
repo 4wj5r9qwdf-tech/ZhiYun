@@ -1,6 +1,6 @@
 <!--
 文件用途：独立维护部件、裁剪类型或裁片中的一种基础资料目录。
-文件版本：1.2.0
+文件版本：1.3.0
 功能目的：将可复用基础档案按业务功能分开管理，供款式部件裁剪构成引用。
 设计思路：通过固定路由属性选择一种目录；共享展示和表单代码，但每种资料使用独立菜单、权限和数据库表。
 实现方法：按 kind 调用白名单目录 API，服务端生成数字编码和助记码建议，并执行引用检查、启停和审计。
@@ -9,16 +9,19 @@
 初始开发人员：Codex（智能体）
 初始开发时间：2026-11-25
 当前责任人：JY
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-01
-修改标记：ZY-ERP-20261201-裁剪类型资料审计列及全列宽度适配；基础目录增删改权限拆分
-最近测试时间：2026-12-01
-测试人员：Codex（开发自测）
-测试状态：npm run build 的 TypeScript 检查和 Vite 生产构建通过；实际 CRUD 页面流程及全列宽度待 JY 验收
-测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261201-裁剪类型资料审计列及全列宽度适配；基础目录增删改权限拆分；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
 import { computed, ref, watch } from 'vue'
 import message from 'ant-design-vue/es/message'
@@ -253,7 +256,7 @@ watch(() => props.kind, (kind) => {
     </template>
   </StandardListLayout>
   <a-modal :open="dialogOpen" :title="`${editing?'编辑':'新增'}${title}`" :width="620" :mask-closable="false" :keyboard="false" @cancel="dialogOpen=false">
-    <a-form layout="vertical">
+    <a-form layout="vertical" v-business-form-keyboard="{ enabled: dialogOpen && !editing && !saving && canList && can(labels[props.kind].addPermission), submit: () => save(false) }"><StandardFormKeyboardHint v-if="dialogOpen && !editing && !saving && canList && can(labels[props.kind].addPermission)" action="保存" />
       <a-form-item label="编码"><a-input v-model:value="form.code" :maxlength="20" placeholder="编码可手填；自动编码开启时留空生成" /></a-form-item>
       <a-form-item :label="`${title}名称`" required><a-input v-model:value="form.name" :maxlength="kind==='piece'?100:80" :placeholder="`请输入${title}名称`" @blur="previewMnemonic()" /></a-form-item>
       <a-form-item label="助记码"><a-input v-model:value="form.mnemonicCode" :maxlength="100" placeholder="随名称自动生成，可手动编辑" @change="editMnemonic" /><div class="mnemonic-tools"><span>随名称自动生成；手动修改后保留填写内容。</span><a-button type="link" size="small" @click="previewMnemonic(true)">按名称重新生成</a-button></div></a-form-item>

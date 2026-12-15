@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP ColorManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP ColorManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,17 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 全局颜色基础资料：供物料、款式等业务复用；停用项保留供历史显示。 / Shared color master for material and style workflows. */
 import '../assets/standard-list-fill.css'
 import { computed, onMounted, ref } from 'vue'
@@ -223,7 +226,7 @@ onMounted(load)
   </StandardListLayout>
 
   <a-modal :open="showDialog" :title="isReadOnly?'查看颜色':isEdit?'编辑颜色':'新增颜色'" :width="620" :mask-closable="false" :keyboard="false" :closable="!saving" @cancel="closeForm">
-    <a-form layout="vertical" :disabled="isReadOnly">
+    <a-form layout="vertical" :disabled="isReadOnly" v-business-form-keyboard="{ enabled: showDialog && !isEdit && !isReadOnly && !saving && canAdd, submit: () => saveColor(false) }"><StandardFormKeyboardHint v-if="showDialog && !isEdit && !isReadOnly && !saving && canAdd" action="保存" />
       <a-form-item label="颜色编码" required><a-input v-model:value="form.code" :disabled="isEdit" :maxlength="40" placeholder="自动生成建议值，可自行修改" /><div class="field-help">编码创建后固定；自动生成值可在保存前修改。</div></a-form-item>
       <a-form-item label="颜色名称" required><a-input v-model:value="form.name" :maxlength="80" placeholder="例如：藏青" /></a-form-item>
       <a-form-item label="色样 / 色值"><div class="color-input"><input v-model="form.color_value" type="color" :disabled="isReadOnly" aria-label="选择色样" /><a-input v-model:value="form.color_value" :maxlength="7" placeholder="#1E5EFF" /><span v-if="form.color_value" class="color-swatch large" :style="{ backgroundColor: form.color_value }" /></div><div class="field-help">可选；填写六位十六进制色值。屏幕色样仅辅助辨认，不能替代实物色卡或供应商色号。</div></a-form-item>

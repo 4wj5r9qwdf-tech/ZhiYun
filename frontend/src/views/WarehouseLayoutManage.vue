@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP WarehouseLayoutManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP WarehouseLayoutManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,17 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
 import { AppstoreOutlined, DatabaseOutlined, EnvironmentOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
@@ -613,7 +616,7 @@ onMounted(async () => { loadColState(); await Promise.all([loadOptions(), loadCo
   </a-modal>
   <a-modal v-model:open="dialogOpen" :title="`${viewOnly ? '查看' : editing ? '编辑' : '新增'}${formTypeName}`" :width="720" :mask-closable="false" :keyboard="false" :confirm-loading="saving" :closable="!saving" :footer="null">
     <div v-if="!editing" class="form-reuse-tip"><span>{{ reusedPrevious ? '已带入上次成功保存的内容，可修改编码和名称后继续保存。' : '连续录入可使用“保存并新增”，保存后继续保留当前内容。' }}</span><a-button type="link" size="small" :disabled="saving" @click="openAdd(false)">清空内容</a-button></div>
-    <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" :disabled="viewOnly" class="location-form">
+    <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" :disabled="viewOnly" class="location-form" v-business-form-keyboard="{ enabled: dialogOpen && !editing && !viewOnly && !saving && canEnter('inventory:location:add'), submit: () => save(false) }"><StandardFormKeyboardHint v-if="dialogOpen && !editing && !viewOnly && !saving && canEnter('inventory:location:add')" action="保存" />
       <a-row :gutter="16">
         <a-col :span="12"><a-form-item label="所属仓库" name="warehouseId">
           <a-input v-if="editing" :value="warehouseLabel(form.warehouseId)" disabled />

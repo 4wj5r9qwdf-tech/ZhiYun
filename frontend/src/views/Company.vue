@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP Company的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP Company的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,17 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /**
  * 公司档案（系统模块）—— ant-design-vue 重构版：
  * - a-card 卡片列表（logo/宣传语/背景模式/状态/默认标记）
@@ -135,9 +138,10 @@ async function doUpload(file: File, target: 'logo' | 'bg', input: HTMLInputEleme
 }
 
 async function save() {
-  if (viewOnly.value || !can(isEdit.value ? 'system:company:edit' : 'system:company:add')) return
-  try { await formRef.value?.validate() } catch { return }
+  if (saving.value || viewOnly.value || !can(isEdit.value ? 'system:company:edit' : 'system:company:add')) return
+  // 校验期间同样禁止并发保存。
   saving.value = true
+  try { await formRef.value?.validate() } catch { saving.value = false; return }
   try {
     const payload: any = {
       companyName: form.value.companyName,
@@ -241,7 +245,7 @@ function remove(row: any) {
       cancel-text="取消"
       @ok="save"
     >
-      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" layout="vertical">
+      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" layout="vertical" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !viewOnly && !saving && !uploadingLogo && !uploadingBg && can('system:company:add'), submit: save }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !viewOnly && !saving && !uploadingLogo && !uploadingBg && can('system:company:add')" action="保存" />
         <a-form-item label="公司名称" name="companyName">
           <a-input v-model:value="form.companyName" placeholder="如：河北佰信达实业有限公司" />
         </a-form-item>

@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP CustomerManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP CustomerManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -9,16 +9,20 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-07
-修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
-最近测试时间：2026-12-07
-测试人员：Codex（智能体）
-测试状态：前端生产构建通过
-测试范围与记录位置：Docs/项目记录/测试与验收清单.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓；ZY-ERP-20261209-业务新增表单键盘录入；组织树加载排查
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建、模拟接口组件及无头浏览器组织树测试通过；真实员工会话和业务验收待完成
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-组织树加载排查.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 客户档案列表，保留统一列设置、拖拽与弹窗样式。
  * 主档、多个联系人及地址通过后端事务统一保存，通用标签使用 TagSelect 组件。
  */
@@ -381,6 +385,8 @@ const showDlg = ref(false)
 const isEdit = ref(false)
 const viewOnly = ref(false)
 const saving = ref(false)
+// 同名提醒未关闭时不能重复打开提醒或绕过确认。
+const duplicateConfirmOpen = ref(false)
 const formRef = ref()
 
 /** 客户表单复用标准弹窗；多联系人、多地址随主档统一保存。 */
@@ -389,6 +395,14 @@ const salesFilter = ref<string>()
 const tagFilter = ref<string>()
 const salesOptions = ref<any[]>([])
 const orgNodes = ref<any[]>([])
+const canViewOrg = computed(() => can('system:org:list'))
+const salesLoading = ref(false)
+const orgLoading = ref(false)
+const salesLoadError = ref('')
+const orgLoadError = ref('')
+let salesRequest: Promise<void> | undefined
+let orgRequest: Promise<void> | undefined
+let orgRequestVersion = 0
 const tagOptions = ref<any[]>([])
 /** 国家/地区编码统一来自基础资料；客户所在地区与地址所在地区分别选择。 */
 const countryOptions = ref<{ country_code: string; name_zh: string; name_en: string; status: string }[]>([])
@@ -418,18 +432,38 @@ const salesTree = computed<PickerOrg[]>(() => {
   return roots
 })
 /** 人员可同时属于行政组织和生产小组；保留两条 ID 路径，任一路径命中树筛选即可。 */
-const salesPickerItems = computed(() => salesOptions.value.map(p => ({ id: String(p.value), name: String(p.label), orgId: String(p.group_id || p.org_id || '__unassigned__'), orgIds: [p.org_id, p.group_id].filter(Boolean).map(String).concat(!p.org_id && !p.group_id ? ['__unassigned__'] : []), orgName: p.org_name || '—', groupName: p.group_name || '—', posts: p.posts || '—' })))
+const salesPickerItems = computed(() => {
+  const nameCounts = new Map<string, number>(), identityCounts = new Map<string, number>()
+  const identity = (person: any) => [person.label, person.org_name, person.group_name, person.posts].map(value => String(value || '')).join('\u0000')
+  for (const person of salesOptions.value) {
+    nameCounts.set(String(person.label), (nameCounts.get(String(person.label)) || 0) + 1)
+    identityCounts.set(identity(person), (identityCounts.get(identity(person)) || 0) + 1)
+  }
+  return salesOptions.value.map(p => {
+    // 同名时用接口已有的组织和岗位区分；完全相同时再显示接口已有的人员标识，不转换长整型 ID。
+    const duplicateName = (nameCounts.get(String(p.label)) || 0) > 1
+    const duplicateIdentity = (identityCounts.get(identity(p)) || 0) > 1
+    const label = duplicateName ? [p.label, p.org_name, p.group_name, p.posts, duplicateIdentity ? `人员标识 ${p.value}` : ''].filter(Boolean).join(' · ') : String(p.label)
+    return { id:String(p.value), name:duplicateIdentity ? `${p.label}（标识 ${p.value}）` : String(p.label), selectedLabel:label, orgId:String(p.group_id || p.org_id || '__unassigned__'), orgIds:[p.org_id, p.group_id].filter(Boolean).map(String).concat(!p.org_id && !p.group_id ? ['__unassigned__'] : []), orgName:p.org_name || '—', groupName:p.group_name || '—', posts:p.posts || '—', searchText:[p.label,p.org_name,p.group_name,p.posts].filter(Boolean).join(' ') }
+  })
+})
 const salesPickerColumns = [{ title: '姓名', dataIndex: 'name', key: 'name' }, { title: '组织', dataIndex: 'orgName', key: 'orgName' }, { title: '小组', dataIndex: 'groupName', key: 'groupName' }, { title: '岗位', dataIndex: 'posts', key: 'posts' }]
 const salesPickerOpen = ref(false)
 const salesSelection = ref<string[]>([])
-const selectedSalesName = computed(() => salesOptions.value.find(p => String(p.value) === form.value.sales_representative_id)?.label || (form.value.sales_representative_id ? '当前人员不可用，请重新选择' : ''))
+const selectedSalesName = computed(() => salesPickerItems.value.find(p => p.id === form.value.sales_representative_id)?.selectedLabel || (form.value.sales_representative_id ? '当前人员不可用，请重新选择' : ''))
 /** 岗位和小组只是查找条件，不要求人员必须属于某个预置的业务员岗位。 */
 function salesItemFilter(item: { id: string }) {
   const person = salesOptions.value.find(p => String(p.value) === item.id)
   return !!person && (!postFilter.value || String(person.posts || '').split('、').includes(postFilter.value)) && (!groupFilter.value || String(person.group_id || '') === groupFilter.value)
 }
 /** 每次打开清空临时筛选，并带入当前已选人员；取消选择器不会修改主表单。 */
-function openSalesPicker() { postFilter.value = undefined; groupFilter.value = undefined; salesSelection.value = form.value.sales_representative_id ? [form.value.sales_representative_id] : []; salesPickerOpen.value = true }
+function openSalesPicker() {
+  postFilter.value = undefined; groupFilter.value = undefined
+  salesSelection.value = form.value.sales_representative_id ? [form.value.sales_representative_id] : []
+  salesPickerOpen.value = true
+  // 首屏尚在加载时复用请求；再次打开时刷新选项，不重置客户表单。
+  void loadSalesReferences()
+}
 /** 选择器确认后保存人员 ID，而不是姓名，并即时清除必填项的旧错误提示。 */
 function selectSales(ids: string[]) { form.value.sales_representative_id = ids[0]; formRef.value?.validateFields(['sales_representative_id']).catch(() => {}) }
 const emptyForm = () => ({ id: null as number | null, categoryId: undefined as string | undefined, categoryName: '', customer_code: '', customer_name: '', customer_short_name: '', unified_social_credit_code: '', country_region: '', country_region_code: undefined as string | undefined, sales_representative_id: undefined as string | undefined, remark: '', status: '0', contacts: [] as any[], addresses: [] as any[], tagOptions: [] as { label: string; value: string; disabled?: boolean }[], tagIds: [] as string[] })
@@ -506,7 +540,7 @@ function saveAddress() {
  * 客户编号由数据库生成，前端显示但不参与编号生成或修改。
  */
 async function save() {
-  if (saving.value) return
+  if (saving.value || duplicateConfirmOpen.value) return
   saving.value = true
   let duplicate: any
   try {
@@ -519,7 +553,16 @@ async function save() {
     else message.error(e?.response?.data?.msg || e.message || '保存前检查失败')
     return
   } finally { saving.value = false }
-  if (Number(duplicate.data) > 0) { Modal.confirm({ title: '存在同名客户', content: '已有同名客户，是否仍然保存？', onOk: persist }); return }
+  if (Number(duplicate.data) > 0) {
+    duplicateConfirmOpen.value = true
+    Modal.confirm({
+      title: '存在同名客户', content: '已有同名客户，是否仍然保存？',
+      // 保存失败时确认框仍可重试；取消或成功后才解锁。
+      onOk: async () => { await persist(); duplicateConfirmOpen.value = false },
+      onCancel: () => { duplicateConfirmOpen.value = false },
+    })
+    return
+  }
   try { await persist() } catch { /* persist 已显示错误，保持弹窗供修改 */ }
 }
 /** 主档、联系人、地址及标签一次提交给后端事务；成功后刷新列表和可选标签。 */
@@ -551,27 +594,81 @@ function deleteCustomer(row: any) {
     },
   })
 }
-/**
- * 人员和标签来自客户所需的现有接口；只有具备组织查看权限才请求完整组织列表。
- * 组织列表不可用时 salesTree 会从人员选项构建有限的组织/小组树，人员选择仍可使用。
- */
+/** 业务员和组织分别加载；任一资料失败或缓慢都不会阻塞另一项。 */
+function loadSalesPeople(): Promise<void> {
+  if (salesRequest) return salesRequest
+  salesLoading.value = true; salesLoadError.value = ''
+  const task = (async () => {
+    try {
+      const response: any = await api.get('/system/customer/sales-options')
+      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('业务员加载失败')
+      salesOptions.value = response.data
+    } catch { salesLoadError.value = '业务员加载失败' }
+    finally { salesLoading.value = false }
+  })()
+  salesRequest = task
+  void task.finally(() => { if (salesRequest === task) salesRequest = undefined })
+  return task
+}
+
+/** 只有具备组织目录权限才读取完整树；失败时保留业务员所属组织并提示重试。 */
+function loadSalesOrgs(): Promise<void> {
+  if (!canViewOrg.value) return Promise.resolve()
+  if (orgRequest) return orgRequest
+  const version = ++orgRequestVersion
+  orgLoading.value = true; orgLoadError.value = ''
+  const task = (async () => {
+    try {
+      const response: any = await api.get('/system/org/list')
+      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('组织架构加载失败')
+      if (version === orgRequestVersion && canViewOrg.value) orgNodes.value = response.data
+    } catch {
+      if (version === orgRequestVersion && canViewOrg.value) orgLoadError.value = '完整组织架构加载失败，可重试'
+    } finally { if (version === orgRequestVersion) orgLoading.value = false }
+  })()
+  orgRequest = task
+  void task.finally(() => { if (orgRequest === task) orgRequest = undefined })
+  return task
+}
+function loadSalesReferences(): Promise<void> {
+  return Promise.all([loadSalesPeople(), loadSalesOrgs()]).then(() => undefined)
+}
+// 权限撤销后立即丢弃目录及在途旧响应；仍可按客户接口允许的业务员归属组织筛选。
+watch(canViewOrg, allowed => {
+  if (allowed) void loadSalesOrgs()
+  else { orgRequestVersion++; orgRequest = undefined; orgLoading.value = false; orgLoadError.value = ''; orgNodes.value = [] }
+})
+
+/** 标签、地区及组织选项互不依赖；失败不会覆盖其他请求已返回的结果。 */
 async function loadOptions() {
-  const orgRequest = can('system:org:list') ? api.get('/system/org/list').catch(() => ({ data: [] })) : Promise.resolve({ data: [] })
-  const [people, tags, orgs, countries]: any[] = await Promise.all([api.get('/system/customer/sales-options'), getTagOptions('customer_master'), orgRequest, api.get('/system/country-region/options').catch(() => null)])
-  salesOptions.value = people.data || []
-  tagOptions.value = (tags.data || []).map((t: any) => ({ label: t.tagName, value: String(t.tagId) }))
-  orgNodes.value = orgs.data || []
-  if (countries?.code === 200) countryOptions.value = countries.data || []
-  else message.error('国家/地区资料加载失败，请稍后重试')
+  await Promise.all([
+    loadSalesReferences(),
+    (async () => {
+      try {
+        const response: any = await getTagOptions('customer_master')
+        if (response.code !== 200 || !Array.isArray(response.data)) throw new Error()
+        tagOptions.value = response.data.map((t: any) => ({ label: t.tagName, value: String(t.tagId) }))
+      } catch { message.error('客户标签加载失败，请稍后重试') }
+    })(),
+    (async () => {
+      try {
+        const response: any = await api.get('/system/country-region/options')
+        if (response.code !== 200 || !Array.isArray(response.data)) throw new Error()
+        countryOptions.value = response.data
+      } catch { message.error('国家/地区资料加载失败，请稍后重试') }
+    })(),
+  ])
 }
 
 // 前端过滤示例（若后端已支持 keyword 过滤，可直接用 rows）
 const filteredRows = computed(() => rows.value)
 
 onMounted(async () => {
+  // 分类初始化可能需要等待，不应阻塞业务员和组织树的首屏加载。
+  void loadOptions()
   await loadCustomerCategories(true)
   loadColState()
-  loadList(); loadOptions()
+  loadList()
   void scheduleAutoFit()
   widthObserver = new ResizeObserver(() => { void scheduleAutoFit() })
   nextTick(() => {
@@ -725,7 +822,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
 
     <!-- 客户主档与子项在主弹窗内统一保存；子弹窗确认后仅写回本地草稿。 -->
     <a-modal :open="showDlg" :mask-closable="false" :keyboard="false" :title="viewOnly ? '查看客户档案' : isEdit ? '编辑客户档案' : '新增客户档案'" :width="'min(960px, calc(100vw - 32px))'" :body-style="{ maxHeight: '65vh', overflowY: 'auto', overflowX: 'hidden' }" :confirm-loading="saving" ok-text="保存" cancel-text="取消" :footer="viewOnly ? null : undefined" @ok="save" @cancel="closeCustomer">
-      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" :disabled="viewOnly">
+      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" :disabled="viewOnly" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !viewOnly && !saving && !duplicateConfirmOpen && can('system:customer:add'), submit: save }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !viewOnly && !saving && !duplicateConfirmOpen && can('system:customer:add')" action="保存" />
         <section class="customer-form-section">
           <h3>基本信息</h3>
           <a-row :gutter="16">
@@ -736,7 +833,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
             <a-col :xs="24" :sm="12"><a-form-item label="客户所在国家/地区"><span v-if="viewOnly">{{ countryDisplay(form.country_region_code, form.country_region) || '—' }}</span><CountryRegionSelect v-else v-model="form.country_region_code" :options="countryOptions" :legacy-name="form.country_region" @change="value => form.country_region = value?.name_zh || ''" /></a-form-item></a-col>
             <a-col :xs="24" :sm="12"><a-form-item label="客户分类"><a-tree-select v-model:value="form.categoryId" :tree-data="categoryFormTree" :disabled="viewOnly || categoryConfigUnavailable" allow-clear show-search tree-node-filter-prop="title" :placeholder="form.categoryName || '选择客户分类'" /><div v-if="categoryConfigUnavailable" style="color:#d46b08">默认客户分类类型不可用或无权访问，请检查参数和分类权限。</div></a-form-item></a-col>
             <a-col :xs="24" :sm="12"><a-form-item label="客户标签"><span v-if="viewOnly">{{ form.tagOptions?.map((item: any) => item.label).join('、') || '—' }}</span><TagSelect v-else v-model="form.tagIds" :selected-options="form.tagOptions" module-key="customer_master" module-name="客户档案" /></a-form-item></a-col>
-            <a-col :xs="24" :sm="12"><a-form-item label="业务员" name="sales_representative_id"><span v-if="viewOnly">{{ selectedSalesName || '—' }}</span><a-input v-else :value="selectedSalesName" readonly placeholder="从人员信息中选择" @click="openSalesPicker"><template #suffix><a @click.stop="openSalesPicker">选择人员</a></template></a-input></a-form-item></a-col>
+            <a-col :xs="24" :sm="12"><a-form-item label="业务员" name="sales_representative_id"><span v-if="viewOnly">{{ selectedSalesName || '—' }}</span><a-input v-else :value="selectedSalesName" readonly placeholder="从人员信息中选择" @click="openSalesPicker"><template #suffix><a role="button" tabindex="0" data-form-entry @click.stop="openSalesPicker" @keydown.enter.prevent.stop="openSalesPicker" @keydown.space.prevent.stop="openSalesPicker">选择人员</a></template></a-input></a-form-item></a-col>
             <a-col :xs="24"><a-form-item label="备注"><a-textarea v-model:value="form.remark" :maxlength="2000" :rows="2" placeholder="可不填" /></a-form-item></a-col>
           </a-row>
         </section>
@@ -764,12 +861,12 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
       </a-form>
     </a-modal>
 
-    <StandardPicker v-model:open="salesPickerOpen" v-model="salesSelection" title="选择业务员" :tree="salesTree" :items="salesPickerItems" :columns="salesPickerColumns" :item-filter="salesItemFilter" @confirm="selectSales">
-      <template #filters><a-space wrap><a-select v-model:value="postFilter" :options="posts" placeholder="岗位" allow-clear style="width:160px" /><a-select v-model:value="groupFilter" :options="groups" placeholder="小组" allow-clear style="width:160px" /></a-space></template>
+    <StandardPicker v-model:open="salesPickerOpen" v-model="salesSelection" title="选择业务员" :tree="salesTree" :items="salesPickerItems" :columns="salesPickerColumns" :item-filter="salesItemFilter" :tree-loading="orgLoading || salesLoading" :tree-error="salesLoadError || orgLoadError" :items-loading="salesLoading" :confirm-disabled="salesLoading || !!salesLoadError" :table-scroll-x="520" :width="'min(920px, calc(100vw - 32px))'" search-placeholder="搜索姓名、组织、小组或岗位" description="选择负责该客户的人员，可通过组织、岗位和小组缩小范围。" row-select show-selected-filter @retry="loadSalesReferences" @confirm="selectSales">
+      <template #filters><a-space wrap><label class="sales-picker-filter"><span>岗位</span><a-select v-model:value="postFilter" :options="posts" placeholder="全部岗位" allow-clear style="width:150px" /></label><label class="sales-picker-filter"><span>小组</span><a-select v-model:value="groupFilter" :options="groups" placeholder="全部小组" allow-clear style="width:150px" /></label></a-space></template>
     </StandardPicker>
 
     <a-modal :open="contactVisible" :title="childIndex === null ? '添加联系人' : '编辑联系人'" :mask-closable="false" :keyboard="false" width="640px" ok-text="确定" cancel-text="取消" @ok="saveContact" @cancel="closeChild('contact')">
-      <a-form layout="vertical"><a-row :gutter="16">
+      <a-form layout="vertical" v-business-form-keyboard="{ enabled: contactVisible && childIndex === null && !viewOnly && can(isEdit ? 'system:customer:edit' : 'system:customer:add'), submit: saveContact }"><StandardFormKeyboardHint v-if="contactVisible && childIndex === null && !viewOnly && can(isEdit ? 'system:customer:edit' : 'system:customer:add')" action="添加到草稿" /><a-row :gutter="16">
         <a-col :xs="24" :sm="12"><a-form-item label="联系人姓名" required><a-input v-model:value="contactDraft.contact_name" :maxlength="100" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12"><a-form-item label="联系电话" required><a-input v-model:value="contactDraft.phone_number" :maxlength="100" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12"><a-form-item label="职务"><a-input v-model:value="contactDraft.contact_title" :maxlength="100" /></a-form-item></a-col>
@@ -780,7 +877,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
     </a-modal>
 
     <a-modal :open="addressVisible" :title="childIndex === null ? '添加地址' : '编辑地址'" :mask-closable="false" :keyboard="false" width="760px" :body-style="{ maxHeight: '65vh', overflowY: 'auto', overflowX: 'hidden' }" ok-text="确定" cancel-text="取消" @ok="saveAddress" @cancel="closeChild('address')">
-      <a-form layout="vertical"><a-row :gutter="16">
+      <a-form layout="vertical" v-business-form-keyboard="{ enabled: addressVisible && childIndex === null && !viewOnly && can(isEdit ? 'system:customer:edit' : 'system:customer:add'), submit: saveAddress }"><StandardFormKeyboardHint v-if="addressVisible && childIndex === null && !viewOnly && can(isEdit ? 'system:customer:edit' : 'system:customer:add')" action="添加到草稿" /><a-row :gutter="16">
         <a-col :xs="24" :sm="12"><a-form-item label="地址用途" required><a-input v-model:value="addressDraft.address_type" :maxlength="100" placeholder="如：样衣收件、办公联系" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12"><a-form-item label="从联系人带入（可选）"><a-select v-model:value="contactSource" :options="form.contacts.map((c, index) => ({ label: c.contact_name, value: index }))" allow-clear placeholder="选择已有联系人" @change="fillRecipient" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12"><a-form-item label="收件人"><a-input v-model:value="addressDraft.recipient_name" :maxlength="100" /></a-form-item></a-col>
@@ -821,6 +918,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
 .customer-table-footer { flex: none; }
 .customer-table-footer { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 8px 12px; border-top: 1px solid #F0F2F5; }
 .customer-filter { margin-bottom: 8px; }
+.sales-picker-filter { display:inline-flex; align-items:center; gap:6px; color:#52657c; white-space:nowrap; }
 .customer-actions { margin-bottom: 12px; }
 .customer-form-section { padding: 8px 0 16px; border-bottom: 1px solid #F0F2F5; }
 .customer-form-section h3 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 14px; color: #1D2129; font-size: 14px; font-weight: 600; }

@@ -1,5 +1,5 @@
 // 文件用途：按系统显示精度格式化单耗、单价、成本和百分比，并提供无浮点误差的十进制字符串求和。
-// 文件版本：1.0.0
+// 文件版本：1.1.0
 // 功能目的：按系统显示精度格式化单耗、单价、成本和百分比，并提供无浮点误差的十进制字符串求和。
 // 设计思路：显示精度只影响只读展示；业务原值仍用于编辑、保存和服务端计算，转换使用字符串与 BigInt。
 // 实现方法：读取并校验精度配置；字符串计算舍入与微量提示；求和时统一小数位后精确相加。
@@ -10,12 +10,12 @@
 // 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 // 最近修改人员：JY
 // AI辅助工具：Codex（智能体）
-// 最近修改时间：2026-11-20
-// 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-// 最近测试时间：本次整理未执行功能测试
-// 测试人员：本次整理未执行
-// 测试状态：待功能回归；历史测试记录待追溯
-// 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+// 最近修改时间：2026-12-11
+// 修改标记：ZY-ERP-20261117-物料需求普通与完整精度显示
+// 最近测试时间：2026-12-08
+// 测试人员：待确认
+// 测试状态：见生产计划开发验证。
+// 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
 // 系统显示规则只作用于只读值。编辑、保存和汇总使用原始十进制值。
 // Display rules apply to read-only values; calculations and writes use source decimals.
 export const precisionKey = 'system.display.decimals'
@@ -44,7 +44,7 @@ export function displayDecimal(value: unknown, places: number, raw = false): str
   if (raw || !match) return text
   // 单位档案或历史数据异常时也限制前端显示精度，避免超长格式化和负位数异常。
   // Clamp persisted precision defensively so malformed unit data cannot trigger invalid formatting.
-  const safePlaces = Number.isInteger(places) ? Math.min(8, Math.max(0, places)) : 0
+  const safePlaces = displayPlaces(places)
   const [, sign, whole, fraction = ''] = match
   const digits = fraction.padEnd(safePlaces + 1, '0')
   const scaled = BigInt(whole + digits.slice(0, safePlaces)) + (Number(digits[safePlaces] || 0) >= 5 ? 1n : 0n)
@@ -55,6 +55,23 @@ export function displayDecimal(value: unknown, places: number, raw = false): str
   }
   return (scaled ? sign : '') + (safePlaces ? padded.slice(0,-safePlaces) + '.' + padded.slice(-safePlaces) : padded)
 }
+
+function displayPlaces(places: number): number {
+  return Number.isInteger(places) ? Math.min(8, Math.max(0, places)) : 0
+}
+
+/** 普通数量按单位精度四舍五入并省略尾零；完整显示补足单位位数，同时保留原数量的更多小数位。 */
+export function displayQuantityPrecision(value: unknown, places: number | undefined, fullPrecision: boolean): string {
+  const text=displayDecimal(value, 0, true)
+  const match=/^(-?\d+)(?:\.(\d+))?$/.exec(text)
+  // 缺少单位精度的历史明细沿用原始文本，以免猜测需要保留的位数。
+  if (places==null || !match) return text
+  if (!fullPrecision) return displayDecimal(text, places).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')
+  const [, whole, fraction='']=match
+  const digits=fraction.padEnd(displayPlaces(places), '0')
+  return digits ? whole+'.'+digits : whole!
+}
+
 // 试算数量由服务端以十进制字符串返回；按字符串精确相加，避免浮点汇总误差。
 // Demand totals arrive as decimal strings; sum them exactly without JavaScript floating-point error.
 export function sumDecimal(values: unknown[]): string | null {
@@ -66,4 +83,20 @@ export function sumDecimal(values: unknown[]): string | null {
   const negative=total<0n, magnitude=(negative?-total:total).toString().padStart(scale+1,'0')
   const formatted=(magnitude.slice(0,-scale)+'.'+magnitude.slice(-scale)).replace(/\.?0+$/,'')
   return (negative?'-':'')+formatted
+}
+
+/** 将库存数量除以固定换算系数，保留最多八位小数并标记近似值。仅供显示。 */
+export function convertFixedUnitQuantity(quantity:string,factor:string):{value:string;approximate:boolean}|null {
+  if (!/^\d+(\.\d+)?$/.test(quantity) || !/^\d+(\.\d+)?$/.test(factor)) return null
+  const [quantityWhole,quantityFraction='']=quantity.split('.')
+  const [factorWhole,factorFraction='']=factor.split('.')
+  const precision=8
+  // 先把库存数量与系数转成整数，再在参考精度上执行一次除法，避免浮点误差和逐行舍入。
+  const numerator=BigInt(quantityWhole!+quantityFraction)*10n**BigInt(factorFraction.length+precision)
+  const denominator=BigInt(factorWhole!+factorFraction)*10n**BigInt(quantityFraction.length)
+  if (denominator===0n) return null
+  const remainder=numerator%denominator
+  const rounded=numerator/denominator+(remainder*2n>=denominator?1n:0n)
+  const digits=rounded.toString().padStart(precision+1,'0')
+  return {value:(digits.slice(0,-precision)+'.'+digits.slice(-precision)).replace(/\.?0+$/,''),approximate:remainder!==0n}
 }

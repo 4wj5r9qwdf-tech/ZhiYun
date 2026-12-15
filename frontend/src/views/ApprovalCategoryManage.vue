@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP ApprovalCategoryManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP ApprovalCategoryManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,17 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 维护框架流程分类树。 / Maintain the workflow engine category tree. */
 import { computed, onMounted, reactive, ref } from 'vue'
 import message from 'ant-design-vue/es/message'
@@ -70,6 +73,7 @@ function edit(row?: Category, parent?: Category) {
 }
 /** 保存分类并保留服务端校验。 / Save a category using the framework validation. */
 async function save() {
+  if (saving.value) return
   const name = form.categoryName.trim()
   if (!name) { message.warning('请输入分类名称'); return }
   saving.value = true
@@ -114,7 +118,7 @@ onMounted(load)
       <template #bodyCell="{ column, record }"><a-space v-if="column.key === 'action'"><a-button v-if="can('workflow:category:add')" type="link" size="small" @click="edit(undefined, record as Category)">新增下级</a-button><a-button v-if="can('workflow:category:edit')" type="link" size="small" @click="edit(record as Category)">编辑</a-button><a-button v-if="can('workflow:category:remove')" type="link" danger size="small" @click="remove(record as Category)">删除</a-button></a-space></template>
     </a-table>
     <a-modal :open="open" :title="form.categoryId ? '编辑流程类别' : '新增流程类别'" :confirm-loading="saving" :mask-closable="false" @ok="save" @cancel="open = false">
-      <a-form layout="vertical"><a-form-item label="上级分类" required><a-select v-model:value="form.parentId" show-search option-filter-prop="label" :options="parentOptions" /></a-form-item><a-form-item label="分类名称" required><a-input v-model:value="form.categoryName" :maxlength="30" placeholder="请输入分类名称" /></a-form-item><a-form-item label="显示顺序"><a-input-number v-model:value="form.orderNum" :min="0" style="width:100%" /></a-form-item></a-form>
+      <a-form layout="vertical" v-business-form-keyboard="{ enabled: open && !form.categoryId && !saving && can('workflow:category:add'), submit: save }"><StandardFormKeyboardHint v-if="open && !form.categoryId && !saving && can('workflow:category:add')" action="保存" /><a-form-item label="上级分类" required><a-select v-model:value="form.parentId" show-search option-filter-prop="label" :options="parentOptions" /></a-form-item><a-form-item label="分类名称" required><a-input v-model:value="form.categoryName" :maxlength="30" placeholder="请输入分类名称" /></a-form-item><a-form-item label="显示顺序"><a-input-number v-model:value="form.orderNum" :min="0" style="width:100%" /></a-form-item></a-form>
     </a-modal>
   </div>
 </template>

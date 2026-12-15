@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP SizeDataManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP SizeDataManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,18 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
 /**
  * 系统基础资料：尺码与尺码组，复用项目标准页面。
@@ -31,6 +35,7 @@ import Modal from 'ant-design-vue/es/modal'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import api from '../api'
 import StandardListLayout from '../components/StandardListLayout.vue'
+import StandardPicker from '../components/StandardPicker.vue'
 import TagSelect from '../components/TagSelect.vue'
 import { can } from '../utils/perms'
 
@@ -43,18 +48,17 @@ const viewOnly = ref(false)
 type Country = { id: number; code: string; name: string; name_en: string; sort_order: number; remark: string; status: string; tagIds: string[]; tagOptions?: {label: string; value: string; groupName?: string; disabled?: boolean}[]; tagNames?: string[]; items?: { id: number; code?: string; name: string; name_en?: string; status: string }[] }
 const sizeOptions = ref<Country[]>([])
 const sizePickerOpen = ref(false)
-const sizePickerKeyword = ref('')
 const sizePickerSelected = ref<string[]>([])
-const filteredSizeOptions = computed(() => {
- const q=sizePickerKeyword.value.trim().toLowerCase()
- return sizeOptions.value.filter(item => (!q || item.name.toLowerCase().includes(q)) && (item.status === '0' || form.value.sizeIds.includes(String(item.id))))
-})
-const sizePickerRowSelection = computed(() => ({
- selectedRowKeys: sizePickerSelected.value,
- preserveSelectedRowKeys: true,
- getCheckboxProps: (record: Country) => ({ disabled: record.status !== '0' && !form.value.sizeIds.includes(String(record.id)) }),
- onChange: (keys: (string | number)[]) => { sizePickerSelected.value = keys.map(String) },
-}))
+// 停用尺码只在原组已有引用时显示；原引用可暂时取消或重新勾选，确认前不改动表单。
+const sizePickerItems = computed(() => sizeOptions.value
+  .filter(item => item.status === '0' || form.value.sizeIds.includes(String(item.id)))
+  .map(item => ({ ...item, id: String(item.id), orgId: '', selectedLabel: [item.name, item.code].filter(Boolean).join(' · '), searchText: [item.code, item.name, item.name_en].filter(Boolean).join(' ') })))
+const sizePickerColumns = [
+  { title:'编码', dataIndex:'code', key:'code', width:130 },
+  { title:'尺码名称', dataIndex:'name', key:'name', width:140 },
+  { title:'英文名称', dataIndex:'name_en', key:'name_en', width:150 },
+  { title:'状态', dataIndex:'status', key:'status', width:90 },
+]
 type ColumnState = { key: string; visible: boolean; width: number }
 const allColumns = [
   { title: '编码', key: 'code', width: 120 },
@@ -203,12 +207,12 @@ function moveSize(index: number, direction: number) {
  ;[ids[index],ids[next]]=[ids[next],ids[index]]
 }
 function openSizePicker() {
- sizePickerKeyword.value=''
  sizePickerSelected.value=[...form.value.sizeIds]
  sizePickerOpen.value=true
 }
-function confirmSizePicker() {
- const selected=new Set(sizePickerSelected.value)
+function confirmSizePicker(ids: string[]) {
+ // 先保留原尺码顺序，新选项再按原有目录顺序追加。
+ const selected=new Set(ids)
  const retained=form.value.sizeIds.filter(id=>selected.has(id))
  const retainedSet=new Set(retained)
  const added=sizeOptions.value.filter(item=>selected.has(String(item.id))&&!retainedSet.has(String(item.id))).map(item=>String(item.id))
@@ -282,7 +286,7 @@ onBeforeUnmount(() => widthObserver?.disconnect())
       <template #summary><a-table-summary fixed><a-table-summary-row><a-table-summary-cell :index="0" :col-span="columns.length" class="summary-cell">合计（筛选结果）　{{ filteredRows.length }} 条</a-table-summary-cell></a-table-summary-row></a-table-summary></template>
     </a-table>
     <a-modal :open="showDlg" :title="(viewOnly ? '查看' : isEdit ? '编辑' : '新增') + title" width="760px" :mask-closable="false" :keyboard="false" :confirm-loading="saving" :footer="viewOnly ? null : undefined" ok-text="保存" cancel-text="取消" @ok="save" @cancel="closeForm">
-      <a-form layout="vertical" :disabled="viewOnly"><a-row :gutter="16">
+      <a-form layout="vertical" :disabled="viewOnly" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !viewOnly && !saving && permission('add'), submit: save }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !viewOnly && !saving && permission('add')" action="保存" /><a-row :gutter="16">
         <a-col :span="12"><a-form-item label="名称" required><a-input v-model:value="form.name" :maxlength="100" /></a-form-item></a-col>
         <a-col :span="12"><a-form-item label="英文名称"><a-input v-model:value="form.name_en" :maxlength="200" /></a-form-item></a-col>
         <a-col v-if="props.kind === 'size'" :span="12"><a-form-item label="编码" required><a-input v-model:value="form.code" :maxlength="40" :placeholder="isEdit ? '' : '留空按当前自动编码规则生成'" /></a-form-item></a-col>
@@ -291,7 +295,7 @@ onBeforeUnmount(() => widthObserver?.disconnect())
         <a-col :span="24"><a-form-item label="类型标签"><template v-if="viewOnly">{{ form.tagOptions?.map((tag: any) => tag.label).join('、') || '—' }}</template><TagSelect v-else v-model="form.tagIds" :selected-options="form.tagOptions" :module-key="moduleKey" :module-name="title" /></a-form-item></a-col>
         <a-col v-if="props.kind === 'size-group'" :span="24"><a-form-item label="组内尺码" required>
           <div class="size-selection-panel">
-            <div class="size-selection-head"><div><strong>已选 {{ form.sizeIds.length }} 个尺码</strong><span>可调整组内显示顺序，停用尺码仅保留已有引用。</span></div><a-button v-if="!viewOnly" @click="openSizePicker">选择尺码</a-button></div>
+            <div class="size-selection-head"><div><strong>已选 {{ form.sizeIds.length }} 个尺码</strong><span>可调整组内显示顺序，停用尺码仅保留已有引用。</span></div><a-button v-if="!viewOnly" data-form-entry @click="openSizePicker">选择尺码</a-button></div>
             <a-empty v-if="!form.sizeIds.length" description="请选择组内尺码" :image="'simple'" />
             <div v-else class="size-order-list">
               <div v-for="(id,index) in form.sizeIds" :key="id" class="size-order-item">
@@ -307,13 +311,15 @@ onBeforeUnmount(() => widthObserver?.disconnect())
         <a-col :span="24"><a-form-item label="备注"><a-textarea v-model:value="form.remark" :maxlength="2000" :rows="3" /></a-form-item></a-col>
       </a-row></a-form>
     </a-modal>
-    <a-modal v-if="props.kind === 'size-group'" :open="sizePickerOpen" title="选择组内尺码" width="760px" :mask-closable="false" :keyboard="false" ok-text="确定" cancel-text="取消" @ok="confirmSizePicker" @cancel="sizePickerOpen=false">
-      <a-input v-model:value="sizePickerKeyword" allow-clear placeholder="按尺码名称搜索" style="margin-bottom:12px" />
-      <a-table :columns="[{title:'编码',dataIndex:'code',key:'code',width:150},{title:'尺码名称',dataIndex:'name',key:'name'},{title:'英文名称',dataIndex:'name_en',key:'name_en'},{title:'状态',dataIndex:'status',key:'status',width:100}]" :data-source="filteredSizeOptions" :row-selection="sizePickerRowSelection" row-key="id" size="small" :pagination="{pageSize:8,showTotal:(count:number)=>`共 ${count} 条`}" :scroll="{y:360}">
-        <template #bodyCell="{column,record}"><a-tag v-if="column.key==='status'" :color="record.status==='0'?'green':'default'">{{ record.status==='0'?'启用':'停用' }}</a-tag></template>
-      </a-table>
-      <div class="picker-selection-summary">已选 {{ sizePickerSelected.length }} 个；确认后保留现有顺序，新选择的尺码追加在末尾。</div>
-    </a-modal>
+    <StandardPicker v-if="props.kind === 'size-group'" v-model:open="sizePickerOpen" v-model="sizePickerSelected"
+      title="选择组内尺码" :width="'min(760px, calc(100vw - 32px))'" :tree="[]" :items="sizePickerItems" :columns="sizePickerColumns"
+      :table-scroll-x="510" hide-tree multiple allow-empty row-select show-selected-filter
+      search-placeholder="搜索尺码编码、名称或英文名称" description="确认后保留已有顺序，新选尺码按目录顺序追加；停用尺码只显示已有引用。" @confirm="confirmSizePicker">
+      <template #cell="{ column, item, text }">
+        <a-tag v-if="column.key==='status'" :color="item.status==='0'?'green':'default'">{{ item.status==='0'?'启用':'停用（已有）' }}</a-tag>
+        <template v-else>{{ text || '—' }}</template>
+      </template>
+    </StandardPicker>
     <a-modal v-if="props.kind === 'size'" :open="batchTagsOpen" title="批量修改" :confirm-loading="batchTagsSaving" :mask-closable="false" ok-text="保存" cancel-text="取消" @ok="saveBatchTags" @cancel="batchTagsOpen=false">
       <a-typography-text type="secondary">将所选标签统一应用到 {{ selectedRowKeys.length }} 条尺码；留空保存会清除这些尺码的类型标签。</a-typography-text>
       <a-form layout="vertical">

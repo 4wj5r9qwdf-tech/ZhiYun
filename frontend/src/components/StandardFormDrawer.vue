@@ -8,6 +8,7 @@
 依赖与引用：Docs/规范/前端规范.md；frontend/src/utils/formKeyboard.ts；frontend/src/components/StandardFormKeyboardHint.vue
 初始开发人员：JY；初始开发时间：2026-12-09；当前责任人：JY
 最近修改人员：JY；AI辅助工具：Codex；最近修改时间：2026-12-09
+2026-12-15，Codex：支持单据明细自定义连续录入按钮，区分应用明细与保存整单。验证见款式工艺要求任务。
 修改标记：ZY-ERP-20261209-新增表单键盘录入；按需启用连续录入与说明
 最近测试时间：2026-12-09；测试责任人：JY；AI辅助执行：Codex；测试状态：构建与组件交互检查通过，浏览器目视待验收；测试范围见功能任务记录
 -->
@@ -23,10 +24,11 @@ const props=withDefaults(defineProps<{
   dirty?: boolean
   loading?: boolean
   showContinue?: boolean
+  continueText?: string
   submitText?: string
   width?: string | number
   keyboardEntry?: boolean
-}>(), { description: '', dirty: false, loading: false, showContinue: false, submitText: '保存', width: 'min(560px, 100vw)', keyboardEntry: false })
+}>(), { description: '', dirty: false, loading: false, showContinue: false, continueText: '保存并新增', submitText: '保存', width: 'min(560px, 100vw)', keyboardEntry: false })
 const emit = defineEmits<{ 'update:open': [value: boolean]; submit: [continueAdding: boolean] }>()
 // 仅调用方明确开启时处理回车；真正保存仍由 submit 的业务处理器负责。
 function onEntryKey(event:KeyboardEvent) { handleFormEntryKey(event,()=>emit('submit',false),props.keyboardEntry && !props.loading) }
@@ -52,7 +54,7 @@ function requestClose(dirty: boolean, loading: boolean) {
     <template #footer>
       <div class="drawer-footer">
         <a-button :disabled="loading" @click="requestClose(dirty, loading)">取消</a-button>
-        <a-button v-if="showContinue" :disabled="loading" @click="emit('submit', true)">保存并新增</a-button>
+        <a-button v-if="showContinue" :disabled="loading" @click="emit('submit', true)">{{ continueText }}</a-button>
         <a-button type="primary" :loading="loading" @click="emit('submit', false)">{{ submitText }}</a-button>
       </div>
     </template>

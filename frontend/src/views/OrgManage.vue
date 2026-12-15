@@ -1,24 +1,27 @@
 <!--
 文件用途：提供织云 ERP OrgManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.2.0
 功能目的：提供织云 ERP OrgManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
 关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
-依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
+依赖与引用：Docs/规范/前端规范.md；frontend/src/components/StandardTreePanel.vue；frontend/src/components/StandardSidebarToggle.vue；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-01
-修改标记：ZY-ERP-20261201-组织架构权限分项接入及只读详情
-最近测试时间：2026-12-01
-测试人员：Codex（智能体）
-测试状态：通过（vue-tsc 类型检查与 Vite 生产构建）
-测试范围与记录位置：组织查看/新增/编辑/删除入口与只读详情；`npm run build`；未做不同员工角色的浏览器实测
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261209-树侧栏折叠手柄；业务新增表单键盘录入；ZY-ERP-20261209-组织树加载排查
+最近测试时间：2026-12-09
+测试责任人：JY；AI辅助执行：Codex
+测试状态：前端构建、模拟接口组件及无头浏览器组织树测试通过；真实员工会话和业务验收待完成
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-组织树加载排查.md；功能模板样式扩展和业务新增表单键盘录入任务记录
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
 /**
  * 组织架构（人员模块）——原部门管理，万物皆部门后统一管理组织节点（部门/科室/小组）—— ant-design-vue：左树 + 右表分栏
@@ -27,7 +30,7 @@ import '../assets/standard-list-fill.css'
  * - a-table 树形展开表 + 列设置 + 列宽拖拽（对齐人员信息标准布局）
  * - 操作：编辑 / 新增下级 / 删除；位置(楼/层/房间)渐进式；业务管辖关联
  */
-import { ref, computed, onMounted, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onActivated, watch, nextTick, onBeforeUnmount } from 'vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import { SHOW_PARENT } from 'ant-design-vue/es/vc-tree-select'
@@ -35,14 +38,18 @@ import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
 import { can } from '../utils/perms'
 import PermissionGate from '../components/PermissionGate.vue'
+import StandardTreePanel from '../components/StandardTreePanel.vue'
+import StandardSidebarToggle from '../components/StandardSidebarToggle.vue'
 
 
 // ===== 列表 =====
 const tree = ref<any[]>([])        // 原始部门树（含 children）
 const loading = ref(false)
+const treeLoadError = ref('')
 const keyword = ref('')
 // 左树选中节点（点节点→右侧只显示该节点及下级）
 const selectedOrgId = ref<string | null>(null)
+const treeResetKey = ref(0)
 // 树面板收起/展开（默认展开）
 const treeCollapsed = ref(false)
 // 前端分页（组织树接口天然全量返回，列表切片展示）
@@ -51,7 +58,7 @@ const orgPageSize = ref(20)
 // 筛选：层级 + 状态（前端过滤）
 const filterCategory = ref<string | undefined>(undefined)
 const filterStatus = ref<string | undefined>(undefined)
-function resetFilters() { keyword.value = ''; filterCategory.value = undefined; filterStatus.value = undefined; selectedOrgId.value = null; treeCollapsed.value = false }
+function resetFilters() { keyword.value = ''; filterCategory.value = undefined; filterStatus.value = undefined; selectedOrgId.value = null; treeCollapsed.value = false; treeResetKey.value++ }
 
 // 左侧组织树（a-tree 展开用）：全量树
 const leftTree = computed(() => tree.value)
@@ -70,6 +77,9 @@ const canView = computed(() => can('system:org:list'))
 const canAdd = computed(() => can('system:org:add'))
 const canEdit = computed(() => can('system:org:edit'))
 const canRemove = computed(() => can('system:org:remove'))
+// 相同的首屏和缓存激活请求合并；权限改变或业务保存后的刷新使旧响应失效。
+let treeRequestVersion = 0
+let treeRequest: Promise<void> | undefined
 
 const manageNames = ref<Record<string, string[]>>({})
 async function loadManageCounts() {
@@ -271,18 +281,35 @@ const pagedRows = computed(() => orgRows.value.slice((orgPage.value - 1) * orgPa
 // 筛选/树选变化时回到第一页
 watch([keyword, filterCategory, filterStatus, selectedOrgId], () => { orgPage.value = 1 })
 
-async function loadTree() {
+function loadTree(force = false): Promise<void> {
   // 前端权限隐藏不能替代接口鉴权；无列表查看权限时不发起必然被拒绝的查询。
-  if (!canView.value) { tree.value = []; return }
+  if (!canView.value) return Promise.resolve()
+  if (treeRequest && !force) return treeRequest
+  const version = ++treeRequestVersion
   loading.value = true
-  try {
-    const res: any = await api.get('/system/org/list')
-    if (res.code === 200) tree.value = buildTree(res.data || [])
-    else message.error(res.msg || '加载部门失败')
-  } catch (e: any) {
-    message.error(e?.response?.data?.msg || '加载部门失败')
-  } finally { loading.value = false }
+  treeLoadError.value = ''
+  const task = (async () => {
+    try {
+      const res: any = await api.get('/system/org/list')
+      if (res.code !== 200 || !Array.isArray(res.data)) throw new Error(res.msg || '加载部门失败')
+      if (version === treeRequestVersion && canView.value) tree.value = buildTree(res.data)
+    } catch (e: any) {
+      if (version === treeRequestVersion && canView.value) {
+        treeLoadError.value = '组织架构加载失败'
+        message.error(e?.response?.data?.msg || e?.message || '加载部门失败')
+      }
+    } finally { if (version === treeRequestVersion) loading.value = false }
+  })()
+  treeRequest = task
+  void task.finally(() => { if (treeRequest === task) treeRequest = undefined })
+  return task
 }
+
+// 撤权时清除目录并忽略旧响应；重新授权后自动加载，避免只能刷新页面。
+watch(canView, allowed => {
+  if (allowed) void loadTree()
+  else { treeRequestVersion++; treeRequest = undefined; loading.value = false; treeLoadError.value = ''; tree.value = []; manageNames.value = {} }
+})
 
 // 平铺列表 → 嵌套树（接口返回平铺，前端按 parentId 组树，否则子部门全显示成顶层）
 function buildTree(list: any[]): any[] {
@@ -339,8 +366,8 @@ async function toggleStatus(row: any, checked: any) {
     leader: row.leader, phone: row.phone, email: row.email,
     status: checked ? '0' : '1',
   })
-  if (res.code === 200) { message.success(checked ? '已启用' : '已停用'); loadTree() }
-  else { message.error(res.msg || '操作失败'); loadTree() }
+  if (res.code === 200) { message.success(checked ? '已启用' : '已停用'); loadTree(true) }
+  else { message.error(res.msg || '操作失败'); loadTree(true) }
 }
 
 // ===== 表单弹窗 =====
@@ -429,6 +456,8 @@ function findNode(nodes: any[], id: string): any {
   }
   return null
 }
+// 刷新后当前节点若已不在可查看树中，清除过期范围，避免显示“已选节点”但列表回退到全部。
+watch(tree, nodes => { if(selectedOrgId.value && !findNode(nodes,selectedOrgId.value)) selectedOrgId.value=null })
 
 // ===== 层级 = 树深度（按 ancestors 实时算，不依赖 org_category）=====
 // ancestors 形如 "0" / "0,父id" / "0,父id,祖父id" → 段数 = 层级（顶层=1级）
@@ -509,11 +538,12 @@ async function loadManages(orgId: string) {
 
 async function save() {
   // 查看态不允许提交；新增和编辑分别使用各自权限码，状态切换仍归编辑授权。
-  if (viewOnly.value || !can(isEdit.value ? 'system:org:edit' : 'system:org:add')) return
+  if (saving.value || viewOnly.value || !can(isEdit.value ? 'system:org:edit' : 'system:org:add')) return
+  // 校验开始即锁定提交，避免键盘与鼠标同时发送。
+  saving.value = true
   try {
     await formRef.value?.validate()
-  } catch { return }
-  saving.value = true
+  } catch { saving.value = false; return }
   try {
     const payload: any = {
       orgId: form.value.orgId ?? undefined,
@@ -532,7 +562,7 @@ async function save() {
     if (res.code === 200) {
       // 编辑时提交用户明确调整的管辖范围；新增下级的默认管辖由新增接口在同一事务内建立。
       if (isEdit.value) await api.put(`/system/org/${payload.orgId}/manages`, managedIds.value)
-      message.success('保存成功'); showDlg.value = false; loadTree(); loadManageCounts()
+      message.success('保存成功'); showDlg.value = false; loadTree(true); loadManageCounts()
     }
     else message.error(res.msg || '保存失败')
   } catch (e: any) { message.error(e?.response?.data?.msg || '保存失败') }
@@ -548,7 +578,7 @@ function removeOrg(row: any) {
     okText: '删除', okType: 'danger', cancelText: '取消',
     onOk: async () => {
       const res: any = await api.delete(`/system/org/${row.orgId}`)
-      if (res.code === 200) { message.success('已删除'); loadTree() }
+      if (res.code === 200) { message.success('已删除'); loadTree(true) }
       else message.error(res.msg || '删除失败')
     },
   })
@@ -558,11 +588,11 @@ function removeOrg(row: any) {
 watch(showDlg, (v) => { if (!v) formRef.value?.clearValidate() })
 
 // 左树点节点 → 右侧只显示该节点及下级，并自动展开该节点的行（再点取消）
-function onTreeSelect(keys: any[]) {
-  selectedOrgId.value = keys.length ? String(keys[0]) : null
-}
+function onTreeSelect(key: string | null) { selectedOrgId.value = key }
 
 onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(); loadPersons() })
+// 切回缓存标签时更新组织目录，同时保留有效的选择、筛选和未保存表单。
+onActivated(() => { void loadTree() })
 </script>
 
 <template>
@@ -570,15 +600,15 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
     <!-- 页头行：← 组织架构 + 查询条件（搜索/类型/状态） -->
     <div class="page-header">
       <div class="head-filters">
-        <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" placeholder="搜索组织名称" allow-clear style="width:200px" @press-enter="loadTree">
+        <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" placeholder="搜索组织名称" allow-clear style="width:200px" @press-enter="loadTree()">
           <template #prefix><SearchOutlined style="color:#86909C" /></template>
         </a-input></label>
-        <label class="zy-filter-field"><span>类型</span><a-select v-model:value="filterCategory" allow-clear placeholder="类型" style="width:110px" @change="loadTree">
+        <label class="zy-filter-field"><span>类型</span><a-select v-model:value="filterCategory" allow-clear placeholder="类型" style="width:110px" @change="loadTree()">
           <a-select-option value="部门">部门</a-select-option>
           <a-select-option value="科室">科室</a-select-option>
           <a-select-option value="小组">小组</a-select-option>
         </a-select></label>
-        <label class="zy-filter-field"><span>状态</span><a-select v-model:value="filterStatus" allow-clear placeholder="状态" style="width:100px" @change="loadTree">
+        <label class="zy-filter-field"><span>状态</span><a-select v-model:value="filterStatus" allow-clear placeholder="状态" style="width:100px" @change="loadTree()">
           <a-select-option value="0">启用</a-select-option>
           <a-select-option value="1">停用</a-select-option>
         </a-select></label>
@@ -588,7 +618,7 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
     <!-- 按钮行：新增组织（最左）→ 查询 → 重置 …… 列设置（最右） -->
     <div class="filter-bar">
       <PermissionGate permissions="system:org:add"><a-button type="primary" @click="openAddTop"><PlusOutlined />新增组织</a-button></PermissionGate>
-      <PermissionGate permissions="system:org:list"><a-button type="primary" @click="loadTree">查询</a-button></PermissionGate>
+      <PermissionGate permissions="system:org:list"><a-button type="primary" @click="loadTree()">查询</a-button></PermissionGate>
       <PermissionGate permissions="system:org:list"><a-button @click="resetFilters">重置</a-button></PermissionGate>
       <span class="filter-spacer"></span>
       <a-dropdown v-model:open="colSetOpen" :trigger="['click']">
@@ -616,34 +646,14 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
     <!-- 树 + 表格 并排（树可向左收起，收起后表格占满） -->
     <div class="org-body" :class="{ 't-collapsed': treeCollapsed }">
       <!-- 左：组织树 -->
-      <div class="org-tree-panel" :class="{ collapsed: treeCollapsed }">
-        <div class="tree-head">
-          <span class="tree-title">组织架构</span>
-          <a v-if="selectedOrgId" class="tree-clear" @click="resetFilters">重置</a>
-        </div>
-        <div class="tree-body">
-          <a-tree
-            v-if="leftTree.length"
-            :tree-data="leftTree"
-            :field-names="{ title: 'orgName', key: 'orgId', children: 'children' }"
-            block-node
-            default-expand-all
-            :selected-keys="selectedOrgId ? [selectedOrgId] : []"
-            @select="onTreeSelect"
-          >
-            <template #title="{ orgName, orgCategory }">
-              <span class="tree-node">
-                {{ orgName }}
-                <a-tag v-if="orgCategory" :color="typeColorOf(orgCategory)" class="type-tag">{{ orgCategory }}</a-tag>
-              </span>
-            </template>
-          </a-tree>
-          <a-empty v-else :description="canView ? (canAdd ? '暂无组织，点右上新增组织创建顶层节点' : '暂无可查看的组织') : '当前账号没有组织查看权限'" />
-        </div>
+      <div id="org-tree-panel" class="org-tree-panel" :class="{ collapsed: treeCollapsed }" :inert="treeCollapsed" :aria-hidden="treeCollapsed">
+        <StandardTreePanel title="组织架构" description="选择节点查看其下级" :nodes="leftTree" :loading="loading" :error="treeLoadError" :reset-key="treeResetKey" key-field="orgId" title-field="orgName" :selected-key="selectedOrgId" :empty-description="canView ? (canAdd ? '暂无组织，可通过新增创建顶层节点' : '暂无可查看的组织') : '当前账号没有组织查看权限'" @select="onTreeSelect" @retry="loadTree()">
+          <template #meta="{node}"><a-tag v-if="node.orgCategory" :color="typeColorOf(node.orgCategory)" class="type-tag">{{ node.orgCategory }}</a-tag></template>
+        </StandardTreePanel>
       </div>
 
-      <!-- 收起/展开手柄 -->
-      <button type="button" class="tree-toggle" :class="{ 'at-left': treeCollapsed }" :aria-label="treeCollapsed ? '展开树' : '收起树'" :title="treeCollapsed ? '展开组织树' : '收起组织树'" @click="treeCollapsed = !treeCollapsed" />
+      <!-- 侧栏开关固定在主菜单旁，切换只改变展示，不改变选中的组织范围。 -->
+      <StandardSidebarToggle :collapsed="treeCollapsed" controls="org-tree-panel" label="组织树" @toggle="treeCollapsed = !treeCollapsed" />
     
 
       <!-- 右：表格区 -->
@@ -728,7 +738,7 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
         <a-button @click="showDlg = false">{{ viewOnly ? '关闭' : '取消' }}</a-button>
         <PermissionGate :permissions="isEdit ? 'system:org:edit' : 'system:org:add'"><a-button v-if="!viewOnly" type="primary" :loading="saving" @click="save">保存</a-button></PermissionGate>
       </template>
-      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" class="org-editor">
+      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" class="org-editor" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !viewOnly && !saving && canAdd, submit: save }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !viewOnly && !saving && canAdd" action="保存" />
         <a-row :gutter="12">
           <a-col :span="24"><div class="org-section">基本信息</div></a-col>
           <a-col :xs="24" :sm="8">
@@ -855,20 +865,7 @@ onMounted(() => { loadTree(); loadBuildings(); loadManageCounts(); loadColState(
 
 .org-tree-panel { width: 260px; flex: none; background: #fff; border-radius: 10px; box-shadow: 0 2px 8px rgba(29,33,41,.06); display: flex; flex-direction: column; overflow: hidden; transition: width .2s, opacity .2s; margin-right: 8px; }
 .org-tree-panel.collapsed { width: 0; height: 0; min-height: 0; opacity: 0; margin-right: 0; padding: 0; border: none; pointer-events: none; }
-.tree-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid #F0F2F5; }
-.tree-title { font-size: 14px; font-weight: 600; color: #1D2129; white-space: nowrap; }
-.tree-clear { font-size: 12px; color: #1E5EFF; cursor: pointer; white-space: nowrap; }
-.tree-body { flex: 1; overflow: auto; padding: 8px; }
-.tree-node { display: inline-flex; align-items: center; gap: 6px; }
 .type-tag { font-size: 11px; line-height: 1; padding: 1px 5px; border-radius: 3px; background: #E8FFEA; color: #00B42A; }
-/* 收起/展开手柄：竖条 + 图标，贴在树右缘 */
-.tree-toggle { position: absolute; top: 50%; transform: translateY(-50%); left: -4px; z-index: 6; width: 8px; min-width: 0; height: 36px; padding: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center; cursor: pointer; background: #fff; border: 1px solid #E5E8EF; border-radius: 4px; transition: left .2s, border-color .15s; }
-.tree-toggle::before { content: ''; width: 0; height: 0; border: 3.5px solid transparent; border-right-color: #86909C; margin-left: -2px; }
-
-.tree-toggle.at-left::before { border-right-color: transparent; border-left-color: #86909C; margin-left: 2px; }
-.tree-toggle:hover, .tree-toggle:hover::before { border-color: #1E5EFF; }
-.tree-toggle:hover::before { border-right-color: #1E5EFF; }
-.tree-toggle.at-left:hover::before { border-left-color: #1E5EFF; border-right-color: transparent; }
 .org-main { flex: 1; min-width: 0; }
 .back { color: #4E5969; cursor: pointer; font-size: 18px; text-decoration: none; }
 .back:hover { color: #1E5EFF; }

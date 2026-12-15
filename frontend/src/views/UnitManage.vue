@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP UnitManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP UnitManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,17 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /**
  * 全局计量单位档案；固定换算与物料专属换算明确分开，单位不是库存数量。
  * Manage shared units and explicit fixed conversion roots without material-specific assumptions.
@@ -164,6 +167,8 @@ onMounted(load)
     </FoundationTable>
   </StandardListLayout>
   <a-modal :open="formOpen" :title="viewOnly?'查看计量单位':editId?'编辑计量单位':'新增计量单位'" :width="920" :mask-closable="false" :keyboard="false" :closable="!saving" class="unit-dialog" :body-style="{maxHeight:'68vh',overflowY:'auto',overflowX:'hidden'}" @cancel="closeForm">
+    <div v-business-form-keyboard="{ enabled: formOpen && !editId && !viewOnly && !saving && can('system:unit:add'), submit: () => save(false) }">
+      <StandardFormKeyboardHint v-if="formOpen && !editId && !viewOnly && !saving && can('system:unit:add')" />
     <a-alert v-if="!editId" message="使用“保存并新增”可带入刚保存的内容；编码需重新填写。" type="info" show-icon style="margin-bottom:16px" />
     <a-alert v-if="createdRootId" type="warning" show-icon message="单位已保存；请修正未成功的辅助单位后再次保存。" style="margin-bottom:16px" />
     <div v-if="!editId" class="unit-type"><span class="unit-type__label">单位类型</span><a-radio-group v-model:value="newType" :disabled="saving||!!createdRootId" @change="changeNewType"><a-radio value="stock">库存单位</a-radio><a-radio value="auxiliary">辅助单位</a-radio></a-radio-group><span class="unit-type__hint">库存单位用于库存计量，辅助单位用于换算。</span></div>
@@ -199,6 +204,7 @@ onMounted(load)
       <div v-if="!childRows.length" class="unit-empty">暂无辅助单位，可按实际业务需要添加。</div>
     </section>
     <a-alert type="warning" show-icon message="箱、卷、套不能默认换算成件或米；重量与长度换算应由物料或批次另行定义。已有引用后不能改变单位的换算语义和精度。" />
+    </div>
     <template #footer><a-button v-if="!editId" :disabled="saving||!!createdRootId" @click="clearForm">清空内容</a-button><a-button :disabled="saving" @click="closeForm">取消</a-button><a-button v-if="!editId" :loading="saving" @click="save(true)">保存并新增</a-button><a-button v-if="!viewOnly" type="primary" :loading="saving" @click="save(false)">保存</a-button></template>
   </a-modal>
   <FoundationImport v-model:open="importOpen" title="计量单位导入" :headers="headers" help="先导入独立参照单位，再导入换算单位；维度填长度、质量、面积、体积、时间、计数或其他；状态填启用或停用。参照单位编码可空，独立单位系数必须为1。换算系数方向是“1个本单位 = 系数 × 参照单位”，例如厘米参照米时填0.01。时间维度的小数位数可留空，系统默认8位；已有导出值会保留。状态留空默认启用。" :parse="parseImport" :submit="importUnit" @done="load" />

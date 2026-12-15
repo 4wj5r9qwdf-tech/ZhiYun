@@ -1,6 +1,6 @@
 <!--
 文件用途：为织云 ERP 页面提供可复用的通用业务对象选择器展示或交互能力。
-文件版本：1.1.0
+文件版本：1.2.0
 功能目的：为织云 ERP 页面提供可复用的通用业务对象选择器展示或交互能力。
 设计思路：以属性接收调用页面提供的数据和配置，以事件返回用户操作；组件不决定业务授权。
 实现方法：封装稳定视觉结构与通用交互，由业务页面传入数据并处理事件。
@@ -9,15 +9,15 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+最近修改人员：待确认
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-09
-修改标记：ZY-ERP-20261209-公共选择器交互细节；组织树加载排查；功能模板新增与选择示例完善
+最近修改时间：2026-12-12
+修改标记：ZY-ERP-20261212-支持同一个弹窗切换资料类型
 本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
-最近测试时间：2026-12-09
-测试责任人：JY；AI辅助执行：Codex
-测试状态：模拟接口组件及无头浏览器选择交互检查通过；真实员工会话和用户验收待完成
-测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-功能模板新增与选择示例完善.md；Docs/功能任务/ZY-ERP-20261209-组织树加载排查.md
+最近测试时间：2026-12-12
+测试责任人：待确认；AI辅助执行：Codex
+测试状态：前端构建及开发环境投产选单浏览器验证通过；用户验收待完成
+测试范围与记录位置：投产选单的来源切换、单选与临时选择，见 Docs/功能任务/ZY-ERP-20261207-生产计划.md
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -35,7 +35,7 @@ import { isComposingKey } from '../utils/keyboard'
  */
 type TreeNode = { orgId: string; orgName: string; children?: TreeNode[] }
 type Item = { id: string; name: string; orgId: string; orgIds?: string[]; searchText?: string; selectedLabel?: string; disabled?: boolean }
-const props = withDefaults(defineProps<{ open: boolean; title: string; tree: TreeNode[]; items: Item[]; modelValue: string[]; multiple?: boolean; treeTitle?: string; hideTree?: boolean; searchPlaceholder?: string; allowEmpty?: boolean; dimDisabledRows?: boolean; bordered?: boolean; width?: string | number; pageSize?: number; pageSizeOptions?: string[]; itemFilter?: (item: Item) => boolean; columns?: { title: string; dataIndex: string; key: string; width?: number }[]; treeLoading?: boolean; treeError?: string; itemsLoading?: boolean; confirmDisabled?: boolean; rowSelect?: boolean; showSelectedFilter?: boolean; description?: string; emptyDescription?: string; tableScrollX?: string | number; remote?: boolean; remoteKeyword?: string; remotePage?: number; remoteTotal?: number; remoteError?: string; closeDisabled?: boolean; keepOpenOnConfirm?: boolean; okText?: string }>(), { multiple: false })
+const props = withDefaults(defineProps<{ open: boolean; title: string; tree: TreeNode[]; items: Item[]; modelValue: string[]; selectionScope?: string; multiple?: boolean; treeTitle?: string; hideTree?: boolean; searchPlaceholder?: string; allowEmpty?: boolean; dimDisabledRows?: boolean; bordered?: boolean; width?: string | number; pageSize?: number; pageSizeOptions?: string[]; itemFilter?: (item: Item) => boolean; columns?: { title: string; dataIndex: string; key: string; width?: number }[]; treeLoading?: boolean; treeError?: string; itemsLoading?: boolean; confirmDisabled?: boolean; rowSelect?: boolean; showSelectedFilter?: boolean; description?: string; emptyDescription?: string; tableScrollX?: string | number; remote?: boolean; remoteKeyword?: string; remotePage?: number; remoteTotal?: number; remoteError?: string; closeDisabled?: boolean; keepOpenOnConfirm?: boolean; okText?: string }>(), { multiple: false })
 const emit = defineEmits<{ (e: 'update:open', value: boolean): void; (e: 'update:modelValue', value: string[]): void; (e: 'confirm', value: string[], items: Item[]): void; (e: 'retry'): void; (e: 'update:remoteKeyword', value: string): void; (e: 'search'): void; (e: 'reset'): void; (e: 'pageChange', page: number): void }>()
 const keyword = ref('')
 const orgId = ref<string | null>(null)
@@ -48,7 +48,17 @@ const currentPageSize = ref(props.pageSize || 8)
 const selectedOnly = ref(false)
 // 首次直接以打开状态挂载或之后重新打开时，都从父页面当前值建立临时副本。
 // 搜索、树范围和分页同时复位；关闭前的临时变更不回写父页面。
-watch(() => props.open, value => { if (value) { keyword.value = ''; orgId.value = null; remoteSelected.value = new Map(); selected.value = [...props.modelValue]; selectedOnly.value = false; currentPage.value = 1; currentPageSize.value = props.pageSize || 8 } }, { immediate: true })
+// 切换资料类型时也清空远程选择缓存，防止两种单据的相同主键互相误选。
+watch([() => props.open, () => props.selectionScope], ([open]) => {
+  if (!open) return
+  keyword.value = ''
+  orgId.value = null
+  remoteSelected.value = new Map()
+  selected.value = [...props.modelValue]
+  selectedOnly.value = false
+  currentPage.value = 1
+  currentPageSize.value = props.pageSize || 8
+}, { immediate: true })
 watch([selected, () => props.items], () => {
   if (!props.remote || !props.open) return
   const retained = new Map<string, Item>()
@@ -119,6 +129,7 @@ function rowEvents(item: Item) {
 
 <template>
   <a-modal :open="open" :title="title" :width="width || '760px'" :body-style="{ maxHeight:'min(72vh, 760px)', overflowY:'auto', overflowX:'hidden' }" :mask-closable="false" :keyboard="false" :closable="!closeDisabled" :ok-button-props="{ disabled: confirmDisabled }" :cancel-button-props="{ disabled: closeDisabled }" :ok-text="okText || '确定'" cancel-text="取消" @ok="confirm" @cancel="!closeDisabled && emit('update:open', false)">
+    <slot name="before-search" />
     <p v-if="description" class="picker-description">{{ description }}</p>
     <div class="picker-layout">
       <aside v-if="!hideTree && !remote" class="picker-tree"><StandardTreePanel v-if="open" :title="treeTitle || '组织架构'" :nodes="tree" :loading="treeLoading" :error="treeError" key-field="orgId" title-field="orgName" :selected-key="orgId" @select="orgId = $event" @retry="emit('retry')" /></aside>

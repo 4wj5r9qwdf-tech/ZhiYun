@@ -1,24 +1,27 @@
 <!--
 文件用途：提供织云 ERP 人员档案管理界面的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.2.0
 功能目的：提供织云 ERP 人员档案管理界面的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
 关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
-依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
+依赖与引用：Docs/规范/前端规范.md；frontend/src/components/StandardSidebarToggle.vue；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-01
-修改标记：ZY-ERP-20261201-人员权限接入；分离查看详情、人员操作与敏感字段读写权限
-最近测试时间：2026-12-01
-测试人员：Codex（智能体）
-测试状态：2026-12-01 前端 TypeScript 检查及 Vite 生产构建通过；普通员工角色组合页面验收待运行验证
-测试范围与记录位置：人员列表、只读详情、敏感字段脱敏及补丁保存；Docs/API/人员信息API.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261209-树侧栏折叠手柄；业务新增表单键盘录入；ZY-ERP-20261209-人员组织树初始化
+最近测试时间：2026-12-09
+测试责任人：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口组织树和键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-功能模板样式扩展.md；Docs/API/人员信息API.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md；Docs/功能任务/ZY-ERP-20261209-人员组织树初始化.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
 /**
  * 人员信息（人员模块）—— ant-design-vue 重构版：
@@ -29,19 +32,24 @@ import '../assets/standard-list-fill.css'
  * - 建人员=建登录账号（工号6位，可设置独立密码）
  * - 后端 orderBy 白名单：job_no/name/org/group/emp_status/card_no/hire_date
  */
-import { h, ref, computed, onMounted, watch, reactive, nextTick, onBeforeUnmount } from 'vue'
+import { h, ref, computed, onActivated, onMounted, watch, reactive, nextTick, onBeforeUnmount, useId } from 'vue'
 import { useRoute } from 'vue-router'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
 import PersonCategoryScope from '../components/PersonCategoryScope.vue'
 import PermissionGate from '../components/PermissionGate.vue'
+import StandardSidebarToggle from '../components/StandardSidebarToggle.vue'
 import { can } from '../utils/perms'
+import { focusFirstFormEntry } from '../utils/formKeyboard'
 
 const route = useRoute()
+const personTreeId = useId()
 const categoryScopePerson = ref<{ id: string; name: string }>()
 // 人员页面操作按目录、增删改、导入导出及密码重置分别授权；按钮组件只负责展示，方法入口仍复核权限。
 const canView = computed(() => can('system:person:list'))
+// 组织树使用组织目录接口，人员列表权限不代表同时拥有组织查看权限。
+const canViewOrg = computed(() => can('system:org:list'))
 const canAdd = computed(() => can('system:person:add'))
 const canEdit = computed(() => can('system:person:edit'))
 const canRemove = computed(() => can('system:person:remove'))
@@ -88,7 +96,8 @@ function typeColorOf(t: string) { return t === '小组' ? 'green' : t === '科�
 
 function buildOrgTree(list: any[]): any[] {
   const map: Record<string, any> = {}
-  for (const n of list) map[String(n.orgId)] = { ...n, children: [] }
+  // 后端安全范围内的 ID 可能为数字，也可能为字符串；树和筛选统一使用字符串键。
+  for (const n of list) map[String(n.orgId)] = { ...n, orgId: String(n.orgId), children: [] }
   const roots: any[] = []
   for (const n of list) {
     const node = map[String(n.orgId)]
@@ -308,6 +317,10 @@ const columns = computed(() => {
 // 下拉数据
 const orgs = ref<any[]>([])
 const orgNodes = ref<any[]>([])   // 组织树（表单下拉数据源）
+const orgLoading = ref(false)
+const orgLoadError = ref('')
+let orgLoadVersion = 0
+let orgLoadPromise: Promise<void> | undefined
 const posts = ref<any[]>([])
 const roles = ref<any[]>([])
 const businessDutyOptions = ref([
@@ -352,7 +365,25 @@ onMounted(() => {
   const q = route.query.keyword
   if (typeof q === 'string' && q) keyword.value = q
   loadList(); loadOrgCounts()
+  // 首次打开就读取左侧树，不能依赖用户打开新增或编辑弹窗。
+  if (canView.value) void loadOrgOptions()
 })
+
+// 缓存标签重新激活时刷新组织，不重置当前筛选；首屏并发请求由同一 Promise 合并。
+onActivated(() => { if (canView.value) void loadOrgOptions() })
+
+// 组织目录授权变化时丢弃已加载数据和旧请求，避免展示已撤销的组织信息。
+watch(canViewOrg, allowed => {
+  if (!allowed) {
+    orgLoadVersion++
+    orgLoadPromise = undefined
+    orgLoading.value = false
+    orgLoadError.value = ''
+    orgs.value = []; orgNodes.value = []
+  } else if (canView.value) void loadOrgOptions()
+})
+// 权限异步就绪或重新授权后，人员目录可见时补上组织树加载。
+watch(canView, allowed => { if (allowed) void loadOrgOptions() })
 
 // 已在人员页时，从搜索再次跳入（query 变化）也重新定位
 watch(() => route.query.keyword, (q) => {
@@ -462,20 +493,42 @@ function importFile(e: Event) {
   input.value = ''
 }
 
+/** 加载组织目录供左树、筛选和表单共用；失败显示重试，保留此前有效结果。 */
+function loadOrgOptions(): Promise<void> {
+  if (!canViewOrg.value) return Promise.resolve()
+  if (orgLoadPromise) return orgLoadPromise
+  const version = ++orgLoadVersion
+  orgLoading.value = true
+  orgLoadError.value = ''
+  const task = (async () => {
+    try {
+      const result: any = await api.get('/system/org/list')
+      if (result.code !== 200 || !Array.isArray(result.data)) throw new Error('组织目录读取失败')
+      // 请求期间权限可能被撤销或已有更新的请求；过期结果不能覆盖当前界面。
+      if (version !== orgLoadVersion || !canViewOrg.value) return
+      orgs.value = flattenOrg(result.data)
+      orgNodes.value = buildOrgTree(result.data)
+    } catch {
+      if (version === orgLoadVersion && canViewOrg.value) orgLoadError.value = '组织架构加载失败'
+    } finally {
+      if (version === orgLoadVersion) orgLoading.value = false
+    }
+  })()
+  orgLoadPromise = task
+  void task.finally(() => { if (orgLoadPromise === task) orgLoadPromise = undefined })
+  return task
+}
+
 async function loadOptions() {
   const results = await Promise.allSettled([
-      api.get('/system/org/list'),
+      loadOrgOptions(),
       api.get('/system/post/list', { params: { pageNum: 1, pageSize: 100 } }),
       api.get('/system/role/list', { params: { pageNum: 1, pageSize: 100 } }),
       api.get('/system/person/business-duty-options'),
   ])
   const responseAt = (index: number) => results[index].status === 'fulfilled' ? results[index].value as any : {}
-  const [d, p, r, duties] = [0, 1, 2, 3].map(responseAt)
+  const [p, r, duties] = [1, 2, 3].map(responseAt)
   try {
-    if (d.code === 200) {
-      orgs.value = flattenOrg(d.data || [])
-      orgNodes.value = buildOrgTree(d.data || [])
-    }
     if (p.code === 200) posts.value = p.data.rows || []
     if (r.code === 200) roles.value = r.data.rows || []
     if (duties.code === 200) businessDutyOptions.value = (duties.data || []).map((d:any) => ({ label: d.name, value: d.code }))
@@ -607,7 +660,9 @@ const rules: any = {
 }
 
 async function save() {
-  if (!can(isEdit.value ? 'system:person:edit' : 'system:person:add')) return
+  if (saving.value || !can(isEdit.value ? 'system:person:edit' : 'system:person:add')) return
+  // 校验也可能异步，先锁住保存，防止键盘与鼠标同时提交。
+  saving.value = true
   try {
     await formRef.value?.validate()
   } catch (e: any) {
@@ -616,9 +671,9 @@ async function save() {
     const key = Array.isArray(first) ? first.join('.') : String(first || '')
     if (key.startsWith('ext.hireDate') || key.startsWith('ext.empStatus')) activeTab.value = 'duty'
     else activeTab.value = 'base'
+    saving.value = false
     return
   }
-  saving.value = true
   try {
     const payload: any = { ...form.value, ext: { ...form.value.ext } }
     // 敏感字段查看与编辑分开授权；更新只提交本次明确改动的敏感字段，未改字段由服务端保留。
@@ -646,6 +701,16 @@ async function save() {
     else message.error(res.msg || '保存失败')
   } catch (e: any) { message.error(e?.response?.data?.msg || '保存失败') }
   finally { saving.value = false }
+}
+
+/** 当前页末项回车进入下一页；最后一页才复用完整保存，快捷键可从任一页保存。 */
+async function nextPersonEntryPage() {
+  const pages = ['base', 'duty', 'contract', 'social']
+  const index = pages.indexOf(activeTab.value)
+  if (index >= 0 && index < pages.length - 1) {
+    activeTab.value = pages[index + 1]!
+    await focusFirstFormEntry(formRef.value?.$el)
+  } else await save()
 }
 
 /** 专用入口提交新密码，普通档案表单不携带密码。 / Submit the new password through the dedicated reset action. */
@@ -786,12 +851,18 @@ function resetFilter() {
 
     <div class="org-body" :class="{ 't-collapsed': treeCollapsed }">
       <!-- 左：组织树 -->
-      <div v-if="canView" class="org-tree-panel" :class="{ collapsed: treeCollapsed }">
+      <div v-if="canView" :id="personTreeId" class="org-tree-panel" :class="{ collapsed: treeCollapsed }" :inert="treeCollapsed" :aria-hidden="treeCollapsed">
         <div class="tree-head">
           <span class="tree-title">组织架构</span>
           <a v-if="selectedOrgId" class="tree-clear" @click="resetFilter">重置</a>
         </div>
         <div class="tree-body">
+          <a-empty v-if="!canViewOrg" description="当前账号没有组织架构查看权限" />
+          <template v-else>
+          <a-alert v-if="orgLoadError" type="warning" show-icon :message="orgLoadError">
+            <template #action><a-button size="small" @click="loadOrgOptions">重试</a-button></template>
+          </a-alert>
+          <a-spin v-if="orgNodes.length || orgLoading" :spinning="orgLoading">
           <a-tree v-if="orgNodes.length"
             :tree-data="orgNodes"
             :field-names="{ title: 'orgName', key: 'orgId', children: 'children' }"
@@ -808,12 +879,15 @@ function resetFilter() {
               </span>
             </template>
           </a-tree>
-          <a-empty v-else description="暂无组织数据" />
+          <div v-else class="tree-loading">正在加载组织架构</div>
+          </a-spin>
+          <a-empty v-else-if="!orgLoadError" description="暂无组织数据" />
+          </template>
         </div>
       </div>
 
-      <!-- 收起/展开手柄 -->
-      <button v-if="canView" type="button" class="tree-toggle" :class="{ 'at-left': treeCollapsed }" :aria-label="treeCollapsed ? '展开树' : '收起树'" :title="treeCollapsed ? '展开组织树' : '收起组织树'" @click="treeCollapsed = !treeCollapsed" />
+      <!-- 有查看权限时才展示侧栏开关；切换不改变已选择的组织范围。 -->
+      <StandardSidebarToggle v-if="canView" :collapsed="treeCollapsed" :controls="personTreeId" label="组织树" @toggle="treeCollapsed = !treeCollapsed" />
     
 
       <div class="org-main">
@@ -920,7 +994,7 @@ function resetFilter() {
       <a-alert v-if="!canViewSensitive && !canEditSensitive" type="info" show-icon message="敏感信息当前已隐藏，且没有敏感信息编辑权限；敏感字段不可查看、不可修改。" style="margin-bottom: 12px" />
       <a-alert v-else-if="isEdit && !canViewSensitive && canEditSensitive" type="info" show-icon message="当前没有敏感信息查看权限；敏感字段现值已隐藏，本次未修改的字段会保留原值。" style="margin-bottom: 12px" />
       <a-alert v-else-if="!canEditSensitive" type="info" show-icon message="敏感信息编辑权限未授权，敏感字段为只读。" style="margin-bottom: 12px" />
-      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical">
+      <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !saving && canAdd, submit: save, onEnd: nextPersonEntryPage }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !saving && canAdd" action="保存" />
         <!-- 基本信息 -->
         <a-tabs v-model:activeKey="activeTab" class="person-tabs">
         <a-tab-pane key="base" tab="基本信息">
@@ -946,7 +1020,8 @@ function resetFilter() {
         </a-row>
         </a-tab-pane>
 
-        <a-tab-pane key="duty" tab="任职信息">
+        <!-- 任职页含必填字段；首次显示前也注册校验，快捷保存不能绕过它们。 -->
+        <a-tab-pane key="duty" tab="任职信息" force-render>
         <a-row :gutter="12">
           <a-col :span="8"><a-form-item label="入职日期" :name="['ext','hireDate']"><a-input v-model:value="form.ext.hireDate" type="date" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="所属部门"><a-tree-select v-model:value="form.orgId" :tree-data="orgOptions" :field-names="{ label: 'orgName', value: 'orgId', children: 'children' }" tree-default-expand-all allow-clear placeholder="选择部门/科室/班组" /></a-form-item></a-col>
@@ -959,7 +1034,7 @@ function resetFilter() {
               <div class="pick-box">
                 <a-tag v-for="pid in form.postIds" :key="pid" closable @close="removePick('post', pid)">{{ postNameById(pid) }}</a-tag>
                 <a-tag v-if="!form.postIds.length" class="pick-empty">未选择</a-tag>
-                <a class="pick-btn" @click="openPick('post')">选择岗位</a>
+                <a class="pick-btn" role="button" tabindex="0" data-form-entry @click="openPick('post')" @keydown.enter.prevent.stop="openPick('post')" @keydown.space.prevent.stop="openPick('post')">选择岗位</a>
               </div>
             </a-form-item>
           </a-col>
@@ -968,7 +1043,7 @@ function resetFilter() {
               <div class="pick-box">
                 <a-tag v-for="rid in form.roleIds" :key="rid" :closable="can('system:user:edit')" @close="removePick('role', rid)">{{ roleNameById(rid) }}</a-tag>
                 <a-tag v-if="!form.roleIds.length" class="pick-empty">未选择</a-tag>
-                <a v-if="can('system:user:edit')" class="pick-btn" @click="openPick('role')">选择角色</a>
+                <a v-if="can('system:user:edit')" class="pick-btn" role="button" tabindex="0" data-form-entry @click="openPick('role')" @keydown.enter.prevent.stop="openPick('role')" @keydown.space.prevent.stop="openPick('role')">选择角色</a>
                 <span v-else class="pick-empty">角色由有用户授权权限的人员维护</span>
               </div>
             </a-form-item>
@@ -1052,17 +1127,11 @@ function resetFilter() {
 .tree-title { font-size: 14px; font-weight: 600; color: #1D2129; white-space: nowrap; }
 .tree-clear { font-size: 12px; color: #1E5EFF; cursor: pointer; white-space: nowrap; }
 .tree-body { flex: 1; overflow: auto; padding: 8px; }
+.tree-loading { padding: 24px 8px; color: #86909c; text-align: center; }
 .tree-node { display: inline-flex; align-items: center; gap: 6px; }
 .type-tag { font-size: 11px; line-height: 1; padding: 1px 5px; border-radius: 3px; background: #E8FFEA; color: #00B42A; margin: 0; }
 .type-tag .ant-tag { margin: 0; }
 .tree-count { font-size: 11px; color: #1E5EFF; background: #E8F3FF; border-radius: 8px; padding: 0 6px; line-height: 16px; }
-.tree-toggle { position: absolute; top: 50%; transform: translateY(-50%); left: -4px; z-index: 6; width: 8px; min-width: 0; height: 36px; padding: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center; cursor: pointer; background: #fff; border: 1px solid #E5E8EF; border-radius: 4px; transition: left .2s, border-color .15s; }
-.tree-toggle::before { content: ''; width: 0; height: 0; border: 3.5px solid transparent; border-right-color: #86909C; margin-left: -2px; }
-
-.tree-toggle.at-left::before { border-right-color: transparent; border-left-color: #86909C; margin-left: 2px; }
-.tree-toggle:hover, .tree-toggle:hover::before { border-color: #1E5EFF; }
-.tree-toggle:hover::before { border-right-color: #1E5EFF; }
-.tree-toggle.at-left:hover::before { border-left-color: #1E5EFF; border-right-color: transparent; }
 .org-main { flex: 1; min-width: 0; }
 
 .head-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

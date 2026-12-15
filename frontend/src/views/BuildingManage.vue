@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP BuildingManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.1.0
+文件版本：1.2.0
 功能目的：提供织云 ERP BuildingManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：首次打开和重置读取默认分类类型，表单在该类型下列出用途，并保留历史引用。
@@ -9,16 +9,19 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-07
-修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
-最近测试时间：2026-12-07
-测试人员：Codex（智能体）
-测试状态：前端生产构建通过
-测试范围与记录位置：Docs/项目记录/测试与验收清单.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /**
  * 建筑档案（物理资产/固定资产）—— ant-design-vue：
  * - 建筑用途选项由分类管理提供，页面以稳定节点ID保存。
@@ -261,9 +264,10 @@ async function openEdit(row: any) {
 }
 
 async function save() {
-  if (viewOnly.value || !can(isEdit.value ? 'system:building:edit' : 'system:building:add')) return
-  try { await formRef.value?.validate() } catch { return }
+  if (saving.value || viewOnly.value || !can(isEdit.value ? 'system:building:edit' : 'system:building:add')) return
+  // 校验开始即锁定提交，防止键盘和按钮并发通过异步校验。
   saving.value = true
+  try { await formRef.value?.validate() } catch { saving.value = false; return }
   try {
     // undefined 字段不传（后端按 null/缺省处理）
     const payload: any = {
@@ -421,7 +425,7 @@ onActivated(loadUsageOptions)
       cancel-text="取消"
       @ok="save"
     >
-      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" layout="vertical">
+      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" layout="vertical" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !viewOnly && !saving && can('system:building:add'), submit: save }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !viewOnly && !saving && can('system:building:add')" action="保存" />
         <a-row :gutter="12">
           <a-col :span="12">
             <a-form-item label="用途类别" name="categoryId">
