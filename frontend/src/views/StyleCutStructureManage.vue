@@ -1,6 +1,6 @@
 <!--
 文件用途：在同一款式配置中维护款式部件、裁剪类型、裁片与分包组合关系。
-文件版本：1.1.0
+文件版本：1.2.0
 功能目的：把款式使用的部件、每个部件适用的裁剪类型、裁片、单件用片数和组合分包关系一次配置完成。
 设计思路：部件、裁剪类型和裁片作为独立基础资料；款式关系以“款式→部件→裁剪类型→分包组→裁片”树形结构存储，列表和画布共用同一份关系数据。
 实现方法：读取当前用户可管理的单款和只读目录选项；构成写入带修订号、权限校验和业务审计。
@@ -9,16 +9,28 @@
 初始开发人员：Codex（智能体）
 初始开发时间：2026-11-25
 当前责任人：JY
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-27
-修改标记：ZY-ERP-20261127-目录选项显示数字编码和助记码并支持助记码搜索
-最近测试时间：2026-11-27
-测试人员：Codex（开发自测）
-测试状态：npm run build 的 TypeScript 检查与 Vite 生产构建通过；实际目录选择交互待 JY 验收
-测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
+最近修改时间：2026-12-15
+修改标记：ZY-ERP-20261127-目录选项显示数字编码和助记码并支持助记码搜索；ZY-ERP-20261209-业务新增表单键盘录入；ZY-ERP-20261215-裁片包命名、构成审核与反审核
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
+最近测试时间：2026-12-15
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建、自动化回归及开发环境裁片包命名和构成审核验证通过；业务验收待完成
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+最近修改：2026-12-15，Codex，接入公共本机备份与异常恢复。仅记录单据字段，恢复前核验当前来源。
+依赖及测试：useDocumentBackup.ts、DocumentRecovery.vue、DocumentBackupStatus.vue，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
+2026-12-15，Codex 辅助：提取共用 StyleCutOverview 和 styleCutStructure，保留构成单审核操作。测试见款式工艺方案任务。
 -->
 <script setup lang="ts">
+import StyleCutOverview from '../components/StyleCutOverview.vue'
+import { defaultPackageName, type StyleOption, type PieceRow, type BundleRow, type CutTypeRow, type PartRow, type Structure } from '../utils/styleCutStructure'
+import DocumentBackupStatus from '../components/DocumentBackupStatus.vue'
+import DocumentRecovery from '../components/DocumentRecovery.vue'
+import { useDocumentBackup } from '../composables/useDocumentBackup'
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
 import { computed, nextTick, onActivated, onMounted, ref, watch } from 'vue'
 import message from 'ant-design-vue/es/message'
@@ -29,23 +41,19 @@ import FoundationTable from '../components/FoundationTable.vue'
 import StandardPicker from '../components/StandardPicker.vue'
 import { foundationError, foundationRequest } from '../utils/foundation'
 import { can } from '../utils/perms'
+import api from '../api'
 
 defineOptions({ name: 'StyleCutStructureManage' })
 
 type CatalogKind = 'part' | 'cutType' | 'piece'
 type CatalogOption = { id: string; code: string; mnemonicCode: string; name: string; status: string; sortOrder: number }
-type StyleOption = { id: string; styleCode: string; styleName: string; categoryId: string; categoryName?: string; customerName?: string; configured?: boolean; documentCode?: string; documentStatus?: string; documentRevision?: string }
-type PieceRow = { id?: string; localKey?: string; pieceId?: string; code?: string; mnemonicCode?: string; name?: string; status?: string; quantity: number; sortOrder: number }
-type BundleRow = { id?: string; localKey?: string; name: string; sortOrder: number; pieces: PieceRow[] }
-type CutTypeRow = { id?: string; localKey?: string; cutTypeId?: string; code?: string; mnemonicCode?: string; name?: string; status?: string; sortOrder: number; bundles: BundleRow[] }
-type PartRow = { id?: string; localKey?: string; componentId?: string; code?: string; mnemonicCode?: string; name?: string; status?: string; sortOrder: number; cutTypes: CutTypeRow[] }
-type Structure = { style: StyleOption; revision: string; parts: PartRow[]; remark?: string; documentCode?: string; documentStatus?: string }
 type DraggedPiece = { cutType: CutTypeRow; piece: PieceRow } | undefined
 
 const endpoint = '/rd/style-cut'
 const canAdd = computed(() => can('rd:style-cut-composition:add'))
 const canEdit = computed(() => !!structure.value && structure.value.documentStatus === 'draft' && can(Number(structure.value.revision) === 0 ? 'rd:style-cut-composition:add' : 'rd:style-cut-composition:edit'))
 const canReview = computed(() => can('rd:style-cut-composition:review'))
+const canReverseReview = computed(() => can('rd:style-cut-composition:reverse-review'))
 const canRemove = computed(() => can('rd:style-cut-composition:remove'))
 const editing = ref(false)
 const creating = ref(false)
@@ -67,7 +75,7 @@ const pickerTree = computed<PickerNode[]>(() => {
 })
 const pickerItems = computed(() => {
   const visibleIds = new Set(styleCategories.value.map(c => c.id))
-  return styles.value.filter(row => visibleIds.has(row.categoryId)).map(row => ({ id: row.id, orgId: row.categoryId, name: row.styleName, code: row.styleCode, category: row.categoryName || '—', customer: row.customerName || '—', disabled: !!row.configured && row.id !== styleId.value, state: row.configured ? '已配置' : '可配置', searchText: [row.styleCode, row.styleName, row.categoryName, row.customerName].join(' ') }))
+  return styles.value.filter(row => visibleIds.has(row.categoryId)).map(row => ({ id: row.id, orgId: row.categoryId, name: row.styleName, code: row.styleCode, selectedLabel:[row.styleCode,row.styleName].filter(Boolean).join(' · '), category: row.categoryName || '—', customer: row.customerName || '—', disabled: !!row.configured && row.id !== styleId.value, state: row.configured ? '已配置' : '可配置', searchText: [row.styleCode, row.styleName, row.categoryName, row.customerName].join(' ') }))
 })
 const pickerColumns = [{title:'款号',dataIndex:'code',key:'code'}, {title:'款式名称',dataIndex:'name',key:'name'}, {title:'分类',dataIndex:'category',key:'category'}, {title:'客户',dataIndex:'customer',key:'customer'}, {title:'配置状态',dataIndex:'state',key:'state'}]
 /** 打开时读取当前款式作为临时选择，取消不会修改配置。 */
@@ -102,7 +110,63 @@ const structure = ref<Structure>()
 const savedDraftSnapshot = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const reviewing = ref(false)
+const structureDirty = computed(() => !!structure.value && JSON.stringify(structure.value) !== savedDraftSnapshot.value)
 const catalogs = ref<Record<CatalogKind, CatalogOption[]>>({ part: [], cutType: [], piece: [] })
+// 新增时按功能只留一份。既有构成按单据编码隔离，同款删除重建不能误用旧修订。
+type CutBackup = Pick<Structure,'revision'|'parts'|'remark'|'documentCode'> & {
+  styleId: string; packageType?: string; packagePart?: string; overviewType?: string; overviewPart?: string
+}
+const backup = useDocumentBackup<CutBackup>({
+  feature: 'style-cut', title: '款式部件裁剪构成', version: 1,
+  isOpen: () => editing.value,
+  allowed: id => can('rd:style-cut-composition:list') && (id === 'new' ? canAdd.value : can('rd:style-cut-composition:edit')),
+  capture() {
+    const doc = structure.value
+    if (!editing.value || !doc || !canEdit.value || !structureDirty.value) return
+    return {
+      id: doc.documentCode || 'new',
+      summary: [doc.documentCode, doc.style.styleCode, doc.style.styleName, doc.parts.length+' 个部件'].filter(Boolean).join(' · '),
+      data: {
+        styleId: doc.style.id, documentCode: doc.documentCode, revision: doc.revision, remark: doc.remark,
+        parts: doc.parts, packageType: packageTypeId.value, packagePart: packagePartId.value,
+        overviewType: viewCutType.value, overviewPart: overviewPartId.value,
+      },
+    }
+  },
+  async prepare(data, key) {
+    if (!data.styleId || (data.documentCode || 'new') !== key || !Array.isArray(data.parts)) throw new Error('裁剪构成备份不完整')
+    const [result, part, cutType, piece] = await Promise.all([
+      foundationRequest<Structure>('get',endpoint+'/cut-composition/'+encodeURIComponent(data.styleId)),
+      foundationRequest<CatalogOption[]>('get',endpoint+'/catalog-options/part'),
+      foundationRequest<CatalogOption[]>('get',endpoint+'/catalog-options/cutType'),
+      foundationRequest<CatalogOption[]>('get',endpoint+'/catalog-options/piece'),
+    ])
+    // 已审核、已重建或修订变化时保留原副本，不得用最新修订号提交旧配置。
+    if (result.style.id !== data.styleId || result.documentStatus !== 'draft' || (result.documentCode || 'new') !== key ||
+        String(result.revision) !== data.revision || (key === 'new' && Number(result.revision) !== 0)) {
+      throw new Error('裁剪构成已变更或已审核。已保留本机备份，请核对最新单据。')
+    }
+    const enabled = (rows: CatalogOption[], id?: string) => rows.some(row => row.id === id && row.status === '0')
+    const inactive = data.parts.some(p => !enabled(part,p.componentId) || p.cutTypes.some(t => !enabled(cutType,t.cutTypeId)
+      || t.bundles.some(b => b.pieces.some(item => !enabled(piece,item.pieceId)))))
+    return () => {
+      catalogs.value = { part, cutType, piece }
+      styleId.value = data.styleId
+      creating.value = key === 'new'
+      // 与正常打开保持一致，连续恢复时也始终用字符串比较修订号。
+      const original = { ...result, revision: String(result.revision), parts: result.parts || [] }
+      savedDraftSnapshot.value = JSON.stringify(original)
+      structure.value = { ...original, parts: data.parts, remark: data.remark }
+      viewCutType.value = data.overviewType
+      overviewPartId.value = data.overviewPart
+      packageTypeId.value = data.packageType
+      packagePartId.value = data.packagePart
+      editing.value = true
+      if (inactive) message.warning('有部件、裁剪类型或裁片已停用或不可用，请核对后保存。', 8)
+    }
+  },
+})
 let activatedOnce = false
 /** 返回构成标签时仅刷新基础资料，不重读或覆盖正在编辑的构成草稿。 */
 onActivated(async () => {
@@ -121,16 +185,30 @@ const structureDraft = computed(() => structure.value)
 // 总览使用服务端保存响应的独立快照，后续表单编辑不会改变已展示的保存结果。
 const savedOverview = ref<Structure>()
 const overviewOpen = ref(false)
-const overviewGroups = computed(() => {
-  const result = new Map<string, { id: string; name: string; parts: { id: string; name: string; bundles: BundleRow[] }[] }>()
-  for (const part of savedOverview.value?.parts || []) for (const type of part.cutTypes) {
-    const id = type.cutTypeId || type.id || type.localKey || ''
-    if (!result.has(id)) result.set(id, { id, name: type.name || '未命名类型', parts: [] })
-    result.get(id)!.parts.push({ id: part.id || part.localKey || part.componentId || '', name: part.name || '未命名部件', bundles: type.bundles })
-  }
-  return [...result.values()]
-})
+const structureReviewTarget = computed(() => reviewTarget(structure.value))
+const overviewReviewTarget = computed(() => reviewTarget(savedOverview.value))
+const canViewSavedStructure = computed(() => !!structure.value?.documentCode && !structureDirty.value && !saving.value && !loading.value)
 
+type CutReference = { type: string; documentCode: string; version?: number }
+const referenceDialog = ref<{ documentCode: string; references: CutReference[] }>()
+
+type ReviewTarget = Pick<StyleOption, 'id' | 'documentCode' | 'documentRevision' | 'documentStatus'>
+function reviewTarget(snapshot?: Structure): ReviewTarget | undefined {
+  if (!snapshot?.documentCode || !snapshot.revision) return
+  return {
+    id: snapshot.style.id,
+    documentCode: snapshot.documentCode,
+    documentRevision: snapshot.revision,
+    documentStatus: snapshot.documentStatus,
+  }
+}
+
+function showSavedStructure() {
+  if (!canViewSavedStructure.value || !structure.value) return
+  // 总览固定显示当前已保存修订，审核也绑定同一个修订。
+  savedOverview.value = JSON.parse(JSON.stringify(structure.value)) as Structure
+  overviewOpen.value = true
+}
 // 仅控制显示范围，切换类型不会修改或过滤保存数据。
 const viewCutType = ref<string>()
 const configuredTypes = computed(() => {
@@ -201,7 +279,7 @@ async function loadStructure() {
 
 /** 原子提交款式所有部件及下级裁剪树；一张表单只推进一个修订号。 */
 async function saveStructure() {
-  if (!canEdit.value || !styleId.value || !structureDraft.value || saving.value) return
+  if (!canEdit.value || !styleId.value || !structureDraft.value || saving.value || reviewing.value) return
   if (structureDraft.value.parts.some(part => !part.componentId)) { message.warning('请先为每个部件选择部件资料'); return }
   if (new Set(structureDraft.value.parts.map(part => part.componentId)).size !== structureDraft.value.parts.length) { message.warning('同一款式不能重复添加同一个部件'); return }
   if (structureDraft.value.parts.some(part => part.cutTypes.some(type => !type.cutTypeId))) { message.warning('请先为每条款式裁剪类型关系选择裁剪类型'); return }
@@ -229,6 +307,7 @@ async function saveStructure() {
         })),
       })),
     })
+    backup.clear()
     structure.value = { ...saved, revision: String(saved.revision), parts: saved.parts || [] }
     savedDraftSnapshot.value = JSON.stringify(structure.value)
     message.success('款式部件裁剪构成已保存')
@@ -238,12 +317,11 @@ async function saveStructure() {
     try { styles.value = await foundationRequest<StyleOption[]>('get', `${endpoint}/cut-composition/styles`) || [] }
     catch { message.warning('保存成功，列表信息刷新失败，请稍后重新打开页面') }
     creating.value = false
-    savedOverview.value = JSON.parse(JSON.stringify(saved)) as Structure
-    Modal.confirm({ title: '保存成功', content: '是否查看本款完整的裁剪构成？', okText: '查看构成', cancelText: '继续编辑', onOk: () => { overviewOpen.value = true } })
   } catch (error) {
     const text = foundationError(error)
     message.error(text)
-    if (text.includes('其他人员修改')) await loadStructure()
+    // 版本冲突时不重新加载，以免覆盖本次配置。
+    backup.flush()
   } finally {
     saving.value = false
   }
@@ -276,17 +354,91 @@ function deleteDocument(row: StyleOption) {
   } })
 }
 
-/** 审核以列表中的单号和修订进行并发检查，失败不改变本地状态。 */
-function reviewDocument(row: StyleOption) {
-  if (!row.documentCode || !row.documentRevision) { message.warning('请刷新列表后重试'); return }
-  Modal.confirm({ title: '审核构成单', content: `确认审核 ${row.documentCode}？审核后不能直接编辑或删除。`, okText: '审核', cancelText: '取消', async onOk() {
-    try { await foundationRequest('post', `${endpoint}/cut-composition/${row.id}/review?revision=${encodeURIComponent(row.documentRevision!)}&documentCode=${encodeURIComponent(row.documentCode!)}`); message.success('审核成功'); await loadBase() }
-    catch (error) { message.error(foundationError(error)); throw error }
+/** 采用状态接口返回的完整修订，连续审核与反审核不会使用上一版总览。 */
+function applyDocumentState(updated: Structure) {
+  const matches = (value?: Structure) =>
+    value?.style.id === updated.style.id && value.documentCode === updated.documentCode
+  if (matches(structure.value)) {
+    structure.value = updated
+    savedDraftSnapshot.value = JSON.stringify(updated)
+  }
+  if (matches(savedOverview.value)) savedOverview.value = JSON.parse(JSON.stringify(updated)) as Structure
+  const row = styles.value.find(item => item.id === updated.style.id && item.documentCode === updated.documentCode)
+  if (row) {
+    row.documentStatus = updated.documentStatus
+    row.documentRevision = updated.revision
+  }
+}
+
+/** 列表、详情和总览审核都提交用户实际看到的构成单号及修订。 */
+function reviewDocument(target?: ReviewTarget) {
+  if (!canReview.value || reviewing.value || target?.documentStatus !== 'draft') return
+  const { id, documentCode, documentRevision } = target
+  if (!documentCode || !documentRevision) { message.warning('请刷新构成单后重试'); return }
+  // 审核只能处理服务端草稿。编辑器里还有变更时先保存，避免审核到上一次的内容。
+  if (styleId.value === id && structureDirty.value) { message.warning('请先保存当前修改'); return }
+  Modal.confirm({ title: '审核构成单', content: `确认审核 ${documentCode}？审核后不能直接编辑或删除。`, okText: '审核', cancelText: '取消', async onOk() {
+    if (reviewing.value) return
+    reviewing.value = true
+    try {
+      const params = new URLSearchParams({ revision: documentRevision, documentCode })
+      const approved = await foundationRequest<Structure>('post', `${endpoint}/cut-composition/${id}/review?${params}`)
+      applyDocumentState(approved)
+      message.success('审核成功')
+      await loadBase()
+    } catch (error) {
+      message.error(foundationError(error))
+      throw error
+    } finally {
+      reviewing.value = false
+    }
   } })
+}
+
+/** 与审核共用单据入口和并发信息；引用列表由反审核事务内核对后返回。 */
+function reverseReviewDocument(target?: ReviewTarget) {
+  if (!canReverseReview.value || reviewing.value || target?.documentStatus !== 'approved') return
+  const { id, documentCode, documentRevision } = target
+  if (!documentCode || !documentRevision) { message.warning('请刷新构成单后重试'); return }
+  Modal.confirm({
+    title: '反审核构成单',
+    content: `确认将 ${documentCode} 退回草稿？退回后可修改包名与分包，再重新审核。`,
+    okText: '反审核',
+    cancelText: '取消',
+    async onOk() {
+      if (reviewing.value) return
+      reviewing.value = true
+      try {
+        const params = new URLSearchParams({ revision: documentRevision, documentCode })
+        const result = await api.post(`${endpoint}/cut-composition/${id}/reverse-review?${params}`) as unknown as {
+          code: number; msg: string; data?: { structure?: Structure; references?: CutReference[] }
+        }
+        if (result.code !== 200) {
+          if (result.data?.references?.length) {
+            referenceDialog.value = { documentCode, references: result.data.references }
+          } else {
+            message.error(result.msg || '反审核失败')
+          }
+          return
+        }
+        const draft = result.data?.structure
+        if (!draft) { message.error('未读取到反审核结果，请刷新构成单'); return }
+        applyDocumentState(draft)
+        message.success('已反审核，构成单已退回草稿')
+        await loadBase()
+      } catch (error) {
+        message.error(foundationError(error))
+      } finally {
+        reviewing.value = false
+      }
+    },
+  })
 }
 
 /** 从列表进入指定款式，重新读取服务端构成。 */
 async function openStyle(id: string) {
+  const row = styles.value.find(item => item.id === id)
+  if (!editing.value && row?.documentStatus === 'draft' && backup.intercept(row.documentCode || id)) return
   if (!editing.value) creating.value = false
   styleId.value = id
   viewCutType.value = undefined
@@ -299,15 +451,15 @@ async function openStyle(id: string) {
 /** 新增时切换款式前保护本地已经配置的内容。 */
 function selectNewStyle(value: unknown) {
   if (typeof value !== 'string' || value === styleId.value) return
-  if (structure.value?.parts.length) {
-    Modal.confirm({ title: '切换款式', content: '当前未保存的部件和裁片配置将丢失，确定切换吗？', onOk: () => openStyle(value) })
+  if (structureDirty.value) {
+    Modal.confirm({ title: '切换款式', content: '当前未保存的部件和裁片配置将丢失，确定切换吗？', onOk: () => { backup.clear(); return openStyle(value) } })
   } else void openStyle(value)
 }
 
 /** 返回前提示用户保存尚未提交的配置。 */
 function backToList() {
-  const close = () => { editing.value = false; structure.value = undefined; styleId.value = undefined; savedDraftSnapshot.value = '' }
-  if (!structure.value || JSON.stringify(structure.value) === savedDraftSnapshot.value) { close(); return }
+  const close = () => { backup.clear(); editing.value = false; structure.value = undefined; styleId.value = undefined; savedDraftSnapshot.value = '' }
+  if (!structureDirty.value) { close(); return }
   Modal.confirm({ title: '放弃未保存的修改？', content: '返回列表后，本次未保存的修改将丢失。', okText: '放弃并返回', cancelText: '继续编辑', onOk: close })
 }
 
@@ -379,7 +531,7 @@ async function createQuickPiece() {
 const catalogPickerColumns = [{ title: '编码', dataIndex: 'code', key: 'code' }, { title: '助记码', dataIndex: 'mnemonicCode', key: 'mnemonicCode' }, { title: '名称', dataIndex: 'name', key: 'name' }]
 /** 公共选择器用稳定 ID 匹配，并按数字编码、助记码和名称搜索。 */
 function catalogPickerItems(rows: CatalogOption[]) {
-  return rows.map(row => ({ id: row.id, orgId: '', code: row.code, mnemonicCode: row.mnemonicCode, name: row.name, searchText: `${row.code} ${row.mnemonicCode} ${row.name}` }))
+  return rows.map(row => ({ id: row.id, orgId: '', code: row.code, mnemonicCode: row.mnemonicCode, name: row.name, selectedLabel:[row.code,row.name].filter(Boolean).join(' · '), searchText: `${row.code} ${row.mnemonicCode} ${row.name}` }))
 }
 function openPartPicker() { catalogPickerSelected.value = [...batchParts.value]; partPickerOpen.value = true }
 function openPiecePicker(partId: string) { piecePickerPartId.value = partId; catalogPickerSelected.value = [...(batchPieces.value[partId] || [])]; piecePickerOpen.value = true }
@@ -542,7 +694,8 @@ const packagePartId = ref<string>()
 const packagePartOptions = computed(() => (structure.value?.parts || []).filter(part => part.cutTypes.some(type => type.cutTypeId === packageTypeId.value)).map(part => ({ value: part.componentId!, label: part.name || '未命名部件', pieceCount: part.cutTypes.find(type => type.cutTypeId === packageTypeId.value)?.bundles.reduce((count, bundle) => count + bundle.pieces.length, 0) || 0 })))
 const visiblePackageTypes = computed(() => configuredTypes.value.filter(item => item.label.toLowerCase().includes(packageTypeSearch.value.trim().toLowerCase())))
 const visiblePackageParts = computed(() => packagePartOptions.value.filter(item => item.label.toLowerCase().includes(packagePartSearch.value.trim().toLowerCase())))
-const packageType = computed(() => structure.value?.parts.find(part => part.componentId === packagePartId.value)?.cutTypes.find(type => type.cutTypeId === packageTypeId.value))
+const packagePart = computed(() => structure.value?.parts.find(part => part.componentId === packagePartId.value))
+const packageType = computed(() => packagePart.value?.cutTypes.find(type => type.cutTypeId === packageTypeId.value))
 const selectedPackagePieces = ref<string[]>([])
 // 数据回读、首次添加或移除后，保持可见的有效类型和部件；已有有效选择不强制切换。
 watch(configuredTypes, types => {
@@ -617,10 +770,18 @@ function confirmLocalRemove(title: string, detail: string, remove: () => void) {
 
 /** 左侧导航跳转到同一配置单的对应区域。 */
 function documentScroll(id: string) { document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
+function startComposition() {
+  if (backup.intercept('new')) return
+  creating.value = true
+  editing.value = true
+  styleId.value = undefined
+  structure.value = undefined
+}
 onMounted(loadBase)
 </script>
 
 <template>
+  <DocumentRecovery :backup="backup" />
   <StandardListLayout>
     <template #filters>
       <template v-if="!editing"><label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" placeholder="搜索款号或名称" allow-clear style="width:320px" @press-enter="appliedKeyword=keyword.trim()" /></label></template>
@@ -629,17 +790,18 @@ onMounted(loadBase)
 
     <template #default>
       <FoundationTable v-if="!editing" storage-key="style_cut_composition" :columns="columns" :rows="configuredStyles" :loading="loading" :action-width="260">
-        <template #actions><a-button v-if="canAdd" type="primary" @click="creating = true; editing = true; styleId = undefined; structure = undefined"><template #icon><PlusOutlined /></template>新增款式构成</a-button><a-button type="primary" @click="appliedKeyword=keyword.trim()">查询</a-button><a-button @click="keyword='';appliedKeyword=''">重置</a-button></template>
+        <template #actions><a-button v-if="canAdd" type="primary" @click="startComposition"><template #icon><PlusOutlined /></template>新增款式构成</a-button><a-button type="primary" @click="appliedKeyword=keyword.trim()">查询</a-button><a-button @click="keyword='';appliedKeyword=''">重置</a-button></template>
         <template #cell="{column,row}">{{ column.key==='documentStatus' ? (row.documentStatus==='draft' ? '草稿' : row.documentStatus==='approved' ? '已审核' : row.documentStatus) : (row[String(column.key)] ?? '—') }}</template>
-        <template #action="{row}"><a-space><a-button type="primary" size="small" @click="openStyle(row.id)">{{ can('rd:style-cut-composition:edit') && row.documentStatus==='draft' ? '编辑' : '查看' }}</a-button><a-button v-if="canReview && row.documentStatus==='draft'" size="small" @click="reviewDocument(row)">审核</a-button><a-button v-if="canRemove" danger size="small" :disabled="row.documentStatus!=='draft'" @click="deleteDocument(row)">删除</a-button></a-space></template>
+        <template #action="{row}"><a-space><a-button type="primary" size="small" @click="openStyle(row.id)">{{ can('rd:style-cut-composition:edit') && row.documentStatus==='draft' ? '编辑' : '查看' }}</a-button><a-button v-if="canReview && row.documentStatus==='draft'" size="small" @click="reviewDocument(row)">审核</a-button><a-button v-if="canReverseReview && row.documentStatus==='approved'" danger size="small" @click="reverseReviewDocument(row)">反审核</a-button><a-button v-if="canRemove" danger size="small" :disabled="row.documentStatus!=='draft'" @click="deleteDocument(row)">删除</a-button></a-space></template>
       </FoundationTable>
       <section v-if="editing" class="editor-shell">
-      <div class="editor-layout"><aside class="editor-nav"><div class="nav-kicker">款式裁剪构成</div><strong>{{ creating ? '新增构成' : '编辑构成' }}</strong><p>按顺序选择款式并配置裁片。</p><button type="button" @click="documentScroll('cut-basic')"><b>01</b><span>款式信息<small>选择款式与填写备注</small></span></button><button type="button" @click="documentScroll('cut-config')"><b>02</b><span>部件与裁片<small>查看类型、部件与裁片</small></span></button><button type="button" @click="openPackageSection"><b>03</b><span>裁片包构成<small>调整独立分包与合包</small></span></button></aside>
-      <div class="style-structure">
-        <div class="editor-heading"><div><h2>{{ creating ? '新增款式部件裁剪构成' : '款式部件裁剪构成' }}</h2><p>选择款式，按部件配置裁剪类型与裁片，确认后保存。</p></div></div>
+      <div class="editor-layout"><aside class="editor-nav"><div class="nav-kicker">款式裁剪构成</div><strong>{{ creating ? '新增构成' : canEdit ? '编辑构成' : '查看构成' }}</strong><p>按顺序选择款式并配置裁片。</p><button type="button" @click="documentScroll('cut-basic')"><b>01</b><span>款式信息<small>选择款式与填写备注</small></span></button><button type="button" @click="documentScroll('cut-config')"><b>02</b><span>部件与裁片<small>查看类型、部件与裁片</small></span></button><button type="button" @click="openPackageSection"><b>03</b><span>裁片包构成<small>调整独立分包与合包</small></span></button></aside>
+      <div class="style-structure" v-business-form-keyboard="{ enabled: creating && !!structureDraft && canEdit && !saving && !loading, submit: saveStructure }">
+        <StandardFormKeyboardHint v-if="creating && canEdit" />
+        <div class="editor-heading"><div><h2>{{ creating ? '新增款式部件裁剪构成' : '款式部件裁剪构成' }}</h2><p v-if="!structureDraft?.documentCode">选择款式，按部件配置裁剪类型与裁片，确认后保存。</p><p v-else>{{ structureDraft.documentCode }} <a-tag :color="structureDraft.documentStatus==='approved' ? 'green' : 'default'">{{ structureDraft.documentStatus==='approved' ? '已审核' : '草稿' }}</a-tag></p></div></div>
         <a-card id="cut-basic" title="款式信息" size="small" class="style-info">
           <div class="basic-row"><a-form layout="vertical" class="style-choice"><a-form-item label="款式 / 子款" required>
-            <a-space><a-input :value="selectedStyle ? `${selectedStyle.styleCode} · ${selectedStyle.styleName}` : ''" readonly placeholder="请选择款式或子款" style="width:360px" /><a-button v-if="creating" @click="showStylePicker">{{ styleId ? '更换款式' : '选择款式' }}</a-button></a-space>
+            <a-space><a-input :value="selectedStyle ? `${selectedStyle.styleCode} · ${selectedStyle.styleName}` : ''" readonly placeholder="请选择款式或子款" style="width:360px" /><a-button v-if="creating" data-form-entry @click="showStylePicker">{{ styleId ? '更换款式' : '选择款式' }}</a-button></a-space>
           </a-form-item></a-form>
           <div class="style-fields"><div><label>款号</label><span>{{ selectedStyle?.styleCode || '—' }}</span></div><div><label>款式名称</label><span>{{ selectedStyle?.styleName || '—' }}</span></div><div><label>款式分类</label><span>{{ selectedStyle?.categoryName || '—' }}</span></div><div><label>客户</label><span>{{ selectedStyle?.customerName || '—' }}</span></div></div></div>
           <div class="remark-field"><label>备注</label><a-textarea v-if="structureDraft" v-model:value="structureDraft.remark" :disabled="!canEdit" :maxlength="500" show-count :rows="2" placeholder="填写裁剪构成的说明（选填）" /><span v-else class="muted">选择款式后可填写备注</span></div>
@@ -654,27 +816,50 @@ onMounted(loadBase)
           <div v-if="loading" class="empty-state">正在读取款式构成…</div>
           <div v-else-if="structureDraft.parts.length===0" class="start-panel"><strong>开始配置这款的裁剪构成</strong><p>先选择面布、里布等裁剪类型，再批量选择部件和裁片。</p><a-button type="primary" :disabled="!canEdit" @click="addComponent"><template #icon><PlusOutlined /></template>选择裁剪类型并配置</a-button></div>
           <div v-else class="three-cards">
-            <section class="level-card"><header><div><small>01 / 类型</small><strong>裁剪类型</strong></div><a-button size="small" type="primary" ghost :disabled="!canEdit" @click="addComponent">＋ 添加</a-button></header><a-input v-model:value="overviewTypeSearch" allow-clear placeholder="搜索裁剪类型" /><div class="level-scroll"><div v-for="type in visibleOverviewTypes" :key="type.value" class="level-row" :class="{active: overviewTypeId===type.value}"><button type="button" class="level-select" @click="selectOverviewType(type.value)"><span>{{ type.label }}</span><small>{{ structureDraft.parts.filter(part=>part.cutTypes.some(t=>t.cutTypeId===type.value)).length }} 个部件</small></button><a-button type="text" danger size="small" :disabled="!canEdit" :aria-label="`移除${type.label}`" @click="removeOverviewType(type.value,type.label)">移除</a-button></div><a-empty v-if="!visibleOverviewTypes.length" description="没有匹配的类型" /></div></section>
-            <section class="level-card"><header><div><small>02 / 部件</small><strong>部件</strong></div><a-button size="small" type="primary" ghost :disabled="!canEdit || !overviewTypeId" @click="addPartsForCurrentType">＋ 添加</a-button></header><a-input v-model:value="overviewPartSearch" allow-clear placeholder="搜索部件数字编码、助记码或名称" /><div class="level-scroll"><div v-for="part in visibleOverviewParts" :key="part.id||part.localKey" class="level-row" :class="{active: overviewPart===part}"><button type="button" class="level-select" @click="selectOverviewPart(part)"><span>{{ part.name }}</span><small>{{ part.cutTypes.find(t=>t.cutTypeId===overviewTypeId)?.bundles.reduce((n,b)=>n+b.pieces.length,0) }} 种裁片</small></button><a-button type="text" danger size="small" :disabled="!canEdit || !overviewTypeId" :aria-label="`移除${part.name || '部件'}`" @click="removeTypePart(part,overviewTypeId!)">移除</a-button></div><a-empty v-if="!visibleOverviewParts.length" description="没有匹配的部件" /></div></section>
-            <section class="level-card piece-level"><header><div><small>03 / 裁片</small><strong>裁片</strong></div><a-button v-if="overviewPart && overviewTypeId" type="primary" ghost size="small" :disabled="!canEdit" @click="openDirectPiecePicker">＋ 添加裁片</a-button></header><div class="piece-context">{{ configuredTypes.find(t=>t.value===overviewTypeId)?.label || '—' }} <span> / </span> {{ overviewPart?.name || '—' }} <small>共 {{ overviewPieces.length }} 种裁片</small></div><a-input v-model:value="overviewPieceSearch" allow-clear placeholder="搜索裁片数字编码、助记码或名称" /><div class="level-scroll"><div v-if="overviewPart && overviewTypeId" class="piece-grid"><article v-for="piece in visibleOverviewPieces" :key="piece.id||piece.localKey" class="piece-level-item"><div class="piece-card-head"><strong>{{ piece.name || '未命名裁片' }}</strong><a-button type="text" danger size="small" :disabled="!canEdit" :aria-label="`移除${piece.name || '裁片'}`" @click="removeOverviewPiece(overviewPart!,overviewTypeId!,piece)">移除</a-button></div><div class="piece-meta"><span class="piece-quantity-label">单件用片</span><div class="piece-quantity-control"><a-input-number v-model:value="piece.quantity" size="small" :disabled="!canEdit" :min="1" :max="1000" :precision="0" :aria-label="`${piece.name || '裁片'}单件用片数`" /><span>片/件</span></div></div></article></div><a-empty v-if="!overviewPart || !visibleOverviewPieces.length" :description="overviewPart ? '没有匹配的裁片' : '请选择类型和部件'" /></div></section>
+            <section class="level-card"><header><div><small>01 / 类型</small><strong>裁剪类型</strong></div><a-button size="small" type="primary" ghost :disabled="!canEdit" @click="addComponent">＋ 添加</a-button></header><a-input data-form-keyboard-ignore v-model:value="overviewTypeSearch" allow-clear placeholder="搜索裁剪类型" /><div class="level-scroll"><div v-for="type in visibleOverviewTypes" :key="type.value" class="level-row" :class="{active: overviewTypeId===type.value}"><button type="button" class="level-select" @click="selectOverviewType(type.value)"><span>{{ type.label }}</span><small>{{ structureDraft.parts.filter(part=>part.cutTypes.some(t=>t.cutTypeId===type.value)).length }} 个部件</small></button><a-button type="text" danger size="small" :disabled="!canEdit" :aria-label="`移除${type.label}`" @click="removeOverviewType(type.value,type.label)">移除</a-button></div><a-empty v-if="!visibleOverviewTypes.length" description="没有匹配的类型" /></div></section>
+            <section class="level-card"><header><div><small>02 / 部件</small><strong>部件</strong></div><a-button size="small" type="primary" ghost :disabled="!canEdit || !overviewTypeId" @click="addPartsForCurrentType">＋ 添加</a-button></header><a-input data-form-keyboard-ignore v-model:value="overviewPartSearch" allow-clear placeholder="搜索部件数字编码、助记码或名称" /><div class="level-scroll"><div v-for="part in visibleOverviewParts" :key="part.id||part.localKey" class="level-row" :class="{active: overviewPart===part}"><button type="button" class="level-select" @click="selectOverviewPart(part)"><span>{{ part.name }}</span><small>{{ part.cutTypes.find(t=>t.cutTypeId===overviewTypeId)?.bundles.reduce((n,b)=>n+b.pieces.length,0) }} 种裁片</small></button><a-button type="text" danger size="small" :disabled="!canEdit || !overviewTypeId" :aria-label="`移除${part.name || '部件'}`" @click="removeTypePart(part,overviewTypeId!)">移除</a-button></div><a-empty v-if="!visibleOverviewParts.length" description="没有匹配的部件" /></div></section>
+            <section class="level-card piece-level"><header><div><small>03 / 裁片</small><strong>裁片</strong></div><a-button v-if="overviewPart && overviewTypeId" type="primary" ghost size="small" :disabled="!canEdit" @click="openDirectPiecePicker">＋ 添加裁片</a-button></header><div class="piece-context">{{ configuredTypes.find(t=>t.value===overviewTypeId)?.label || '—' }} <span> / </span> {{ overviewPart?.name || '—' }} <small>共 {{ overviewPieces.length }} 种裁片</small></div><a-input data-form-keyboard-ignore v-model:value="overviewPieceSearch" allow-clear placeholder="搜索裁片数字编码、助记码或名称" /><div class="level-scroll"><div v-if="overviewPart && overviewTypeId" class="piece-grid"><article v-for="piece in visibleOverviewPieces" :key="piece.id||piece.localKey" class="piece-level-item"><div class="piece-card-head"><strong>{{ piece.name || '未命名裁片' }}</strong><a-button type="text" danger size="small" :disabled="!canEdit" :aria-label="`移除${piece.name || '裁片'}`" @click="removeOverviewPiece(overviewPart!,overviewTypeId!,piece)">移除</a-button></div><div class="piece-meta"><span class="piece-quantity-label">单件用片</span><div class="piece-quantity-control"><a-input-number v-model:value="piece.quantity" size="small" :disabled="!canEdit" :min="1" :max="1000" :precision="0" :aria-label="`${piece.name || '裁片'}单件用片数`" /><span>片/件</span></div></div></article></div><a-empty v-if="!overviewPart || !visibleOverviewPieces.length" :description="overviewPart ? '没有匹配的裁片' : '请选择类型和部件'" /></div></section>
           </div>
           <section id="cut-packages" class="package-section"><div class="package-heading"><div><strong>③ 裁片包构成</strong><p>按裁剪类型和部件调整；独立裁片各自分包，拖到一起可合包。</p></div></div>
-            <div class="three-cards package-layout"><section class="level-card"><header><div><small>01 / 类型</small><strong>裁剪类型</strong></div><span class="count-pill">{{ configuredTypes.length }}</span></header><a-input v-model:value="packageTypeSearch" allow-clear placeholder="搜索裁剪类型" /><div class="level-scroll"><button v-for="type in visiblePackageTypes" :key="type.value" type="button" class="level-item" :class="{active:packageTypeId===type.value}" @click="changePackageType(type.value)"><span>{{ type.label }}</span><small>{{ (structureDraft.parts.filter(part=>part.cutTypes.some(t=>t.cutTypeId===type.value))).length }} 个部件 ›</small></button><a-empty v-if="!visiblePackageTypes.length" description="没有匹配的类型" /></div></section>
-            <section class="level-card"><header><div><small>02 / 部件</small><strong>部件</strong></div><span class="count-pill">{{ packagePartOptions.length }}</span></header><a-input v-model:value="packagePartSearch" allow-clear placeholder="搜索部件名称" /><div class="level-scroll"><button v-for="part in visiblePackageParts" :key="part.value" type="button" class="level-item" :class="{active:packagePartId===part.value}" @click="packagePartId=part.value;selectedPackagePieces=[]"><span>{{ part.label }}</span><small>{{ part.pieceCount }} 种裁片 ›</small></button><a-empty v-if="!visiblePackageParts.length" description="请先选择裁剪类型" /></div></section>
+            <div class="three-cards package-layout"><section class="level-card"><header><div><small>01 / 类型</small><strong>裁剪类型</strong></div><span class="count-pill">{{ configuredTypes.length }}</span></header><a-input data-form-keyboard-ignore v-model:value="packageTypeSearch" allow-clear placeholder="搜索裁剪类型" /><div class="level-scroll"><button v-for="type in visiblePackageTypes" :key="type.value" type="button" class="level-item" :class="{active:packageTypeId===type.value}" @click="changePackageType(type.value)"><span>{{ type.label }}</span><small>{{ (structureDraft.parts.filter(part=>part.cutTypes.some(t=>t.cutTypeId===type.value))).length }} 个部件 ›</small></button><a-empty v-if="!visiblePackageTypes.length" description="没有匹配的类型" /></div></section>
+            <section class="level-card"><header><div><small>02 / 部件</small><strong>部件</strong></div><span class="count-pill">{{ packagePartOptions.length }}</span></header><a-input data-form-keyboard-ignore v-model:value="packagePartSearch" allow-clear placeholder="搜索部件名称" /><div class="level-scroll"><button v-for="part in visiblePackageParts" :key="part.value" type="button" class="level-item" :class="{active:packagePartId===part.value}" @click="packagePartId=part.value;selectedPackagePieces=[]"><span>{{ part.label }}</span><small>{{ part.pieceCount }} 种裁片 ›</small></button><a-empty v-if="!visiblePackageParts.length" description="请先选择裁剪类型" /></div></section>
             <section class="level-card package-work"><header><div><small>03 / 分包</small><strong>裁片包</strong></div></header><div class="level-scroll">
             <div v-if="packageType" class="package-board"><div class="package-column"><div class="package-actions"><h4>独立裁片</h4><a-button size="small" type="primary" :disabled="!canEdit || selectedIndependentPieces.length<2" @click="mergeSelectedPieces">合包已选（{{ selectedIndependentPieces.length }}）</a-button></div><p class="muted">每种裁片单独分包；勾选多个后可合包，也可拖到其他裁片上。</p><div v-for="bundle in packageType.bundles.filter(b=>b.pieces.length===1)" :key="bundle.id||bundle.localKey" class="package-piece" @dragover.prevent @drop.stop="dropPiece(packageType!,bundle)"><a-checkbox :checked="selectedPackagePieces.includes(pieceKey(bundle.pieces[0]!))" :disabled="!canEdit" @change="(e:any)=>{const k=pieceKey(bundle.pieces[0]!);selectedPackagePieces=e.target.checked?[...selectedPackagePieces,k]:selectedPackagePieces.filter(x=>x!==k)}" /><span :draggable="canEdit" @dragstart="dragged={cutType:packageType!,piece:bundle.pieces[0]!}" @dragend="dragged=undefined">⋮⋮ {{ bundle.pieces[0]?.name || '未选择裁片' }}</span><small>{{ bundle.pieces[0]?.quantity }} 片/件</small></div><a-empty v-if="!packageType.bundles.some(b=>b.pieces.length===1)" description="暂无独立裁片" /></div>
-            <div class="package-column package-drop-zone" @dragover.prevent @drop.prevent="dropToNewPackage(packageType!)"><h4>合包组合</h4><p class="muted">勾选多个后拖到空白处新建一包；拖到已有包可追加。</p><div class="package-drop-hint">将已勾选的裁片拖到这里，新建合包</div><div class="package-groups"><div v-for="(bundle,index) in packageType.bundles.filter(b=>b.pieces.length>1)" :key="bundle.id||bundle.localKey" class="package-group" @dragover.prevent @drop.stop="dropPiece(packageType!,bundle)"><div class="package-group-title"><strong>{{ bundle.name || `裁片包 ${index+1}` }}</strong><small>{{ bundle.pieces.length }} 种裁片</small></div><div class="package-piece-grid"><div v-for="piece in bundle.pieces" :key="piece.id||piece.localKey" class="package-piece"><a-checkbox :checked="selectedPackagePieces.includes(pieceKey(piece))" :disabled="!canEdit" @change="(e:any)=>{const k=pieceKey(piece);selectedPackagePieces=e.target.checked?[...selectedPackagePieces,k]:selectedPackagePieces.filter(x=>x!==k)}" /><span class="package-drag-handle" :title="`拖动${piece.name || '裁片'}到其他裁片包`" :draggable="canEdit" @dragstart="dragged={cutType:packageType!,piece}" @dragend="dragged=undefined">⋮⋮ {{ piece.name || '未命名裁片' }}</span><small>{{ piece.quantity }} 片/件</small><a-button type="link" size="small" :disabled="!canEdit" @click="splitPiece(packageType!,piece)">拆出</a-button></div></div></div></div><a-empty v-if="!packageType.bundles.some(b=>b.pieces.length>1)" description="暂无合包组合" /></div></div><a-empty v-else description="请选择裁剪类型和部件" /></div></section></div></section>
+            <div class="package-column package-drop-zone" @dragover.prevent @drop.prevent="dropToNewPackage(packageType!)"><h4>合包组合</h4><p class="muted">勾选多个后拖到空白处新建一包；拖到已有包可追加。可直接填写包名。</p><div class="package-drop-hint">将已勾选的裁片拖到这里，新建合包</div><div class="package-groups"><div v-for="(bundle,index) in packageType.bundles.filter(b=>b.pieces.length>1)" :key="bundle.id||bundle.localKey" class="package-group" @dragover.prevent @drop.stop="dropPiece(packageType!,bundle)"><div class="package-group-title">
+              <a-input v-if="canEdit" v-model:value="bundle.name" class="package-name" size="small" :maxlength="100" :placeholder="defaultPackageName(packagePart?.name, index+1)" :aria-label="`${defaultPackageName(packagePart?.name, index+1)} 名称`" :disabled="saving || reviewing" />
+              <strong v-else>{{ bundle.name || defaultPackageName(packagePart?.name, index+1) }}</strong>
+              <small>{{ bundle.pieces.length }} 种裁片</small>
+            </div><div class="package-piece-grid"><div v-for="piece in bundle.pieces" :key="piece.id||piece.localKey" class="package-piece"><a-checkbox :checked="selectedPackagePieces.includes(pieceKey(piece))" :disabled="!canEdit" @change="(e:any)=>{const k=pieceKey(piece);selectedPackagePieces=e.target.checked?[...selectedPackagePieces,k]:selectedPackagePieces.filter(x=>x!==k)}" /><span class="package-drag-handle" :title="`拖动${piece.name || '裁片'}到其他裁片包`" :draggable="canEdit" @dragstart="dragged={cutType:packageType!,piece}" @dragend="dragged=undefined">⋮⋮ {{ piece.name || '未命名裁片' }}</span><small>{{ piece.quantity }} 片/件</small><a-button type="link" size="small" :disabled="!canEdit" @click="splitPiece(packageType!,piece)">拆出</a-button></div></div></div></div><a-empty v-if="!packageType.bundles.some(b=>b.pieces.length>1)" description="暂无合包组合" /></div></div><a-empty v-else description="请选择裁剪类型和部件" /></div></section></div></section>
         </template>
         <div v-else class="empty-state">请选择款式后配置部件和裁剪构成。</div>
       </div></div>
-      <footer class="editor-footer"><a-space><a-button :disabled="saving" @click="backToList">取消</a-button><a-button v-if="canEdit" type="primary" :disabled="!structureDraft || loading" :loading="saving" @click="saveStructure">保存</a-button></a-space></footer>
+      <footer class="editor-footer"><DocumentBackupStatus :text="backup.status.value" /><a-space>
+        <a-button :disabled="saving || reviewing" @click="backToList">返回列表</a-button>
+        <a-button v-if="structureDraft?.documentCode" :disabled="!canViewSavedStructure || reviewing" @click="showSavedStructure">查看构成</a-button>
+        <a-button v-if="canEdit" type="primary" :disabled="!structureDraft || loading || reviewing" :loading="saving" @click="saveStructure">保存</a-button>
+        <a-tooltip v-if="canReview && structureReviewTarget?.documentStatus==='draft'" :title="structureDirty ? '请先保存当前修改' : undefined">
+          <span><a-button type="primary" ghost :disabled="!canViewSavedStructure || reviewing" @click="reviewDocument(structureReviewTarget)">审核</a-button></span>
+        </a-tooltip>
+        <a-button v-if="canReverseReview && structureReviewTarget?.documentStatus==='approved'" danger :disabled="loading" :loading="reviewing" @click="reverseReviewDocument(structureReviewTarget)">反审核</a-button>
+      </a-space></footer>
       </section>
     </template>
   </StandardListLayout>
-    <a-modal v-model:open="overviewOpen" title="款式裁剪构成总览" :width="'min(1200px, 94vw)'" :footer="null" :body-style="{padding:'0'}">
-      <div v-if="savedOverview" class="snapshot-view"><div class="snapshot-hero"><div><span>款式裁剪构成</span><h2>{{ savedOverview.style.styleCode }} · {{ savedOverview.style.styleName }}</h2><p>构成单号 {{ savedOverview.documentCode || '—' }} <template v-if="savedOverview.remark"> · {{ savedOverview.remark }}</template></p></div><div class="snapshot-total"><strong>{{ overviewGroups.length }}</strong><span>种裁剪类型</span></div></div>
-        <div class="snapshot-content"><a-empty v-if="!overviewGroups.length" description="该款式暂无裁剪构成" /><section v-for="(type,typeIndex) in overviewGroups" :key="type.id" class="snapshot-type"><div class="snapshot-type-header"><div><span class="snapshot-number">{{ String(typeIndex+1).padStart(2,'0') }}</span><strong>{{ type.name }}</strong></div><small>{{ type.parts.length }} 个部件</small></div><div class="snapshot-parts"><article v-for="part in type.parts" :key="part.id" class="snapshot-part"><div class="snapshot-part-header"><strong>{{ part.name }}</strong><span>{{ part.bundles.length }} 个裁片包</span></div><div class="snapshot-bundles"><div v-for="(bundle,bundleIndex) in part.bundles" :key="bundle.id||bundle.localKey||bundleIndex" class="snapshot-bundle"><div class="snapshot-bundle-title"><span>{{ bundle.pieces.length>1 ? (bundle.name || `合包 ${bundleIndex+1}`) : '独立分包' }}</span><small>{{ bundle.pieces.length }} 种裁片</small></div><div class="snapshot-pieces"><span v-for="piece in bundle.pieces" :key="piece.id||piece.localKey||piece.pieceId" class="snapshot-piece">{{ piece.name || '未命名裁片' }} <small>× {{ piece.quantity }} 片/件</small></span></div></div></div></article></div></section></div>
-        <div class="snapshot-footer"><a-button type="primary" @click="overviewOpen=false">关闭</a-button></div></div>
+    <StyleCutOverview v-model:open="overviewOpen" :snapshot="savedOverview" :busy="reviewing">
+      <!-- 审核动作仅由构成单页面提供，绑定已保存修订。工艺方案穿透没有这些操作。 -->
+      <a-button v-if="canReview && overviewReviewTarget?.documentStatus==='draft'" type="primary" :loading="reviewing" @click="reviewDocument(overviewReviewTarget)">审核</a-button>
+      <a-button v-if="canReverseReview && overviewReviewTarget?.documentStatus==='approved'" danger :loading="reviewing" @click="reverseReviewDocument(overviewReviewTarget)">反审核</a-button>
+    </StyleCutOverview>
+    <a-modal :open="!!referenceDialog" title="构成单已被引用" centered :z-index="1050" :footer="null" @cancel="referenceDialog=undefined">
+      <template v-if="referenceDialog">
+        <p>{{ referenceDialog.documentCode }} 被以下单据引用，无法反审核。</p>
+        <a-list class="reference-list" size="small" bordered :data-source="referenceDialog.references">
+          <template #renderItem="{ item }">
+            <a-list-item>{{ item.type }} <strong>{{ item.documentCode }}</strong><span v-if="item.version!=null"> · 版本 {{ item.version }}</span></a-list-item>
+          </template>
+        </a-list>
+        <div class="reference-footer"><a-button type="primary" @click="referenceDialog=undefined">关闭</a-button></div>
+      </template>
     </a-modal>
     <a-modal v-model:open="batchOpen" title="配置裁剪构成" :width="980" :mask-closable="false" ok-text="添加到构成" cancel-text="取消" @ok="applyBatch">
       <div class="batch-layout"><aside class="batch-sidebar"><div class="batch-side-head"><strong>裁剪类型</strong><a-button type="primary" ghost size="small" @click="openTypePicker">＋ 选择类型</a-button></div><p class="muted">一次选择本款需要的类型</p><div v-if="!batchTypes.length" class="batch-empty">请先选择裁剪类型</div><div v-for="id in batchTypes" :key="id" class="batch-type-entry" :class="{active: batchType===id}"><button type="button" class="batch-type-row" @click="batchType=id"><span>{{ catalogs.cutType.find(row=>row.id===id)?.name }}</span><small>{{ typeStatus(id) }}</small></button><a-button type="text" danger size="small" :aria-label="`移除${catalogs.cutType.find(row=>row.id===id)?.name || '裁剪类型'}`" @click="removeBatchType(id)">移除</a-button></div></aside>
@@ -682,18 +867,24 @@ onMounted(loadBase)
       <template #footer><div class="batch-footer"><span>已完成 {{ completedTypes }} / {{ batchTypes.length }} 种类型</span><a-space><a-button @click="batchOpen=false">取消</a-button><a-button type="primary" @click="applyBatch">添加到构成</a-button></a-space></div></template>
     </a-modal>
     <a-modal :open="quickPieceOpen" title="快速新增裁片" :z-index="1100" :mask-closable="false" :keyboard="false" :closable="!quickPieceSaving" :cancel-button-props="{ disabled: quickPieceSaving }" :confirm-loading="quickPieceSaving" @cancel="quickPieceOpen=false" @ok="createQuickPiece">
-      <a-form layout="vertical"><a-form-item label="裁片编码"><a-input v-model:value="quickPieceCode" :maxlength="20" placeholder="自动编码时可留空，关闭自动编码须填写" /></a-form-item><a-form-item label="裁片名称" required><a-input v-model:value="quickPieceName" :maxlength="100" placeholder="输入裁片名称" @press-enter="createQuickPiece" /></a-form-item></a-form>
+      <a-form layout="vertical" v-business-form-keyboard="{ enabled: quickPieceOpen && !quickPieceSaving && canCreatePiece, submit: createQuickPiece }"><StandardFormKeyboardHint v-if="quickPieceOpen && !quickPieceSaving && canCreatePiece" action="新增并选中" /><a-form-item label="裁片编码"><a-input v-model:value="quickPieceCode" :maxlength="20" placeholder="自动编码时可留空，关闭自动编码须填写" /></a-form-item><a-form-item label="裁片名称" required><a-input v-model:value="quickPieceName" :maxlength="100" placeholder="输入裁片名称" /></a-form-item></a-form>
       <div class="muted">自动编码开启时可留空；助记码按名称生成，新增后自动选中。</div>
     </a-modal>
-    <StandardPicker v-model:open="directPieceOpen" v-model="directPieceSelection" title="添加裁片" multiple hide-tree :tree="[]" :items="directPieceOptions" :columns="catalogPickerColumns" search-placeholder="搜索裁片数字编码、助记码或名称" :width="800" :page-size="20" :page-size-options="['10','20','50']" @confirm="addDirectPieces"><template #filters="{ addSelected }"><a-button v-if="canCreatePiece" size="small" type="primary" ghost style="margin-bottom:8px" @click="openQuickPiece(addSelected)">＋ 快速新增裁片</a-button><a-alert type="info" show-icon :message="`当前裁剪类型：${directPieceType?.name || '—'}　　当前部件：${directPiecePart?.name || '—'}`" /></template></StandardPicker>
-    <StandardPicker v-model:open="typePickerOpen" v-model="typePickerSelected" title="选择裁剪类型" multiple hide-tree :tree="[]" :items="availableBatchTypeItems" :columns="catalogPickerColumns" search-placeholder="搜索裁剪类型数字编码、助记码或名称" :width="800" :page-size="20" :page-size-options="['10','20','50']" allow-empty @confirm="confirmTypes" />
-    <StandardPicker v-model:open="partPickerOpen" v-model="catalogPickerSelected" title="选择部件" multiple hide-tree :tree="[]" :items="catalogPickerItems(batchAvailableParts)" :columns="catalogPickerColumns" search-placeholder="搜索部件数字编码、助记码或名称" :width="800" :page-size="20" :page-size-options="['10','20','50']" @confirm="confirmBatchParts"><template #filters><a-alert type="info" show-icon :message="`当前裁剪类型：${catalogs.cutType.find(row=>row.id===batchType)?.name || '—'}`" /></template></StandardPicker>
-    <StandardPicker v-model:open="piecePickerOpen" v-model="catalogPickerSelected" title="选择裁片" multiple hide-tree :tree="[]" :items="catalogPickerItems(catalogs.piece.filter(row=>row.status==='0'))" :columns="catalogPickerColumns" search-placeholder="搜索裁片数字编码、助记码或名称" :width="800" :page-size="20" :page-size-options="['10','20','50']" @confirm="confirmBatchPieces"><template #filters="{ addSelected }"><a-button v-if="canCreatePiece" size="small" type="primary" ghost style="margin-bottom:8px" @click="openQuickPiece(addSelected)">＋ 快速新增裁片</a-button><a-alert type="info" show-icon :message="`当前裁剪类型：${catalogs.cutType.find(row=>row.id===batchType)?.name || '—'}　　当前部件：${catalogs.part.find(row=>row.id===piecePickerPartId)?.name || '—'}`" /></template></StandardPicker>
-    <StandardPicker v-model:open="pickerOpen" v-model="pickerSelected" title="选择款式或子款" :width="'min(1150px, 94vw)'" :page-size="20" :page-size-options="['10','20','50']" :tree="pickerTree" :items="pickerItems" :columns="pickerColumns" tree-title="款式分类" search-placeholder="搜索款号、款式名称、客户或分类" dim-disabled-rows @confirm="ids => selectNewStyle(ids[0])">
+    <StandardPicker v-model:open="directPieceOpen" v-model="directPieceSelection" title="添加裁片" multiple hide-tree row-select show-selected-filter :table-scroll-x="500" :tree="[]" :items="directPieceOptions" :columns="catalogPickerColumns" search-placeholder="搜索裁片数字编码、助记码或名称" :width="'min(800px, calc(100vw - 32px))'" :page-size="20" :page-size-options="['10','20','50']" @confirm="addDirectPieces"><template #filters="{ addSelected }"><a-button v-if="canCreatePiece" size="small" type="primary" ghost style="margin-bottom:8px" @click="openQuickPiece(addSelected)">＋ 快速新增裁片</a-button><a-alert type="info" show-icon :message="`当前裁剪类型：${directPieceType?.name || '—'}　　当前部件：${directPiecePart?.name || '—'}`" /></template></StandardPicker>
+    <StandardPicker v-model:open="typePickerOpen" v-model="typePickerSelected" title="选择裁剪类型" multiple hide-tree row-select show-selected-filter :table-scroll-x="500" :tree="[]" :items="availableBatchTypeItems" :columns="catalogPickerColumns" search-placeholder="搜索裁剪类型数字编码、助记码或名称" :width="'min(800px, calc(100vw - 32px))'" :page-size="20" :page-size-options="['10','20','50']" allow-empty @confirm="confirmTypes" />
+    <StandardPicker v-model:open="partPickerOpen" v-model="catalogPickerSelected" title="选择部件" multiple hide-tree row-select show-selected-filter :table-scroll-x="500" :tree="[]" :items="catalogPickerItems(batchAvailableParts)" :columns="catalogPickerColumns" search-placeholder="搜索部件数字编码、助记码或名称" :width="'min(800px, calc(100vw - 32px))'" :page-size="20" :page-size-options="['10','20','50']" @confirm="confirmBatchParts"><template #filters><a-alert type="info" show-icon :message="`当前裁剪类型：${catalogs.cutType.find(row=>row.id===batchType)?.name || '—'}`" /></template></StandardPicker>
+    <StandardPicker v-model:open="piecePickerOpen" v-model="catalogPickerSelected" title="选择裁片" multiple hide-tree row-select show-selected-filter :table-scroll-x="500" :tree="[]" :items="catalogPickerItems(catalogs.piece.filter(row=>row.status==='0'))" :columns="catalogPickerColumns" search-placeholder="搜索裁片数字编码、助记码或名称" :width="'min(800px, calc(100vw - 32px))'" :page-size="20" :page-size-options="['10','20','50']" @confirm="confirmBatchPieces"><template #filters="{ addSelected }"><a-button v-if="canCreatePiece" size="small" type="primary" ghost style="margin-bottom:8px" @click="openQuickPiece(addSelected)">＋ 快速新增裁片</a-button><a-alert type="info" show-icon :message="`当前裁剪类型：${catalogs.cutType.find(row=>row.id===batchType)?.name || '—'}　　当前部件：${catalogs.part.find(row=>row.id===piecePickerPartId)?.name || '—'}`" /></template></StandardPicker>
+    <StandardPicker v-model:open="pickerOpen" v-model="pickerSelected" title="选择款式或子款" :width="'min(1150px, 94vw)'" :table-scroll-x="650" :page-size="20" :page-size-options="['10','20','50']" :tree="pickerTree" :items="pickerItems" :columns="pickerColumns" tree-title="款式分类" search-placeholder="搜索款号、款式名称、客户或分类" dim-disabled-rows row-select show-selected-filter @confirm="ids => selectNewStyle(ids[0])">
       <template #filters><a-alert v-if="categoryInvalid" type="warning" show-icon message="默认款式分类无效或无权查看，请联系管理员。" /><a-alert v-else-if="categoryRestricted" type="info" show-icon message="仅显示有权查看的款式分类。" /></template>
     </StandardPicker>
 </template>
 
 <style scoped>
-.snapshot-view{background:#f5f7fb}.snapshot-hero{display:flex;justify-content:space-between;gap:20px;align-items:center;padding:22px 26px;color:#fff;background:linear-gradient(120deg,#203d79,#3973c7)}.snapshot-hero span,.snapshot-hero p{color:#dbe8ff;font-size:12px}.snapshot-hero h2{color:#fff;font-size:20px;margin:5px 0}.snapshot-hero p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.snapshot-total{display:flex;flex-direction:column;align-items:center;min-width:72px}.snapshot-total strong{font-size:26px}.snapshot-content{max-height:60vh;overflow:auto;padding:18px 22px}.snapshot-type{background:#fff;border:1px solid #e4eaf3;border-radius:10px;margin-bottom:14px;overflow:hidden}.snapshot-type-header,.snapshot-part-header,.snapshot-bundle-title{display:flex;align-items:center;justify-content:space-between;gap:10px}.snapshot-type-header{padding:12px 16px;background:#f2f6fd}.snapshot-type-header>div{display:flex;align-items:center;gap:10px}.snapshot-type-header small,.snapshot-part-header span,.snapshot-bundle-title small{color:#8794a8;font-size:12px}.snapshot-number{background:#dce9ff;color:#3269bc;border-radius:6px;padding:3px 7px}.snapshot-parts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:10px;padding:12px}.snapshot-part{border:1px solid #e8edf5;border-radius:8px;padding:12px;min-width:0}.snapshot-part-header{margin-bottom:10px}.snapshot-bundles{display:flex;flex-wrap:wrap;gap:8px}.snapshot-bundle{flex:1 1 180px;background:#f8faff;border:1px solid #e1eaf8;border-radius:7px;padding:8px;min-width:0}.snapshot-bundle-title{font-size:12px;color:#43608b;margin-bottom:7px}.snapshot-pieces{display:flex;flex-wrap:wrap;gap:5px}.snapshot-piece{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:4px 7px;border:1px solid #d9e7fc;border-radius:5px;background:#fff;color:#30465f;overflow-wrap:anywhere}.snapshot-piece small{color:#8794a8;white-space:nowrap}.snapshot-footer{display:flex;justify-content:flex-end;padding:12px 22px;background:#fff;border-top:1px solid #e7ebf2}.three-cards{height:max(420px,calc(100vh - 320px));min-height:0;display:grid;grid-template-columns:minmax(170px,220px) minmax(170px,220px) minmax(280px,1fr);gap:12px;align-items:stretch}.level-card{min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid #e5eaf2;border-radius:8px;background:#fff;padding:14px}.level-card header{margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}.level-card header>div{display:flex;flex-direction:column;gap:2px}.level-card header small{color:#98a2b3;font-size:11px}.level-card header strong{font-size:15px;color:#263750}.level-card header span,.level-card p{color:#86909c;font-size:12px}.level-card p{margin:6px 0 12px}.level-scroll{overflow:auto;flex:1;min-height:0;margin-top:10px}.count-pill{padding:2px 8px;background:#f0f4fb;border-radius:12px}.piece-context{margin:-3px 0 10px;color:#345078;font-size:13px}.piece-context span,.piece-context small{color:#98a2b3}.piece-context small{margin-left:8px}.level-row{display:flex;align-items:center;gap:3px;border:1px solid #e9edf4;border-radius:6px;margin:6px 0;background:#fff}.level-row.active{border-color:#94b5ff;background:#eef4ff}.level-select{display:flex;justify-content:space-between;align-items:center;gap:4px;flex:1;min-width:0;border:0;background:transparent;text-align:left;padding:10px 5px 10px 8px;cursor:pointer}.level-select span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.level-select small{white-space:nowrap;color:#86909c}.level-row.active .level-select{color:#1e5eff}.level-row :deep(.ant-btn){padding-inline:4px;font-size:12px}.level-item{display:flex;justify-content:space-between;align-items:center;width:100%;border:1px solid #e9edf4;border-radius:6px;background:#fff;padding:10px;margin:6px 0;text-align:left;cursor:pointer}.level-item.active{border-color:#94b5ff;background:#eef4ff;color:#1e5eff}.level-item small{color:#86909c}.piece-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px;align-content:start}.piece-level-item{min-width:0;border:1px solid #dce8fa;border-left:3px solid #78a9ef;border-radius:7px;background:#f6f9ff;padding:7px 8px}.piece-level-item:nth-child(4n+2){background:#f4fbf8;border-color:#d7eee5;border-left-color:#68b79a}.piece-level-item:nth-child(4n+3){background:#fffbf3;border-color:#f4e8cf;border-left-color:#d9a95c}.piece-level-item:nth-child(4n){background:#faf7ff;border-color:#ebe2f6;border-left-color:#aa8bc9}.piece-level-item strong{font-size:13px;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.piece-level-item :deep(.ant-btn){padding-inline:2px;height:22px;font-size:12px}.piece-level-item .piece-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}.piece-level-item .piece-meta{display:flex;flex-direction:column;align-items:stretch;gap:4px;margin-top:6px;color:#738198;font-size:12px}.piece-quantity-label{line-height:18px;white-space:nowrap}.piece-quantity-control{display:flex;align-items:center;gap:6px;white-space:nowrap}.piece-quantity-control :deep(.ant-input-number){width:78px;min-width:78px}.piece-quantity-control>span{flex:none}@media(max-width:850px){.three-cards{height:auto;min-height:0;grid-template-columns:1fr}.piece-grid{grid-template-columns:repeat(auto-fill,minmax(145px,1fr))}}.composition-overview{display:flex;flex-direction:column;gap:12px}.overview-type{border:1px solid #e5eaf2;border-radius:8px;overflow:hidden}.overview-title,.overview-part-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.overview-title{padding:10px 14px;background:#f4f7fc}.overview-part{padding:10px 14px;border-top:1px solid #edf0f5}.overview-pieces{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.overview-piece{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid #e5eaf2;border-radius:6px;background:#fff}.package-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.package-actions h4{margin:0}.package-drop-hint{border:1px dashed #a8bff0;border-radius:6px;background:#f6f9ff;color:#5575aa;text-align:center;padding:10px;margin:8px 0;font-size:12px}.package-section{border-top:1px solid #edf0f5;margin-top:24px;padding-top:20px}.package-heading{display:flex;justify-content:space-between;gap:12px;align-items:center}.package-heading strong{font-size:16px}.package-heading p{font-size:12px;color:#86909c}.package-board{display:grid;grid-template-columns:minmax(200px,30%) minmax(0,1fr);gap:10px;margin-top:0;height:100%;min-height:0;align-items:stretch}.package-work .package-column{padding:10px;min-height:0;overflow:auto}.package-work .package-column p{line-height:1.4}.package-layout{margin-top:10px}.package-column{border:1px solid #e5eaf2;border-radius:8px;padding:14px;min-width:0}.package-column h4{margin:0 0 6px}.package-group-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}.package-group-title small{color:#86909c;font-size:12px}.package-piece-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr));gap:6px}.package-piece-grid .package-piece{min-width:0;flex-wrap:wrap;margin:0;padding:8px;background:#f6f9ff;border:1px solid #dce8fa;border-left:3px solid #78a9ef}.package-piece-grid .package-piece:nth-child(4n+2){background:#f4fbf8;border-color:#d7eee5;border-left-color:#68b79a}.package-piece-grid .package-piece:nth-child(4n+3){background:#fffbf3;border-color:#f4e8cf;border-left-color:#d9a95c}.package-piece-grid .package-piece:nth-child(4n){background:#faf7ff;border-color:#ebe2f6;border-left-color:#aa8bc9}.package-piece-grid .package-piece span{flex:1 1 90px;min-width:75px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:grab}.package-piece-grid .package-piece span:active{cursor:grabbing}.package-group:has(.package-piece[draggable=true]):hover{border-color:#91b5ff}.package-piece-grid .package-piece small{margin-left:24px}.package-piece-grid .package-piece :deep(.ant-btn){height:22px;padding:0 2px}.package-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:10px;align-items:start}.package-group{min-width:0;border:1px solid #c8d8ff;border-radius:6px;padding:10px;margin:0;background:#f8faff}.package-piece{display:flex;align-items:center;gap:8px;border:1px solid #e5eaf2;background:white;border-radius:6px;padding:8px;margin:6px 0}.package-piece span{flex:1;cursor:grab}.package-piece small{color:#86909c}@media(max-width:800px){.package-board{grid-template-columns:1fr;height:auto}.package-work .package-column{max-height:320px}}.type-view-filter{display:flex;align-items:center;gap:10px;margin:0 0 12px;flex-wrap:wrap}.batch-layout{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:340px;border:1px solid #e5eaf2;border-radius:8px;overflow:hidden}.batch-sidebar{padding:14px;border-right:1px solid #e5eaf2;background:#fafbfe}.batch-side-head,.batch-main-head,.batch-part-row,.batch-footer{display:flex;align-items:center;justify-content:space-between;gap:12px}.batch-sidebar p{margin:6px 0 12px}.batch-empty{color:#98a2b3;padding:20px 0}.batch-type-row{width:100%;display:flex;justify-content:space-between;gap:8px;border:0;border-radius:6px;padding:10px;background:transparent;text-align:left;cursor:pointer}.batch-type-entry{display:flex;align-items:center;border-radius:6px}.batch-type-entry.active{background:#eaf1ff;color:#1e5eff}.batch-type-entry .batch-type-row{min-width:0;flex:1}.batch-type-entry .batch-type-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.batch-type-row small{color:#86909c}.batch-main{padding:16px;min-width:0}.batch-main-head p{color:#86909c;margin:4px 0 0}.batch-part-row{padding:14px 0;border-top:1px solid #edf0f5}.batch-main-head{padding-bottom:16px}.batch-footer{padding-top:4px;color:#738198}.compact-type{margin-top:12px;border:1px solid #e7ebf2;border-radius:8px;overflow:hidden}.compact-header{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#f7f9fc}.compact-table{width:100%;border-collapse:collapse;text-align:left}.compact-table th,.compact-table td{padding:8px 14px;border-top:1px solid #edf0f5}.compact-table th{font-weight:500;color:#667085;background:#fcfcfd}.compact-table th:first-child{width:40%}.compact-table th:nth-child(2){width:20%}.batch-selection{margin-left:10px;color:#738198}.batch-tags{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}.editor-shell{height:100%;min-height:0;display:flex;flex-direction:column;background:#fff}.editor-layout{display:grid;grid-template-columns:190px minmax(0,1fr);flex:1;min-height:0}.editor-nav{padding:24px 14px;border-right:1px solid #edf0f5}.nav-kicker{color:#1e5eff;font-size:12px;margin-bottom:14px}.editor-nav>strong{font-size:16px}.editor-nav p{font-size:12px;color:#86909c;margin:12px 0 20px}.editor-nav button{display:flex;gap:12px;width:100%;padding:12px 8px;border:0;background:transparent;text-align:left;cursor:pointer;border-radius:6px}.editor-nav button:hover{background:#eef4ff}.editor-nav b{color:#1e5eff;background:#eaf1ff;padding:6px;border-radius:6px}.editor-nav button span{color:#344054}.editor-nav small{display:block;color:#98a2b3;margin-top:3px}.style-structure{min-height:0;overflow:auto;padding:18px 20px 28px}@media(max-width:760px){.editor-layout{grid-template-columns:1fr}.editor-nav{display:flex;gap:8px;padding:8px;border-right:0}.editor-nav p,.editor-nav>strong,.nav-kicker,.editor-nav small{display:none}.editor-nav button{width:auto}}.editor-footer{display:flex;justify-content:flex-end;align-items:center;flex:none;padding:12px 20px;background:#fff;border-top:1px solid #e6ebf2}.basic-row{display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:12px}.style-choice{flex:1 1 330px;min-width:0}.style-choice :deep(.ant-form-item){margin-bottom:0}.style-choice :deep(.ant-space){display:flex}.style-choice :deep(.ant-space-item:first-child){flex:1;min-width:0}.style-choice :deep(.ant-input){width:100% !important}.style-fields{display:grid;flex:4 1 740px;grid-template-columns:repeat(4,minmax(120px,1fr));gap:12px 16px;padding:0}@media(max-width:1100px){.style-fields{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}}.style-fields div{display:flex;flex-direction:column;align-items:stretch;gap:4px;min-width:0}.style-fields label{color:#1d2939;font-size:14px;line-height:22px;white-space:nowrap}.style-fields span{display:block;box-sizing:border-box;min-width:0;height:32px;padding:4px 11px;border:1px solid #d9d9d9;border-radius:6px;background:#f5f5f5;color:#344054;line-height:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.remark-field label{color:#4e5969;font-size:13px}.remark-field label{display:block;margin-bottom:6px}.structure-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 12px}.structure-toolbar .section-heading{display:flex;flex-direction:column;gap:4px}.editor-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:0 0 18px}.editor-heading h2{font-size:20px;margin:0 0 4px;color:#1d2939}.editor-heading p,.start-panel p{color:#738198;margin:0}.style-info{margin-bottom:16px}.style-info :deep(.ant-form-item){margin-bottom:12px}.config-guide{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;background:#f0f5ff;border:1px solid #d6e4ff;border-radius:6px;color:#244b8e}.config-guide span{font-weight:500}.config-guide i{font-style:normal;color:#91a7c6}.guide-note{margin:8px 0 12px;color:#738198;font-size:12px}.start-panel{background:#fff;border:1px dashed #b7c8ed;border-radius:10px;padding:48px 24px;text-align:center}.start-panel strong{display:block;font-size:16px;color:#344054}.start-panel p{margin:10px 0 20px}.muted,.canvas-footnote{color:#86909c;font-size:12px}.cut-hint{margin-bottom:12px}.part-list,.canvas-list{display:flex;flex-direction:column;gap:12px;padding-bottom:18px}.part-card,.canvas-part{border-color:#d9e4ff}.part-heading,.type-heading,.bundle-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.part-heading{margin-bottom:12px}.type-card,.canvas-type{margin-top:10px;background:#fafcff}.type-heading{margin-bottom:10px}.grow{flex:1}.nested-empty{padding:10px 0}.bundle-list{padding:10px 0;border-top:1px solid #edf0f5}.bundle-heading{margin-bottom:8px}.add-piece{margin-top:8px}.canvas-part :deep(.ant-card-head-title),.canvas-type :deep(.ant-card-head-title){display:flex;align-items:center;gap:10px}.canvas-node-label{white-space:nowrap;color:#52637a}.canvas-bundles{display:flex;align-items:stretch;gap:12px;overflow-x:auto;padding:4px 2px 12px;min-height:100px}.bundle-canvas{min-width:360px;max-width:500px;flex:1;background:#f8faff;border:1px dashed #9ab5ef}.piece-chip{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;margin-bottom:8px;background:white;border:1px solid #d9e4ff;border-radius:6px;cursor:grab}.piece-chip:active{cursor:grabbing}.drop-placeholder{height:52px;display:grid;place-items:center;color:#86909c;border:1px dashed #c9d2e3;border-radius:4px}.canvas-footnote{padding-top:4px}.empty-state{padding:50px;text-align:center;color:#86909c}
+.reference-list{max-height:45dvh;overflow:auto}
+.reference-footer{display:flex;justify-content:flex-end;margin-top:12px}
+
+.package-group-title .package-name{flex:1;min-width:0;font-weight:600}
+.package-group-title>small{flex-shrink:0;white-space:nowrap}
+.package-group-title>strong{overflow-wrap:anywhere;min-width:0}
+.three-cards{height:max(420px,calc(100vh - 320px));min-height:0;display:grid;grid-template-columns:minmax(170px,220px) minmax(170px,220px) minmax(280px,1fr);gap:12px;align-items:stretch}.level-card{min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid #e5eaf2;border-radius:8px;background:#fff;padding:14px}.level-card header{margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}.level-card header>div{display:flex;flex-direction:column;gap:2px}.level-card header small{color:#98a2b3;font-size:11px}.level-card header strong{font-size:15px;color:#263750}.level-card header span,.level-card p{color:#86909c;font-size:12px}.level-card p{margin:6px 0 12px}.level-scroll{overflow:auto;flex:1;min-height:0;margin-top:10px}.count-pill{padding:2px 8px;background:#f0f4fb;border-radius:12px}.piece-context{margin:-3px 0 10px;color:#345078;font-size:13px}.piece-context span,.piece-context small{color:#98a2b3}.piece-context small{margin-left:8px}.level-row{display:flex;align-items:center;gap:3px;border:1px solid #e9edf4;border-radius:6px;margin:6px 0;background:#fff}.level-row.active{border-color:#94b5ff;background:#eef4ff}.level-select{display:flex;justify-content:space-between;align-items:center;gap:4px;flex:1;min-width:0;border:0;background:transparent;text-align:left;padding:10px 5px 10px 8px;cursor:pointer}.level-select span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.level-select small{white-space:nowrap;color:#86909c}.level-row.active .level-select{color:#1e5eff}.level-row :deep(.ant-btn){padding-inline:4px;font-size:12px}.level-item{display:flex;justify-content:space-between;align-items:center;width:100%;border:1px solid #e9edf4;border-radius:6px;background:#fff;padding:10px;margin:6px 0;text-align:left;cursor:pointer}.level-item.active{border-color:#94b5ff;background:#eef4ff;color:#1e5eff}.level-item small{color:#86909c}.piece-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px;align-content:start}.piece-level-item{min-width:0;border:1px solid #dce8fa;border-left:3px solid #78a9ef;border-radius:7px;background:#f6f9ff;padding:7px 8px}.piece-level-item:nth-child(4n+2){background:#f4fbf8;border-color:#d7eee5;border-left-color:#68b79a}.piece-level-item:nth-child(4n+3){background:#fffbf3;border-color:#f4e8cf;border-left-color:#d9a95c}.piece-level-item:nth-child(4n){background:#faf7ff;border-color:#ebe2f6;border-left-color:#aa8bc9}.piece-level-item strong{font-size:13px;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.piece-level-item :deep(.ant-btn){padding-inline:2px;height:22px;font-size:12px}.piece-level-item .piece-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}.piece-level-item .piece-meta{display:flex;flex-direction:column;align-items:stretch;gap:4px;margin-top:6px;color:#738198;font-size:12px}.piece-quantity-label{line-height:18px;white-space:nowrap}.piece-quantity-control{display:flex;align-items:center;gap:6px;white-space:nowrap}.piece-quantity-control :deep(.ant-input-number){width:78px;min-width:78px}.piece-quantity-control>span{flex:none}@media(max-width:850px){.three-cards{height:auto;min-height:0;grid-template-columns:1fr}.piece-grid{grid-template-columns:repeat(auto-fill,minmax(145px,1fr))}}.composition-overview{display:flex;flex-direction:column;gap:12px}.overview-type{border:1px solid #e5eaf2;border-radius:8px;overflow:hidden}.overview-title,.overview-part-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.overview-title{padding:10px 14px;background:#f4f7fc}.overview-part{padding:10px 14px;border-top:1px solid #edf0f5}.overview-pieces{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.overview-piece{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid #e5eaf2;border-radius:6px;background:#fff}.package-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.package-actions h4{margin:0}.package-drop-hint{border:1px dashed #a8bff0;border-radius:6px;background:#f6f9ff;color:#5575aa;text-align:center;padding:10px;margin:8px 0;font-size:12px}.package-section{border-top:1px solid #edf0f5;margin-top:24px;padding-top:20px}.package-heading{display:flex;justify-content:space-between;gap:12px;align-items:center}.package-heading strong{font-size:16px}.package-heading p{font-size:12px;color:#86909c}.package-board{display:grid;grid-template-columns:minmax(200px,30%) minmax(0,1fr);gap:10px;margin-top:0;height:100%;min-height:0;align-items:stretch}.package-work .package-column{padding:10px;min-height:0;overflow:auto}.package-work .package-column p{line-height:1.4}.package-layout{margin-top:10px}.package-column{border:1px solid #e5eaf2;border-radius:8px;padding:14px;min-width:0}.package-column h4{margin:0 0 6px}.package-group-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}.package-group-title small{color:#86909c;font-size:12px}.package-piece-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr));gap:6px}.package-piece-grid .package-piece{min-width:0;flex-wrap:wrap;margin:0;padding:8px;background:#f6f9ff;border:1px solid #dce8fa;border-left:3px solid #78a9ef}.package-piece-grid .package-piece:nth-child(4n+2){background:#f4fbf8;border-color:#d7eee5;border-left-color:#68b79a}.package-piece-grid .package-piece:nth-child(4n+3){background:#fffbf3;border-color:#f4e8cf;border-left-color:#d9a95c}.package-piece-grid .package-piece:nth-child(4n){background:#faf7ff;border-color:#ebe2f6;border-left-color:#aa8bc9}.package-piece-grid .package-piece span{flex:1 1 90px;min-width:75px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:grab}.package-piece-grid .package-piece span:active{cursor:grabbing}.package-group:has(.package-piece[draggable=true]):hover{border-color:#91b5ff}.package-piece-grid .package-piece small{margin-left:24px}.package-piece-grid .package-piece :deep(.ant-btn){height:22px;padding:0 2px}.package-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:10px;align-items:start}.package-group{min-width:0;border:1px solid #c8d8ff;border-radius:6px;padding:10px;margin:0;background:#f8faff}.package-piece{display:flex;align-items:center;gap:8px;border:1px solid #e5eaf2;background:white;border-radius:6px;padding:8px;margin:6px 0}.package-piece span{flex:1;cursor:grab}.package-piece small{color:#86909c}@media(max-width:800px){.package-board{grid-template-columns:1fr;height:auto}.package-work .package-column{max-height:320px}}.type-view-filter{display:flex;align-items:center;gap:10px;margin:0 0 12px;flex-wrap:wrap}.batch-layout{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:340px;border:1px solid #e5eaf2;border-radius:8px;overflow:hidden}.batch-sidebar{padding:14px;border-right:1px solid #e5eaf2;background:#fafbfe}.batch-side-head,.batch-main-head,.batch-part-row,.batch-footer{display:flex;align-items:center;justify-content:space-between;gap:12px}.batch-sidebar p{margin:6px 0 12px}.batch-empty{color:#98a2b3;padding:20px 0}.batch-type-row{width:100%;display:flex;justify-content:space-between;gap:8px;border:0;border-radius:6px;padding:10px;background:transparent;text-align:left;cursor:pointer}.batch-type-entry{display:flex;align-items:center;border-radius:6px}.batch-type-entry.active{background:#eaf1ff;color:#1e5eff}.batch-type-entry .batch-type-row{min-width:0;flex:1}.batch-type-entry .batch-type-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.batch-type-row small{color:#86909c}.batch-main{padding:16px;min-width:0}.batch-main-head p{color:#86909c;margin:4px 0 0}.batch-part-row{padding:14px 0;border-top:1px solid #edf0f5}.batch-main-head{padding-bottom:16px}.batch-footer{padding-top:4px;color:#738198}.compact-type{margin-top:12px;border:1px solid #e7ebf2;border-radius:8px;overflow:hidden}.compact-header{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#f7f9fc}.compact-table{width:100%;border-collapse:collapse;text-align:left}.compact-table th,.compact-table td{padding:8px 14px;border-top:1px solid #edf0f5}.compact-table th{font-weight:500;color:#667085;background:#fcfcfd}.compact-table th:first-child{width:40%}.compact-table th:nth-child(2){width:20%}.batch-selection{margin-left:10px;color:#738198}.batch-tags{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}.editor-shell{height:100%;min-height:0;display:flex;flex-direction:column;background:#fff}.editor-layout{display:grid;grid-template-columns:190px minmax(0,1fr);flex:1;min-height:0}.editor-nav{padding:24px 14px;border-right:1px solid #edf0f5}.nav-kicker{color:#1e5eff;font-size:12px;margin-bottom:14px}.editor-nav>strong{font-size:16px}.editor-nav p{font-size:12px;color:#86909c;margin:12px 0 20px}.editor-nav button{display:flex;gap:12px;width:100%;padding:12px 8px;border:0;background:transparent;text-align:left;cursor:pointer;border-radius:6px}.editor-nav button:hover{background:#eef4ff}.editor-nav b{color:#1e5eff;background:#eaf1ff;padding:6px;border-radius:6px}.editor-nav button span{color:#344054}.editor-nav small{display:block;color:#98a2b3;margin-top:3px}.style-structure{min-height:0;overflow:auto;padding:18px 20px 28px}@media(max-width:760px){.editor-layout{grid-template-columns:1fr}.editor-nav{display:flex;gap:8px;padding:8px;border-right:0}.editor-nav p,.editor-nav>strong,.nav-kicker,.editor-nav small{display:none}.editor-nav button{width:auto}}.editor-footer{display:flex;justify-content:flex-end;align-items:center;flex:none;padding:12px 20px;background:#fff;border-top:1px solid #e6ebf2}.basic-row{display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:12px}.style-choice{flex:1 1 330px;min-width:0}.style-choice :deep(.ant-form-item){margin-bottom:0}.style-choice :deep(.ant-space){display:flex}.style-choice :deep(.ant-space-item:first-child){flex:1;min-width:0}.style-choice :deep(.ant-input){width:100% !important}.style-fields{display:grid;flex:4 1 740px;grid-template-columns:repeat(4,minmax(120px,1fr));gap:12px 16px;padding:0}@media(max-width:1100px){.style-fields{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}}.style-fields div{display:flex;flex-direction:column;align-items:stretch;gap:4px;min-width:0}.style-fields label{color:#1d2939;font-size:14px;line-height:22px;white-space:nowrap}.style-fields span{display:block;box-sizing:border-box;min-width:0;height:32px;padding:4px 11px;border:1px solid #d9d9d9;border-radius:6px;background:#f5f5f5;color:#344054;line-height:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.remark-field label{color:#4e5969;font-size:13px}.remark-field label{display:block;margin-bottom:6px}.structure-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 12px}.structure-toolbar .section-heading{display:flex;flex-direction:column;gap:4px}.editor-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:0 0 18px}.editor-heading h2{font-size:20px;margin:0 0 4px;color:#1d2939}.editor-heading p,.start-panel p{color:#738198;margin:0}.style-info{margin-bottom:16px}.style-info :deep(.ant-form-item){margin-bottom:12px}.config-guide{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;background:#f0f5ff;border:1px solid #d6e4ff;border-radius:6px;color:#244b8e}.config-guide span{font-weight:500}.config-guide i{font-style:normal;color:#91a7c6}.guide-note{margin:8px 0 12px;color:#738198;font-size:12px}.start-panel{background:#fff;border:1px dashed #b7c8ed;border-radius:10px;padding:48px 24px;text-align:center}.start-panel strong{display:block;font-size:16px;color:#344054}.start-panel p{margin:10px 0 20px}.muted,.canvas-footnote{color:#86909c;font-size:12px}.cut-hint{margin-bottom:12px}.part-list,.canvas-list{display:flex;flex-direction:column;gap:12px;padding-bottom:18px}.part-card,.canvas-part{border-color:#d9e4ff}.part-heading,.type-heading,.bundle-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.part-heading{margin-bottom:12px}.type-card,.canvas-type{margin-top:10px;background:#fafcff}.type-heading{margin-bottom:10px}.grow{flex:1}.nested-empty{padding:10px 0}.bundle-list{padding:10px 0;border-top:1px solid #edf0f5}.bundle-heading{margin-bottom:8px}.add-piece{margin-top:8px}.canvas-part :deep(.ant-card-head-title),.canvas-type :deep(.ant-card-head-title){display:flex;align-items:center;gap:10px}.canvas-node-label{white-space:nowrap;color:#52637a}.canvas-bundles{display:flex;align-items:stretch;gap:12px;overflow-x:auto;padding:4px 2px 12px;min-height:100px}.bundle-canvas{min-width:360px;max-width:500px;flex:1;background:#f8faff;border:1px dashed #9ab5ef}.piece-chip{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;margin-bottom:8px;background:white;border:1px solid #d9e4ff;border-radius:6px;cursor:grab}.piece-chip:active{cursor:grabbing}.drop-placeholder{height:52px;display:grid;place-items:center;color:#86909c;border:1px dashed #c9d2e3;border-radius:4px}.canvas-footnote{padding-top:4px}.empty-state{padding:50px;text-align:center;color:#86909c}
 </style>

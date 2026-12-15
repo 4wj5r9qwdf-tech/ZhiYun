@@ -1,6 +1,6 @@
 <!--
 文件用途：维护客户订单及款式、PO、交期、规格配套和算料来源信息。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：维护客户订单及款式、PO、交期、规格配套和算料来源信息。
 设计思路：订单录入、服务端算料快照和审批状态分开处理，避免界面试算成为未经确认的采购事实。
 实现方法：按订单状态加载表单和明细，校验款式/套装组合，调用订单接口保存或送审。
@@ -11,29 +11,39 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261208-客户订单缓存标签响应单据穿透；ZY-ERP-20261209-业务新增表单键盘录入
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：来源订单穿透；Docs/功能任务/ZY-ERP-20261207-生产计划.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
-import { sumDecimal } from "../utils/decimalDisplay"
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
+import { convertFixedUnitQuantity, sumDecimal } from "../utils/decimalDisplay"
 import { computed, nextTick, onActivated, onMounted, ref, watch } from 'vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import DatePicker from 'ant-design-vue/es/date-picker'
 import api from '../api'
 import StandardListLayout from '../components/StandardListLayout.vue'
+import StandardTreePanel from '../components/StandardTreePanel.vue'
 import FoundationTable from '../components/FoundationTable.vue'
 import EditorSectionNav from '../components/EditorSectionNav.vue'
 import OrderDestinationRegion from '../components/OrderDestinationRegion.vue'
 import { can } from '../utils/perms'
-import { useRoute } from 'vue-router'
+import { focusFirstFormEntry } from '../utils/formKeyboard'
+import { useRoute, useRouter } from 'vue-router'
 
 const base = '/order/customer-orders'
 const route = useRoute()
+const router = useRouter()
+// 缓存标签可从多个功能跳入，只处理当前客户订单路由上的合法来源 ID。
+const linkedOrderId = computed(() => route.name==='CustomerOrderManage' && typeof route.query.orderId==='string'
+  && /^\d+$/.test(route.query.orderId) ? route.query.orderId : undefined)
 const permissions = (action: string) => can('order:customer-order:' + action)
 const statuses: Record<string,string> = { draft:'草稿', submitted:'待审核', approved:'已审核', cancelled:'已取消' }
 const supplyOptions = [{value:'customer',label:'客供'}, {value:'purchase',label:'自采'}, {value:'mixed',label:'客供＋自采',disabled:true}]
@@ -61,6 +71,9 @@ const rows = ref<any[]>([])
 const options = ref<any>({})
 const destinationCountries = ref<any[]>([])
 const form = ref<any>()
+const orderEntryForm = ref()
+// 新单首次保存草稿后仍留在当前录入会话，直到返回列表或打开另一单。
+const createEntrySession = ref(false)
 const reverseApprovalOpen = ref(false)
 const reverseApprovalReason = ref('')
 const plans = ref<any[]>([])
@@ -222,7 +235,6 @@ const selected = ref<string[]>([])
 const stylePicker = ref(false)
 const styleKeyword = ref('')
 const category = ref<string>()
-const categoryExpanded = ref<string[]>([])
 const orderSection = ref('basic')
 const orderSections = [
   { key:'basic', title:'订单信息', hint:'客户、人员与供料' },
@@ -376,7 +388,15 @@ async function load() {
       processingAmount:lines.length && lines.every((line:any)=>amountCents(line)!==null) ? formatCents(lines.reduce((sum:bigint,line:any)=>sum+amountCents(line)!,0n)) : '待完善'}
   })
 }
-onMounted(()=>run(async()=>{ await load(); const id=String(route.query.orderId || ''); if (/^\d+$/.test(id)) await open({id}) }))
+let orderListLoaded = false
+onMounted(async () => {
+  await run(load)
+  orderListLoaded = true
+  await openLinkedOrder(linkedOrderId.value)
+})
+watch(linkedOrderId, id => {
+  if (orderListLoaded) void openLinkedOrder(id)
+}, {flush:'post'})
 let orderActivated = false
 /** 返回订单标签时刷新显示名称；只替换名称，不覆盖正在编辑的订单内容。 */
 onActivated(() => {
@@ -421,22 +441,47 @@ function hydrate(row:any) {
   demandSaved.value=plans.value.length>0
   dirty.value=false
 }
-/** 初始化新增或编辑订单，并按编辑状态保护已审核单据。 / Initialize an order editor while protecting approved orders from edits. */
-function open(row?:any) {
+function clearOrderLink() {
+  // 返回列表或拒绝切单时清掉这次穿透参数，便于从来源页面再次打开同一张单。
+  if (route.name!=='CustomerOrderManage' || !('orderId' in route.query)) return
+  const query={...route.query}
+  delete query.orderId
+  return router.replace({name:'CustomerOrderManage',query})
+}
+
+async function openLinkedOrder(id?:string) {
+  if (!id || String(form.value?.id || '')===id) return
+  await open({id},id)
+}
+
+let openRequest = 0
+/** 初始化新增或编辑订单，穿透时校验异步回包仍对应当前请求。 */
+function open(row?:any,linkId?:string) {
+  const ticket=++openRequest
   return run(async()=>{
-    options.value=await call('get','/options')
-    const countries:any=await api.get('/system/country-region/options')
+    const [nextOptions,countries,detail]=await Promise.all([
+      call('get','/options'),api.get('/system/country-region/options') as Promise<any>,
+      call('get',row?'/'+row.id:'/next-code'),
+    ])
+    // 切换标签或连续点击不同来源订单后，过期响应不应替换当前表单。
+    if (ticket!==openRequest || linkId && linkedOrderId.value!==linkId) return
     if(countries.code!==200) throw new Error(countries.msg || '国家地区加载失败')
+    // 切单前就地检查草稿，包含新订单加载期间刚录入的修改。
+    if (linkId && dirty.value && !window.confirm('当前订单有未保存的修改。确定切换到来源订单？')) {
+      await clearOrderLink()
+      return
+    }
+    options.value=nextOptions
     destinationCountries.value=countries.data || []
     batchSelection.value=[]; lineColorFilter.value=undefined; lineSizeFilter.value=undefined
     demandPoFilter.value=undefined
     active.value='0'
     reason.value=''
-    if (row) hydrate(await call('get','/'+row.id))
+    createEntrySession.value=!row
+    if (row) hydrate(detail)
     else {
-      const code=await call('get','/next-code')
       const defaultSales = options.value.salesPeople?.some((p:any)=>p.value===options.value.currentUser) ? options.value.currentUser : undefined
-      form.value={status:'draft',orderNo:code,suggestedCode:code,salesId:defaultSales,
+      form.value={status:'draft',orderNo:detail,suggestedCode:detail,salesId:defaultSales,
         companyId:options.value.companies[0]?.value,date:new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}),pos:[],sources:{},supply:'customer'}
       plans.value=[]
       demandSaved.value=false
@@ -470,7 +515,6 @@ function pick() {
   selected.value=[]
   styleKeyword.value=''
   category.value=undefined
-  categoryExpanded.value=categoryTree.value.map((node:any)=>node.key)
   stylePicker.value=true
 }
 /** 加载单款或套装规格，并默认勾选可下单的有效组合。 / Load single-style or set specifications and preselect valid orderable combinations. */
@@ -530,18 +574,6 @@ function planLabel(plan:any) {
   const line=planLine(plan)
   return line ? `${line.styleName} · ${spec(line)}` : '订单规格已不可用'
 }
-// 对汇总后的库存数量换算一次，避免累加逐行舍入的采购数量。
-function convertPurchaseQuantity(quantity:string, factor:string): { value:string; approximate:boolean } | null {
-  if (!/^\d+(\.\d+)?$/.test(quantity) || !/^\d+(\.\d+)?$/.test(factor)) return null
-  const [qw,qf='']=quantity.split('.'), [fw,ff='']=factor.split('.')
-  const numerator=BigInt(qw+qf)*10n**BigInt(ff.length+8)
-  const denominator=BigInt(fw+ff)*10n**BigInt(qf.length)
-  if (denominator===0n) return null
-  const remainder=numerator%denominator
-  const result=numerator/denominator+(remainder*2n>=denominator ? 1n : 0n)
-  const digits=result.toString().padStart(9,'0')
-  return {value:(digits.slice(0,-8)+'.'+digits.slice(-8)).replace(/\.?0+$/,''), approximate:remainder!==0n}
-}
 /** 按物料采购单位汇总数量，并保留库存单位数量供核对。 / Summarize purchase-unit quantities while retaining inventory quantities for reconciliation. */
 function summarizePurchaseUnits(details:any[], quantity:string|null): string[] {
   if (details.some(detail=>!Array.isArray(detail.purchaseUnits))) return ['历史试算缺少采购单位快照']
@@ -551,7 +583,7 @@ function summarizePurchaseUnits(details:any[], quantity:string|null): string[] {
   if (!units.length) return ['未设置采购单位']
   return units.map((unit:any)=>{
     if (unit.mode!=='FIXED') return `${unit.unitName}：按实际换算`
-    const converted=quantity==null ? null : convertPurchaseQuantity(quantity,String(unit.inventoryFactor ?? ''))
+    const converted=quantity==null ? null : convertFixedUnitQuantity(quantity,String(unit.inventoryFactor ?? ''))
     return converted ? `${converted.approximate ? '约 ' : ''}${converted.value} ${unit.unitName}` : `${unit.unitName}：无法换算`
   })
 }
@@ -591,6 +623,20 @@ async function save() {
   hydrate(await call('post','',form.value))
   active.value=current
   message.success('草稿已保存')
+}
+/** 草稿按钮和键盘入口共用防重复检查；其他查询保留原来的并发与过期请求处理。 */
+function saveDraft() {
+  if (busy.value || readonly.value) return
+  return run(save)
+}
+/** 当前 PO 录完后进入下一个 PO；最后一个 PO 才执行草稿保存。 */
+async function nextOrderEntryGroup() {
+  const next = Number(active.value) + 1
+  if (next < (form.value?.pos?.length || 0)) {
+    active.value = String(next)
+    await nextTick()
+    await focusFirstFormEntry(orderEntryForm.value?.$el?.querySelector('.order-po-fields'))
+  } else await saveDraft()
 }
 /** 试算订单物料需求并区分按物料汇总和款式色码明细。 / Preview material demand in material-summary and style-specification detail views. */
 function preview() {
@@ -685,7 +731,10 @@ async function requestReverseApproval() {
 /** 关闭订单编辑器前确认是否丢弃未保存变更。 / Confirm before discarding unsaved changes when closing the order editor. */
 function close() {
   if (dirty.value && !window.confirm('离开后，本次未保存的修改将丢失。确定返回？')) return
+  ++openRequest
+  createEntrySession.value=false
   form.value=undefined
+  void clearOrderLink()
   return run(load)
 }
 </script>
@@ -763,20 +812,13 @@ function close() {
   </StandardListLayout>
   <section v-else class="order-editor">
     <header class="order-bar">
-      <a-space><a-button @click="close">返回列表</a-button><strong>{{ form.id ? form.orderNo : '新增客户订单' }}</strong><a-tag>{{ statuses[form.status] }}</a-tag><a-tag v-if="form.reverseApprovalPending" color="processing">反审核审批中</a-tag><router-link v-if="form.reverseApprovalPending && form.reverseApprovalInstanceId" :to="{name:'ApprovalInitiated',query:{instanceId:form.reverseApprovalInstanceId}}">查看反审核进度</router-link></a-space>
-      <a-space>
-        <a-button v-if="!readonly" :loading="busy" @click="run(save)">保存草稿</a-button>
-        <router-link v-if="form.workflowManaged && form.status==='submitted'" :to="{name:'ApprovalWaiting'}">查看审批待办</router-link>
-        <a-button v-if="options.approvalConfigured && form.status==='draft' && permissions('submit') && (form.id || permissions('add')) && (!dirty || !form.id || permissions('edit'))" type="primary" :loading="busy" @click="transition('submit')">提交审核</a-button>
-        <a-button v-if="form.id && !form.workflowManaged && (form.status==='submitted' || (form.status==='draft' && !options.approvalConfigured && !dirty)) && permissions('review')" type="primary" :loading="busy" @click="transition('approve')">审核通过</a-button>
-        <a-button v-if="!form.workflowManaged && form.status==='submitted' && permissions('submit')" :loading="busy" @click="reverseOrder()">反提交</a-button>
-        <a-button v-if="form.status==='approved' && permissions('unapprove') && !form.reverseApprovalPending" :loading="busy" @click="reverseApprovalReason='';reverseApprovalOpen=true">反审核</a-button>
-      </a-space>
+      <a-space><strong>{{ form.id ? form.orderNo : '新增客户订单' }}</strong><a-tag>{{ statuses[form.status] }}</a-tag><a-tag v-if="form.reverseApprovalPending" color="processing">反审核审批中</a-tag><router-link v-if="form.reverseApprovalPending && form.reverseApprovalInstanceId" :to="{name:'ApprovalInitiated',query:{instanceId:form.reverseApprovalInstanceId}}">查看反审核进度</router-link></a-space>
     </header>
     <div class="order-editor-layout">
     <EditorSectionNav eyebrow="客户订单" :title="form.id ? '维护订单' : '创建客户订单'" description="按订单、PO 和款式规格依次完善资料。" :sections="orderSections" :active="orderSection" @select="goToOrderSection" />
     <main class="order-body" @input="touch">
-      <a-form layout="vertical" :disabled="readonly">
+      <a-form ref="orderEntryForm" layout="vertical" :disabled="readonly" v-business-form-keyboard="{ enabled: createEntrySession && !readonly && !busy, submit: saveDraft, onEnd: nextOrderEntryGroup }">
+        <StandardFormKeyboardHint v-if="createEntrySession && !readonly && !busy" action="保存草稿" />
         <div id="order-section-basic" class="order-section order-section-title"><strong>订单信息</strong><span>填写客户、责任人员及订单默认安排</span></div>
         <div class="order-fields order-header-fields">
           <a-form-item label="订单号"><a-input v-model:value="form.orderNo" /></a-form-item>
@@ -790,6 +832,8 @@ function close() {
           <a-form-item label="订单默认供料"><a-select v-model:value="form.supply" :options="orderSupplyOptions" placeholder="沿用原规格设置" @change="touch" /></a-form-item>
           <a-form-item label="订单备注" class="order-remark"><a-input v-model:value="form.remark" placeholder="填写订单备注" /></a-form-item>
         </div>
+        <!-- 审核、退回等操作的最近意见随订单信息显示，供经办人核对单据状态。 -->
+        <a-alert v-if="form.reviewNote" type="info" message="最近处理意见" :description="form.reviewNote" />
         <div id="order-section-po" class="order-section"><strong>客户 PO</strong><a-button v-if="!readonly" @click="addPo">新增 PO</a-button></div>
         <a-tabs v-model:active-key="active">
           <a-tab-pane v-for="(p,i) in form.pos" :key="String(i)" :tab="p.number || 'PO '+(Number(i)+1)" />
@@ -805,8 +849,8 @@ function close() {
             <a-form-item label="PO 供料安排"><a-select :value="po.supply || form.supply || undefined" allow-clear :options="orderSupplyOptions" placeholder="请选择供料安排" @change="(value:any)=>{ po.supply=typeof value === 'string' ? value : undefined; touch() }" /><small v-if="!po.supply && form.supply" class="order-field-hint">跟随订单默认供料</small><a v-else-if="po.supply && !readonly" class="order-field-hint" @click="po.supply=undefined; touch()">恢复跟随订单</a></a-form-item>
             <a-form-item label="PO 备注"><a-input v-model:value="po.remark" /></a-form-item>
           </div>
-          <div id="order-section-styles" class="order-section"><strong>款式与规格</strong><a-space v-if="!readonly"><a-button @click="removePo">移除当前 PO</a-button><a-button type="primary" @click="pick">选择款式与规格</a-button></a-space></div>
-          <div class="line-batch-toolbar">
+          <div id="order-section-styles" class="order-section"><strong>款式与规格</strong><a-space v-if="!readonly"><a-button @click="removePo">移除当前 PO</a-button><a-button type="primary" data-form-entry @click="pick">选择款式与规格</a-button></a-space></div>
+          <div class="line-batch-toolbar" data-form-keyboard-ignore>
             <div class="line-filters"><span>筛选规格</span><a-select v-model:value="lineColorFilter" allow-clear show-search option-filter-prop="label" placeholder="全部颜色" :options="dimensionOptions('colorId')" /><a-select v-model:value="lineSizeFilter" allow-clear show-search option-filter-prop="label" placeholder="全部尺码" :options="dimensionOptions('sizeId')" /><a-button v-if="lineColorFilter || lineSizeFilter" type="link" @click="lineColorFilter=undefined; lineSizeFilter=undefined">清除筛选</a-button><small>套装按子款配套筛选</small></div>
             <div v-if="!readonly" class="line-batch-actions"><span>已勾选 <strong>{{ selectedLines.length }}</strong> 项<template v-if="selectedLines.length > visibleSelectionCount">（含筛选外 {{ selectedLines.length - visibleSelectionCount }} 项）</template></span><a-button type="link" size="small" :disabled="!selectedLines.length" @click="batchSelection=[]">清空勾选</a-button><a-input-number v-model:value="batchQuantity" :min="1" :max="10000000" :precision="0" placeholder="订购数量" /><a-button :disabled="!selectedLines.length" @click="applyBatchQuantity">设置数量</a-button><a-input-number v-if="canEditPrice" v-model:value="batchUnitPrice" string-mode :min="0" :max="99999999.99" :precision="2" placeholder="加工单价" /><a-button v-if="canEditPrice" :disabled="!selectedLines.length" @click="applyBatchPrice">设置单价</a-button></div>
           </div>
@@ -814,10 +858,10 @@ function close() {
             <table><thead><tr><th v-if="!readonly" class="line-check"><a-checkbox :checked="!!filteredLines.length && visibleSelectionCount===filteredLines.length" :indeterminate="visibleSelectionCount>0 && visibleSelectionCount<filteredLines.length" :disabled="!filteredLines.length" aria-label="勾选当前筛选结果" @change="(e:any)=>selectVisible(e.target.checked)" /></th><th>款式</th><th>颜色尺码 / 套装配套</th><th>订购数量</th><th v-if="canViewPrice">加工单价</th><th v-if="canViewPrice">加工金额</th><th v-if="!readonly">操作</th></tr></thead>
               <tbody><tr v-for="line in filteredLines" :key="line.key">
                 <td v-if="!readonly" class="line-check"><a-checkbox :checked="batchSelection.includes(line.key)" :aria-label="'选择' + line.styleName + ' ' + spec(line)" @change="(e:any)=>selectLine(line.key,e.target.checked)" /></td>
-                <td>{{ line.styleName }}</td>
+                <td>{{ line.styleName }} <router-link v-if="line.productionMode==='single' && can('rd:style-process:list')" class="style-process-link" :to="{name:'StyleProcessPlanManage',query:{styleId:line.styleId}}">工艺方案</router-link></td>
                 <td>
                   <ul v-if="line.setSpecId && line.configuration?.length" class="set-child-list">
-                    <li v-for="child in line.configuration" :key="child.childId">{{ childSpecLabel(child) }}</li>
+                    <li v-for="child in line.configuration" :key="child.childId">{{ childSpecLabel(child) }} <router-link v-if="can('rd:style-process:list')" class="style-process-link" :to="{name:'StyleProcessPlanManage',query:{styleId:child.childId}}">工艺方案</router-link></li>
                   </ul>
                   <template v-else>{{ spec(line) }}</template>
                 </td>
@@ -869,7 +913,6 @@ function close() {
               @change="(v:any)=>{ changeMaterialSupply(d.sourceKey,v) }" /></td>
           </tr></tbody></table></div>
       </div>
-      <a-alert v-if="form.reviewNote" type="info" :message="form.reviewNote" />
       <a-space v-if="(!form.workflowManaged && form.status==='submitted' && permissions('review')) || (!form.workflowManaged && form.id && ['draft','submitted'].includes(form.status) && permissions('cancel'))">
         <a-input v-model:value="reason" placeholder="退回或取消原因" />
         <a-button v-if="!form.workflowManaged && form.status==='submitted' && permissions('review')" :disabled="!reason.trim() || busy" @click="transition('return')">退回修改</a-button>
@@ -877,14 +920,24 @@ function close() {
       </a-space>
     </main>
     </div>
+    <!-- 操作栏独立于单据正文滚动；保留不同状态及权限下的原有动作。 -->
+    <footer class="order-footer" aria-label="客户订单操作">
+      <a-space wrap>
+        <a-button :disabled="busy" @click="close">返回列表</a-button>
+        <a-button v-if="!readonly" :loading="busy" @click="saveDraft">保存草稿</a-button>
+        <router-link v-if="form.workflowManaged && form.status==='submitted'" :to="{name:'ApprovalWaiting'}">查看审批待办</router-link>
+        <a-button v-if="options.approvalConfigured && form.status==='draft' && permissions('submit') && (form.id || permissions('add')) && (!dirty || !form.id || permissions('edit'))" type="primary" :loading="busy" @click="transition('submit')">提交审核</a-button>
+        <a-button v-if="form.id && !form.workflowManaged && (form.status==='submitted' || (form.status==='draft' && !options.approvalConfigured && !dirty)) && permissions('review')" type="primary" :loading="busy" @click="transition('approve')">审核通过</a-button>
+        <a-button v-if="!form.workflowManaged && form.status==='submitted' && permissions('submit')" :loading="busy" @click="reverseOrder()">反提交</a-button>
+        <a-button v-if="form.status==='approved' && permissions('unapprove') && !form.reverseApprovalPending" :loading="busy" @click="reverseApprovalReason='';reverseApprovalOpen=true">反审核</a-button>
+      </a-space>
+    </footer>
     <a-modal v-model:open="stylePicker" title="选择款式与规格" :width="1200" :body-style="{ padding: '0' }" :mask-closable="false" :ok-text="`加入当前 PO（${selected.length}）`" cancel-text="取消" :ok-button-props="{disabled:!selected.length || busy}" @ok="addLines">
       <div class="style-picker">
         <aside class="style-category-pane">
-          <div class="picker-pane-title">款式分类</div><p class="picker-hint">选择分类筛选款式</p>
           <a-alert v-if="options.categories?.invalid" type="warning" show-icon message="款式默认分类类型不可用或不在可见范围，请检查系统参数和人员分类权限。" />
           <a-alert v-if="options.categories?.restricted" type="info" show-icon message="仅显示你有权限查看的分类和款式" />
-          <a-tree :tree-data="categoryTree" :expanded-keys="categoryExpanded" :selected-keys="category ? [category] : []" block-node
-            @expand="keys=>categoryExpanded=keys.map(String)" @select="keys=>category=String(keys[0] || '') || undefined" />
+          <StandardTreePanel v-if="stylePicker" title="款式分类" description="选择分类筛选款式" :nodes="categoryTree" :selected-key="category" @select="key=>category=key || undefined" />
         </aside>
         <div class="style-list-pane">
           <div class="picker-pane-title">选择款式 <span>{{ styleOptions.length }}</span></div>
@@ -927,6 +980,7 @@ function close() {
 </template>
 
 <style scoped>
+.style-process-link { margin-inline-start: 6px; white-space: nowrap }
 .order-associated-trigger { max-width:100%; padding:0; border:0; background:transparent; color:#1e5eff; cursor:pointer; font:inherit; text-align:left; white-space:nowrap; }
 .order-associated-trigger:hover,.order-associated-trigger:focus-visible { color:#1648c5; text-decoration:underline; outline:none; }
 :global(.ant-popover .order-associated-detail) { max-width:440px; max-height:360px; overflow:auto; }
@@ -969,6 +1023,7 @@ function close() {
 .order-editor-layout { display:grid; grid-template-columns:190px minmax(0,1fr); flex:1; min-height:0; }
 .order-bar,.order-section { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 .order-bar { flex:none; padding:12px 16px; border-bottom:1px solid #e5e7eb; }
+.order-footer { flex:none; display:flex; justify-content:flex-end; padding:10px 16px; background:#fff; border-top:1px solid #e5e7eb; }
 .order-body { flex:1; min-height:0; overflow:auto; padding:18px 20px 28px; }
 .order-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:0 16px; }
 .order-header-fields { grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); }
@@ -1011,7 +1066,7 @@ function close() {
 .order-batch { padding:12px; border:1px solid #e5e7eb; margin-bottom:10px; border-radius:6px; }
 .style-choice { display:block; width:100%; margin:12px 0; }
 .style-picker { display:grid; grid-template-columns:210px 300px minmax(0,1fr); height:min(620px,calc(100dvh - 180px)); min-height:280px; }
-.style-category-pane { min-height:0; overflow:auto; padding:18px 14px; border-right:1px solid #e5e7eb; }
+.style-category-pane { display:flex; flex-direction:column; min-height:0; overflow:hidden; border-right:1px solid #e5e7eb; }
 .style-list-pane { display:flex; flex-direction:column; gap:12px; min-width:0; min-height:0; padding:18px 14px; border-right:1px solid #e5e7eb; background:#fafbfe; }
 .style-picker-content { display:flex; flex-direction:column; gap:10px; min-width:0; min-height:0; padding:18px; }
 .picker-pane-title { font-size:14px; font-weight:600; color:#263854; }
@@ -1042,5 +1097,5 @@ function close() {
 .spec-size.unavailable,.set-spec-option.unavailable { background:#f6f7f9; color:#a9b2bf; cursor:not-allowed; }
 .set-child-list { margin:4px 0 0; padding-left:20px; line-height:1.7; }
 @media(max-width:900px) { .style-picker { grid-template-columns:155px 210px minmax(0,1fr); } }
-@media(max-width:650px) { .style-picker { grid-template-columns:1fr 1fr; grid-template-rows:minmax(100px,35%) minmax(0,1fr); } .style-picker-content { grid-column:1 / -1; border-top:1px solid #e5e7eb; padding:12px; } .style-category-pane,.style-list-pane { padding:10px; } }
+@media(max-width:650px) { .style-picker { grid-template-columns:1fr 1fr; grid-template-rows:minmax(100px,35%) minmax(0,1fr); } .style-picker-content { grid-column:1 / -1; border-top:1px solid #e5e7eb; padding:12px; } .style-list-pane { padding:10px; } }
 </style>

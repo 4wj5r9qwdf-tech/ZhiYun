@@ -1,6 +1,6 @@
 <!--
 文件用途：维护款式BOM版本、用料明细、颜色尺码适用范围和制单信息。
-文件版本：1.0.0
+文件版本：1.2.0
 功能目的：维护款式BOM版本、用料明细、颜色尺码适用范围和制单信息。
 设计思路：按款式规格/套装子款组织BOM并支持多种录入方式；显示精度与保存原始数值分离。
 实现方法：加载款式和分类范围，编辑BOM头与明细，调用接口保存/送审/发布并刷新版本。
@@ -9,18 +9,22 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：待确认
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-21
-修改标记：ZY-ERP-20261121-精度边界核对；前端校验与 BOM 服务端十亿上限一致
-最近测试时间：2026-11-21
-测试人员：Codex（智能体）
-测试状态：通过；构建记录见 Docs/功能任务/ZY-ERP-20261121-注释与数值精度审查.md
-测试范围与记录位置：前端类型检查与生产构建；按 API 输入契约复核 BOM 数量与系数边界
+最近修改时间：2026-12-12
+修改标记：ZY-ERP-20261212-整理款式 BOM 单据头
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
+最近测试时间：2026-12-12
+测试人员：待确认；AI辅助执行：Codex
+测试状态：前端构建、组件测试及开发环境浏览器布局检查通过；用户验收待完成
+测试范围与记录位置：单据头布局及编辑状态，见 Docs/功能任务/ZY-ERP-20261111-款式BOM.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import { computed, ref, onMounted, watch, nextTick } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { useTabsStore } from '../store/tabs'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
@@ -58,6 +62,7 @@ type Context = { nextVersion?: number; usageTypes?: string[]; parts: Part[]; spe
 type Demand = { part?: string; slot?: string; material: string; materialColor: string; unit: string; quantity: string }
 
 const endpoint = '/rd/style-bom'
+const route = useRoute()
 const styles = ref<Style[]>([])
 const styleId = ref<string>()
 type StyleCategory = { id: string; schemeId: string; schemeName: string; parentId?: string | null; name: string }
@@ -84,7 +89,8 @@ const preparerLabel = computed(() => {
     || (id === current.value?.preparerId ? current.value?.creatorName : undefined)
     || '请选择制单人'
 })
-const personPickerItems = computed(() => people.value.map(person => ({ id: person.id, name: person.name, orgId: '', searchText: [person.jobNo,person.name,person.org].join(' ') })))
+// 显示和搜索使用同一份工号、姓名与组织；回填仍以人员 ID 为准。
+const personPickerItems = computed(() => people.value.map(person => ({ ...person, orgId: '', selectedLabel: [person.name, person.jobNo].filter(Boolean).join(' · '), searchText: [person.jobNo,person.name,person.org].join(' ') })))
 /** 只提供账号启用且未离职的员工，避免把已停用登录账号或离职人员选作制单人。 */
 async function loadPreparerOptions() {
   const result = await foundationRequest<{ rows: any[] }>('get', '/system/person/list?pageNum=1&pageSize=500')
@@ -134,7 +140,7 @@ const bomTree = computed<SidebarNode[]>(() => {
   return stylePickerTree.value.map(convert)
 })
 const stylePickerItems = computed(() => visibleStyles.value.map(style => ({
-  id: style.id, orgId: style.categoryId, name: style.name, code: style.styleCode,
+  id: style.id, orgId: style.categoryId, name: style.name, code: style.styleCode, selectedLabel: [style.styleCode, style.name].filter(Boolean).join(' · '),
   category: style.categoryName || '—', customer: style.customerName || '—',
   type: style.productionMode === 'single' ? '单款' : style.productionMode === 'combined' ? '合并生产套装' : '分开生产套装',
   disabled: style.status !== '0',
@@ -351,7 +357,7 @@ const materialPickerItems = computed(() => materialChoices.value.map(item => {
     return [name, uses, conversion].filter(Boolean).join(' · ')
   })]
   return {
-    id: item.id, orgId: item.categoryId, name: item.name, code: item.code,
+    id: item.id, orgId: item.categoryId, name: item.name, code: item.code, selectedLabel: [item.code, item.name].filter(Boolean).join(' · '),
     disabled: usedMaterialIds.value.has(item.id),
     selectionStatus: usedMaterialIds.value.has(item.id) ? '已添加' : '',
     category: categoryPath(item.categoryId) || item.categoryLabel,
@@ -384,10 +390,14 @@ const copyTargets = ref<string[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const open = ref(false)
+// 新建或复制的草稿首次保存后，当前录入会话继续支持键盘。
+const createEntrySession = ref(false)
 /** 回车提交当前输入，再定位相邻物料行的同一字段。 / Commit on blur and move to the same field in the adjacent material row. */
 async function moveBomInput(event: KeyboardEvent) {
   const input = event.target
-  if (event.isComposing || event.keyCode === 229 || !(input instanceof HTMLInputElement)
+  // 新增时由统一录入逻辑接管；编辑时保留原有按列上下移动。
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || (createEntrySession.value && !readonly.value)
+    || event.isComposing || event.keyCode === 229 || !(input instanceof HTMLInputElement)
     || !input.dataset.bomField || input.disabled || input.readOnly) return
   const container = input.closest('.bom-single-scroll, .bom-matrix-scroll')
   const row = input.closest('.bom-rule, tbody tr')
@@ -452,6 +462,7 @@ async function closeEditor() {
   if (saving.value) return
   if (await confirmLeave()) {
     open.value = false
+    createEntrySession.value = false
     if (previousListSelection) {
       styleId.value = previousListSelection.styleId
       selectedTreeKey.value = previousListSelection.treeKey
@@ -1008,6 +1019,7 @@ async function edit(row?: Version, copy = false) {
     }
     savedDraftPendingRefresh.value = undefined
     current.value = copy ? undefined : detail
+    createEntrySession.value = !row || copy
     suggestedVersion.value = current.value ? undefined : nextContext?.nextVersion
     versionNumber.value = current.value?.version ?? suggestedVersion.value
     autoGeneratedCode.value = suggestion
@@ -1040,6 +1052,24 @@ async function edit(row?: Version, copy = false) {
     }
   })
 }
+
+// 外部单据按 BOM 主键穿透，读取精确版本；切换前保护本标签已有的未保存草稿。
+let deepLinkReady = false
+let deepLinkRequest = 0
+async function openLinkedBom(value: unknown) {
+  const request = ++deepLinkRequest
+  if (!deepLinkReady || route.name !== 'StyleBomManage' || typeof value !== 'string' || !/^\d+$/.test(value)) return
+  if (open.value && String(current.value?.id) === value) return
+  if (saving.value) { message.warning('BOM 正在保存，请稍后重试'); return }
+  if (!(await confirmLeave()) || request !== deepLinkRequest || route.name !== 'StyleBomManage') return
+  try {
+    // 详情接口同时校验款式、物料分类权限，不以来源单的可见性替代 BOM 授权。
+    const version = await foundationRequest<Version>('get', endpoint + '/' + value)
+    if (request !== deepLinkRequest || route.name !== 'StyleBomManage') return
+    await edit(version)
+  } catch (error) { message.error(foundationError(error)) }
+}
+watch(() => route.name === 'StyleBomManage' ? route.query.bomId : undefined, value => { void openLinkedBom(value) })
 
 /** 按成衣规格检查实际生效的用料，包含继承行。 / Check effective material variants per garment specification. */
 function findDuplicateMaterialVariant() {
@@ -1242,6 +1272,12 @@ async function reviewBom() {
   } finally { saving.value = false }
 }
 
+/** 新建表单仍遵守草稿按钮的款式条件；未选款式时给出可操作提示。 */
+function saveNewBomFromKeyboard() {
+  if (!styleId.value) { message.warning('请先选择款式'); return }
+  return save(false)
+}
+
 async function save(release: boolean) {
   if (saving.value) return
   if (savedDraftPendingRefresh.value) {
@@ -1411,6 +1447,8 @@ onMounted(() => void run(async () => {
   styleScopeLoaded.value = true
   expandedStyleKeys.value = bomTree.value.map(node => node.key)
   await query()
+  deepLinkReady = true
+  await openLinkedBom(route.query.bomId)
 }))
 </script>
 
@@ -1454,13 +1492,14 @@ onMounted(() => void run(async () => {
       </FoundationTable>
     </StandardListLayout>
     <section v-else class="bom-document">
-      <a-form layout="vertical" :disabled="readonly || saving" class="bom-editor">
+      <a-form layout="vertical" :disabled="readonly || saving" class="bom-editor" v-business-form-keyboard="{ enabled: createEntrySession && !readonly && !saving && !loading, submit: saveNewBomFromKeyboard }">
+        <StandardFormKeyboardHint v-if="createEntrySession && !readonly" action="保存草稿" />
         <div class="bom-header">
           <a-form-item label="BOM 单号" required class="bom-header-code"><a-input v-model:value="bomCode" :maxlength="60" placeholder="自动生成，可修改" /></a-form-item>
           <a-form-item label="款式" required class="bom-header-style">
             <div class="style-field">
               <span :title="currentStyle ? currentStyle.styleCode + ' · ' + currentStyle.name : ''">{{ currentStyle ? currentStyle.styleCode + ' · ' + currentStyle.name : '请选择款式或套装' }}</span>
-              <a-button v-if="!readonly" :disabled="!!current || loading" @click="openStylePicker">
+              <a-button v-if="!readonly" data-form-entry :disabled="!!current || loading" @click="openStylePicker">
                 {{ currentStyle ? '更换款式' : '选择款式' }}
               </a-button>
             </div>
@@ -1475,12 +1514,12 @@ onMounted(() => void run(async () => {
             </div>
           </div>
           <div class="document-meta">
-            <div v-if="currentStyle?.categoryName" class="meta-field"><label>款式分类</label><span :title="currentStyle.categoryName">{{ currentStyle.categoryName }}</span></div>
-            <div v-if="currentStyle?.customerName" class="meta-field"><label>客户</label><span :title="currentStyle.customerName">{{ currentStyle.customerName }}</span></div>
-            <div class="meta-field"><label>制单人 <b>*</b></label><a-input :value="preparerLabel" readonly :disabled="readonly" placeholder="请选择制单人" @click="openPreparerPicker"><template #suffix><a-button type="link" size="small" :disabled="readonly" @click.stop="openPreparerPicker">选择</a-button></template></a-input></div>
-            <div class="meta-field"><label>制单时间</label><span>{{ current?.createTime ? current.createTime.slice(0, 19).replace('T', ' ') : (current ? '历史未记录' : '保存时记录') }}</span></div>
+            <div class="meta-field bom-meta-category"><label>款式分类</label><span :title="currentStyle?.categoryName || ''">{{ currentStyle?.categoryName || '—' }}</span></div>
+            <div class="meta-field bom-meta-customer"><label>客户</label><span :title="currentStyle?.customerName || ''">{{ currentStyle?.customerName || '—' }}</span></div>
+            <div class="meta-field bom-meta-preparer"><label><b>*</b> 制单人</label><a-input :value="preparerLabel" readonly :disabled="readonly" placeholder="请选择制单人" @click="openPreparerPicker"><template #suffix><a-button type="link" size="small" data-form-entry aria-label="选择制单人" :disabled="readonly" @click.stop="openPreparerPicker">选择</a-button></template></a-input></div>
+            <div class="meta-field bom-meta-created"><label>制单时间</label><span>{{ current?.createTime ? current.createTime.slice(0, 19).replace('T', ' ') : (current ? '历史未记录' : '保存时记录') }}</span></div>
             <a-form-item label="版本说明" class="bom-header-remark"><a-input v-model:value="remark" :maxlength="500" placeholder="可填写用途或调整说明" /></a-form-item>
-            <div v-if="current?.releaseTime" class="meta-field"><label>审核人</label><span>{{ current.releaserName || '历史未记录' }}</span></div>
+            <div v-if="current?.releaseTime" class="meta-field bom-meta-reviewer"><label>审核人</label><span>{{ current.releaserName || '历史未记录' }}</span></div>
           </div>
         </div>
         <div class="bom-workspace-toolbar">
@@ -1634,7 +1673,7 @@ onMounted(() => void run(async () => {
                           show-search option-filter-prop="label" aria-label="批量填充物料颜色" :value="undefined" :placeholder="overwriteBatchValues ? '统一颜色' : '补空白颜色'"
                           :options="materialColors[row.source.materialId || ''] || []"
                           @select="(value: unknown) => fillMatrixField(row, value, 'materialColorId')" />
-                      <a-input-search size="small" inputmode="decimal" aria-label="批量填充用量"
+                      <a-input-search data-form-keyboard-ignore size="small" inputmode="decimal" aria-label="批量填充用量"
                         placeholder="填写用量" enter-button="应用" @search="value => fillMatrixField(row, value)" />
                       </div>
                     </td>
@@ -1707,10 +1746,10 @@ onMounted(() => void run(async () => {
           <a-button v-if="current?.status === 'draft' && canReview" type="primary" :loading="saving" @click="Modal.confirm({ title: '审核 BOM', content: '审核后该版本只读，系统将检查颜色尺码用料。', okText: '审核', cancelText: '取消', onOk: reviewBom })">审核</a-button>
         </a-space>
       </footer>
-      <StandardPicker v-model:open="personPickerOpen" v-model="personPickerSelected" title="选择制单人" :tree="[]" :items="personPickerItems" :columns="[{title:'工号',dataIndex:'jobNo',key:'jobNo'},{title:'姓名',dataIndex:'name',key:'name'},{title:'组织',dataIndex:'org',key:'org'}]" hide-tree search-placeholder="搜索工号、姓名或组织" @confirm="ids => preparerId = ids[0] || ''" />
+      <StandardPicker v-model:open="personPickerOpen" v-model="personPickerSelected" title="选择制单人" :tree="[]" :items="personPickerItems" :columns="[{title:'工号',dataIndex:'jobNo',key:'jobNo'},{title:'姓名',dataIndex:'name',key:'name'},{title:'组织',dataIndex:'org',key:'org'}]" :table-scroll-x="420" :width="'min(760px, calc(100vw - 32px))'" hide-tree row-select show-selected-filter search-placeholder="搜索工号、姓名或组织" @confirm="ids => preparerId = ids[0] || ''" />
     </section>
     <StandardPicker v-model:open="stylePickerOpen" v-model="stylePickerSelected" title="选择款式"
-      :width="'min(1150px, 94vw)'" :page-size="20" :page-size-options="['10','20','50']"
+      :width="'min(1150px, 94vw)'" :table-scroll-x="650" :page-size="20" :page-size-options="['10','20','50']" row-select show-selected-filter dim-disabled-rows
       :tree="stylePickerTree" :items="stylePickerItems" :columns="stylePickerColumns" tree-title="款式分类"
       search-placeholder="搜索款号、款式名称、客户或分类" @confirm="chooseStyle">
       <template #filters>
@@ -1719,7 +1758,7 @@ onMounted(() => void run(async () => {
       </template>
     </StandardPicker>
     <StandardPicker v-model:open="materialPickerOpen" v-model="materialPickerSelected" title="选择物料"
-      multiple bordered dim-disabled-rows :width="'min(1450px, 94vw)'" :page-size="20" :page-size-options="['10', '20', '50', '100']" :tree="materialPickerTree" :items="materialPickerItems" :columns="materialPickerColumns"
+      multiple bordered dim-disabled-rows row-select show-selected-filter :table-scroll-x="1050" :width="'min(1450px, 94vw)'" :page-size="20" :page-size-options="['10', '20', '50', '100']" :tree="materialPickerTree" :items="materialPickerItems" :columns="materialPickerColumns"
       tree-title="物料分类" search-placeholder="搜索物料编码、名称、分类或规格"
       @confirm="addSelectedMaterials">
       <template #cell="{ column, item, text }">
@@ -2021,6 +2060,57 @@ onMounted(() => void run(async () => {
 .document-meta > .bom-header-remark { flex: 1.4 1 280px; }
 @media (max-width: 850px) {
   .bom-header-code, .bom-header-style, .document-meta > .meta-field, .document-meta > .bom-header-remark { flex: 1 1 220px; }
+}
+/* 单据头与订单页面一致：字段名在上、内容在下；固定网格让不同状态的字段对齐。
+   窄屏按列降级，字段多时仅头部滚动，避免挤掉明细与底部操作。 */
+.bom-document { background: #fff; }
+.bom-header {
+  display: grid; flex: none; align-items: start; gap: 10px 14px;
+  grid-template-columns: minmax(160px, 1fr) minmax(250px, 1.55fr) minmax(100px, .65fr)
+    minmax(100px, .65fr) minmax(150px, .9fr) minmax(170px, 1fr);
+  max-height: min(38vh, 320px); overflow: auto; padding: 0 0 12px;
+  border-bottom: 1px solid #edf0f5;
+}
+.bom-header-code { grid-column: 1; }
+.bom-header-style { grid-column: 2; }
+.bom-version-number { grid-column: 3; }
+.bom-version-field { grid-column: 4; }
+.bom-meta-category { grid-column: 5; }
+.bom-meta-customer { grid-column: 6; }
+.bom-meta-preparer { grid-column: 1; }
+.bom-meta-created { grid-column: 2; }
+.bom-header-remark { grid-column: 3 / 6; }
+.bom-meta-reviewer { grid-column: 6; }
+.bom-header :deep(.ant-form-item) { min-height: 0; margin: 0; padding: 0; border: 0; background: transparent; }
+.bom-header :deep(.ant-form-item-row) { display: flex; flex-direction: column; align-items: stretch; }
+.bom-header :deep(.ant-form-item-label) { padding: 0 0 4px; line-height: 1.2; text-align: left; }
+.bom-header :deep(.ant-form-item-label > label), .meta-field label { height: auto; color: #34445d; font-size: 12px; line-height: 18px; }
+.bom-header :deep(.ant-input), .bom-header :deep(.ant-input-number), .bom-header :deep(.style-field) { width: 100%; height: 36px; min-height: 36px; }
+.bom-header :deep(.ant-input) { padding: 4px 11px; }
+.bom-header :deep(.ant-input-number-input) { height: 34px; }
+.bom-header :deep(.style-field) { box-sizing: border-box; padding: 3px 4px 3px 11px; }
+.bom-header :deep(.style-field .ant-btn) { height: 28px; padding: 0 8px; }
+.bom-header .meta-field { min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+.bom-header .meta-field > span:not(.ant-input-affix-wrapper), .bom-header-status {
+  display: flex; align-items: center; width: 100%; height: 36px; min-height: 36px;
+  padding: 4px 11px; border: 1px solid #d9d9d9; border-radius: 6px; background: #f8f9fb;
+}
+.bom-header .meta-field > span:not(.ant-input-affix-wrapper) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bom-header .meta-field :deep(.ant-input-affix-wrapper) { width: 100%; height: 36px; flex: none; }
+.bom-header .meta-field :deep(.ant-input-affix-wrapper .ant-input) { height: auto; min-height: 0; padding: 0; border: 0; }
+@media (max-width: 1280px) {
+  .bom-header { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .bom-header-code, .bom-header-style, .bom-version-number, .bom-version-field,
+  .bom-meta-category, .bom-meta-customer, .bom-meta-preparer, .bom-meta-created,
+  .bom-header-remark, .bom-meta-reviewer { grid-column: auto; }
+  .bom-header-remark { grid-column: span 2; }
+}
+@media (max-width: 1000px) {
+  .bom-header { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .bom-header { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 38vh; }
+  .bom-header-style, .bom-header-remark { grid-column: 1 / -1; }
 }
 .rule-actions { grid-column: 8; grid-row: 1; display: flex; justify-content: flex-end; }
 .coverage-issues { max-height: 55vh; overflow: auto; padding: 12px 24px; }

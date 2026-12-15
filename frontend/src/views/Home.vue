@@ -1,22 +1,22 @@
 <!--
-文件用途：提供织云 ERP Home的查询、编辑、状态展示和用户操作界面。
+文件用途：提供织云 ERP 的模块导航、顶栏及多标签内容布局。
 文件版本：1.0.0
-功能目的：提供织云 ERP Home的查询、编辑、状态展示和用户操作界面。
-设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
-实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
-关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
-依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
+功能目的：为业务页面提供统一导航、标签管理和内容区域。
+设计思路：功能页按标签隔离状态，共用内容边距供页面布局及树侧栏手柄对齐。
+实现方法：使用路由与 keep-alive 管理标签，内容边距通过 CSS 变量提供给页面组件。
+关键约束：导航与按钮可见性不代替服务端权限校验。
+依赖与引用：Docs/规范/前端规范.md；frontend/src/components/StandardSidebarToggle.vue；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261209-树侧栏折叠手柄；提供共享的内容水平留白变量
+最近测试时间：2026-12-09
+测试责任人：JY；AI辅助执行：Codex
+测试状态：构建及侧栏组件交互检查通过，浏览器目视待验收；导航和角色的历史验收状态见既有任务记录
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-功能模板样式扩展.md
 -->
 <script setup lang="ts">
 /**
@@ -29,7 +29,7 @@ import { useRouter, useRoute } from 'vue-router'
 import message from 'ant-design-vue/es/message'
 import * as AntIcons from '@ant-design/icons-vue'
 import TopBar from '../components/TopBar.vue'
-import { visibleModules, type ModuleDef } from '../config/modules'
+import { MODULES, visibleModules, type ModuleDef } from '../config/modules'
 import { useTabsStore } from '../store/tabs'
 
 const router = useRouter()
@@ -69,6 +69,7 @@ const Icon = (name: string) => (AntIcons as any)[name]
 const activeModule = computed(() => {
   if (route.path.startsWith('/approve')) return 'approve'
   if (route.path.startsWith('/order')) return 'order'
+  if (route.path.startsWith('/production')) return 'prod'
   if (route.path.startsWith('/person')) return 'person'
   if (route.path.startsWith('/property')) return 'property'
   if (route.path.startsWith('/stock')) return 'stock'
@@ -77,20 +78,9 @@ const activeModule = computed(() => {
   return 'system'
 })
 
-function navModule(key: string) {
-  if (key === 'workbench') router.push({ name: 'Workbench' })
-  else if (key === 'system') router.push({ name: 'SystemIndex' })
-  else if (key === 'person') router.push({ name: 'PersonIndex' })
-  else if (key === 'order') router.push({ name: 'OrderIndex' })
-  else if (key === 'approve') router.push({ name: 'ApprovalIndex' })
-  else if (key === 'property') router.push({ name: 'PropertyIndex' })
-  else if (key === 'stock') router.push({ name: 'StockIndex' })
-  else if (key === 'rd') router.push({ name: 'RAndDIndex' })
-  else if (key === 'welfare') router.push({ name: 'WelfareIndex' })
-  else {
-    const label = (modules.find((m: ModuleDef) => m.key === key) as ModuleDef | undefined)?.label ?? key
-    message.info(`「${label}」模块开发中`)
-  }
+function navModule(module: ModuleDef) {
+  if (module.homeRoute) void router.push({ name: module.homeRoute })
+  else message.info(`「${module.label}」模块开发中`)
 }
 
 // ===== 多标签页 =====
@@ -112,16 +102,7 @@ function closeTab(name: string) {
 }
 
 // 当前所在模块的首页路由（关完所有 tab 回这里）
-const moduleHomeRoute = computed(() => {
-  if (route.path.startsWith('/approve')) return 'ApprovalIndex'
-  if (route.path.startsWith('/order')) return 'OrderIndex'
-  if (route.path.startsWith('/person')) return 'PersonIndex'
-  if (route.path.startsWith('/property')) return 'PropertyIndex'
-  if (route.path.startsWith('/stock')) return 'StockIndex'
-  if (route.path.startsWith('/rd')) return 'RAndDIndex'
-  if (route.path.startsWith('/welfare')) return 'WelfareIndex'
-  return 'SystemIndex'
-})
+const moduleHomeRoute = computed(() => MODULES.find(module => module.key === activeModule.value)?.homeRoute ?? 'SystemIndex')
 
 // ===== tab 右键菜单（关闭当前/右侧/左侧/其他/全部）=====
 const menu = ref<{ show: boolean; x: number; y: number; name: string }>({ show: false, x: 0, y: 0, name: '' })
@@ -163,7 +144,7 @@ function menuAction(action: string) {
         :key="m.key"
         class="nav-item"
         :class="{ active: activeModule === m.key }"
-        @click="navModule(m.key)"
+        @click="navModule(m)"
       >
         <a-badge :count="m.key === 'approve' ? approvalCount : 0" :overflow-count="99"><component :is="Icon(m.icon)" class="ico" /></a-badge>
         <span class="lbl">{{ m.label }}</span>
@@ -227,7 +208,7 @@ function menuAction(action: string) {
 .nav-item .lbl { font-size: 11px; }
 
 .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-.content { flex: 1; overflow: auto; background: #F5F7FA; padding: 16px 12px; }
+.content { --zy-page-gutter: 12px; flex: 1; overflow: auto; background: #F5F7FA; padding: 16px var(--zy-page-gutter); }
 
 /* 多标签页 */
 .tab-bar { display: flex; align-items: center; gap: 4px; background: #fff; border-bottom: 1px solid #E5E8EF; padding: 6px 12px 0; flex-shrink: 0; overflow-x: auto; }

@@ -107,26 +107,17 @@ function moduleTodo(key: string) { return todoByModule.value[key] || 0 }
 const todoEntries = computed(() =>
   Object.entries(todoByModule.value).filter(([mk,cnt]) => mk !== 'approve' && cnt > 0).map(([mk, cnt]) => ({
     key: mk,
-    label: (modules.find((m: ModuleDef) => m.key === mk) as ModuleDef | undefined)?.label ?? mk,
+    label: modules.find(m => m.key === mk)?.label ?? mk,
     count: cnt,
   })),
 )
 
-function navModule(key: string) {
-  activeModule.value = key
-  if (key === 'workbench') return
-  if (key === 'system') router.push({ name: 'SystemIndex' })
-  else if (key === 'person') router.push({ name: 'PersonIndex' })
-  else if (key === 'order') router.push({ name: 'OrderIndex' })
-  else if (key === 'approve') router.push({ name: 'ApprovalIndex' })
-  else if (key === 'property') router.push({ name: 'PropertyIndex' })
-  else if (key === 'stock') router.push({ name: 'StockIndex' })
-  else if (key === 'rd') router.push({ name: 'RAndDIndex' })
-  else if (key === 'welfare') router.push({ name: 'WelfareIndex' })
-  else {
-    const label = (modules.find((m: ModuleDef) => m.key === key) as ModuleDef | undefined)?.label ?? key
-    message.info(`「${label}」模块开发中`)
-  }
+function navModule(module: ModuleDef) {
+  activeModule.value = module.key
+  if (module.key === 'workbench') return
+  // 登录后的首次导航与业务页读取同一模块目录，已接入模块直接打开首页。
+  if (module.homeRoute) void router.push({ name: module.homeRoute })
+  else message.info(`「${module.label}」模块开发中`)
 }
 </script>
 
@@ -140,7 +131,7 @@ function navModule(key: string) {
         :key="m.key"
         class="nav-item"
         :class="{ active: activeModule === m.key }"
-        @click="navModule(m.key)"
+        @click="navModule(m)"
       >
         <component :is="Icon(m.icon)" class="ico" />
         <span class="lbl">{{ m.label }}</span>
