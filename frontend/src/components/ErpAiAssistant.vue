@@ -9,18 +9,21 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+既有修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-21
+既有修改时间：2026-11-21
 修改标记：ZY-ERP-20261121-MCP认证与SSE解析缺陷修正；兼容SSE标准行结束符
-最近测试时间：2026-11-21
+既有测试时间：2026-11-21
 测试人员：JY
 测试状态：SSE 分帧 Node 测试 3/3 通过，前端构建通过；未作浏览器端到端验收
 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261121-MCP认证与SSE解析缺陷修正.md
+最近修改人员：JY（Codex 辅助）；最近修改时间：2026-12-15
+修改标记：ZY-ERP-20261215-登录失效恢复；最近测试时间、人员及结果见 Docs/功能任务/ZY-ERP-20261215-登录失效恢复.md
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import api, { CLIENT_ID } from '../api'
+import { lockedPage, requireLogin } from '../utils/sessionRecovery'
 import { useFloatingDrag } from '../composables/useFloatingDrag'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -99,7 +102,7 @@ function createPreviewUrl(blob: Blob) {
 }
 
 function handleEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented || !visible.value || previewImage.value) return
+  if (lockedPage.value || event.key !== 'Escape' || event.defaultPrevented || !visible.value || previewImage.value) return
   visible.value = false
   event.preventDefault()
   event.stopPropagation()
@@ -319,16 +322,13 @@ async function sendMessage(text = input.value) {
         attachmentIds
       })
     })
-    if (response.status === 401) {
-      sessionStorage.removeItem('token')
-      sessionStorage.removeItem('userId')
-      localStorage.removeItem('token')
-      localStorage.removeItem('userId')
-      window.location.href = '/login'
-      return
-    }
-    if (!response.ok || !response.body) {
-      const body: any = await response.json().catch(() => null)
+    // 流式接口没有经过 Axios。鉴权失败时也要保护当前单据，聊天和审批指令均不重发。
+    if (response.status === 401 || response.headers.get('content-type')?.includes('application/json') || !response.ok || !response.body) {
+      const body = await response.json().catch(() => null)
+      if (response.status === 401 || Number(body?.code) === 401) {
+        requireLogin(token ? `Bearer ${token}` : undefined)
+        throw new Error('登录已失效，请重新发送消息')
+      }
       throw new Error(body?.msg || 'AI 请求失败')
     }
     await readEventStream(response.body, answer)
