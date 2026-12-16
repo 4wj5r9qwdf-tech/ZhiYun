@@ -21,12 +21,21 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import '../assets/standard-list-fill.css'
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
+import BrandSelect from '../components/BrandSelect.vue'
+import ColumnResizeGuide from '../components/ColumnResizeGuide.vue'
+import { useColumnResizeGuide } from '../composables/useColumnResizeGuide'
+import { useSavedRowAfterModalClose, useSavedRowHighlight } from '../composables/useSavedRowHighlight'
+import { useBrandOptions } from '../utils/brands'
+
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 客户档案列表，保留统一列设置、拖拽与弹窗样式。
  * 主档、多个联系人及地址通过后端事务统一保存，通用标签使用 TagSelect 组件。
  */
-import { ref, onMounted, onBeforeUnmount, computed, nextTick, watch } from 'vue'
+import { ref, onMounted, onDeactivated, onBeforeUnmount, computed, nextTick, watch } from 'vue'
 import DefaultCategorySetup from '../components/DefaultCategorySetup.vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
@@ -42,6 +51,10 @@ import { getTagOptions } from '../api/tag'
 
 // ===== 列表 =====
 const rows = ref<any[]>([])
+const listRoot = ref<HTMLElement>()
+const { guide, startGuide, updateGuide, endGuide } = useColumnResizeGuide()
+const { highlightSavedRow, savedRowClass } = useSavedRowHighlight(listRoot)
+const rowClassName = (row: { id: string|number }) => savedRowClass(row.id)
 const total = ref(0)
 const loading = ref(false)
 const treeCollapsed = ref(false)
@@ -213,7 +226,7 @@ async function exportRows() {
     exportRows = res.data.rows || []
   } catch (error: any) { message.error(error?.response?.data?.msg || error?.message || '导出失败'); return }
   const quote = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`
-  const fields = [['客户编号','customer_code'],['客户名称','customer_name'],['客户简称','customer_short_name'],['统一社会信用代码','unified_social_credit_code'],['国家/地区','country_display'],['业务员','sales_name'],['状态','status']]
+  const fields = [['客户编号','customer_code'],['客户名称','customer_name'],['客户简称','customer_short_name'],['经营品牌','brand_names'],['统一社会信用代码','unified_social_credit_code'],['国家/地区','country_display'],['业务员','sales_name'],['状态','status']]
   const csv = [fields.map(x => quote(x[0])).join(','), ...exportRows.map(row => fields.map(([,key]) => quote(key === 'status' ? (row.status === '0' ? '启用' : '停用') : row[key])).join(','))].join('\r\n')
   const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }))
   const link = document.createElement('a'); link.href = url; link.download = '客户档案.csv'; link.click(); URL.revokeObjectURL(url)
@@ -224,6 +237,7 @@ const ALL_COLUMNS = [
   { title: '客户编号', dataIndex: 'customer_code', key: 'customer_code' },
   { title: '客户名称', dataIndex: 'customer_name', key: 'customer_name' },
   { title: '客户简称', dataIndex: 'customer_short_name', key: 'customer_short_name' },
+  { title: '经营品牌', dataIndex: 'brand_names', key: 'brand_names' },
   { title: '统一社会信用代码', dataIndex: 'unified_social_credit_code', key: 'unified_social_credit_code' },
   { title: '国家/地区', dataIndex: 'country_display', key: 'country_region' },
   { title: '联系人', key: 'contacts', width: 132 },
@@ -325,6 +339,7 @@ const scrollWidth = computed(() => 48 + 64 + opsWidth.value + colState.value.fil
 
 // ===== 列宽拖拽（原生表头 + customHeaderCell，标准件勿改） =====
 let suppressHeaderClickUntil = 0
+let stopHeaderResize: (() => void) | undefined
 function onColResize(key: string, w: number) {
   manualWidths.value = true
   try { localStorage.setItem(`${colStoreKey.value}:manual_widths`, '1') } catch { /* ignore */ }
@@ -333,7 +348,7 @@ function onColResize(key: string, w: number) {
   if (s) { s.width = Math.max(60, Math.round(w)); saveColState() }
 }
 function onHeaderMouseDown(key: string, e: MouseEvent) {
-  if (key === 'index') return
+  if (e.button !== 0 || key === 'index') return
   const th = e.currentTarget as HTMLTableCellElement
   const rect = th.getBoundingClientRect()
   const nextIsOps = !!th.nextElementSibling?.classList.contains('ops-th')
@@ -345,13 +360,22 @@ function onHeaderMouseDown(key: string, e: MouseEvent) {
     const fromLeft = atOpsLeft || atPrevRightOfOps
     const startX = e.clientX
     const startW = opsWidth.value
-    const onMove = (ev: MouseEvent) => onColResize('ops', fromLeft ? startW - (ev.clientX - startX) : startW + (ev.clientX - startX))
+    const onMove = (ev: MouseEvent) => {
+      onColResize('ops', fromLeft ? startW - (ev.clientX - startX) : startW + (ev.clientX - startX))
+      updateGuide(opsWidth.value)
+    }
+    stopHeaderResize?.()
+    const guideHeader = atPrevRightOfOps ? th.nextElementSibling as HTMLElement : th
+    startGuide(guideHeader,listRoot.value,startW,fromLeft)
     const onUp = () => {
+      stopHeaderResize = undefined
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
+      endGuide()
       document.body.style.cursor = ''
       suppressHeaderClickUntil = Date.now() + 300
     }
+    stopHeaderResize = onUp
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
     document.body.style.cursor = 'col-resize'
@@ -363,13 +387,21 @@ function onHeaderMouseDown(key: string, e: MouseEvent) {
   if (e.clientX < rect.right - 14) return
   const startX2 = e.clientX
   const startW2 = rect.width
-  const onMove2 = (ev: MouseEvent) => onColResize(key, startW2 + (ev.clientX - startX2))
+  const onMove2 = (ev: MouseEvent) => {
+    onColResize(key, startW2 + (ev.clientX - startX2))
+    updateGuide(colState.value.find(column => column.key === key)?.width ?? startW2)
+  }
+  stopHeaderResize?.()
+  startGuide(th,listRoot.value,startW2)
   const onUp2 = () => {
+    stopHeaderResize = undefined
     document.removeEventListener('mousemove', onMove2)
     document.removeEventListener('mouseup', onUp2)
+    endGuide()
     document.body.style.cursor = ''
     suppressHeaderClickUntil = Date.now() + 300
   }
+  stopHeaderResize = onUp2
   document.addEventListener('mousemove', onMove2)
   document.addEventListener('mouseup', onUp2)
   document.body.style.cursor = 'col-resize'
@@ -382,6 +414,7 @@ function onHeaderClick(e: MouseEvent) {
 
 // ===== 客户档案新增/编辑弹窗 =====
 const showDlg = ref(false)
+const saveFeedback = useSavedRowAfterModalClose(highlightSavedRow, () => showDlg.value)
 const isEdit = ref(false)
 const viewOnly = ref(false)
 const saving = ref(false)
@@ -466,13 +499,15 @@ function openSalesPicker() {
 }
 /** 选择器确认后保存人员 ID，而不是姓名，并即时清除必填项的旧错误提示。 */
 function selectSales(ids: string[]) { form.value.sales_representative_id = ids[0]; formRef.value?.validateFields(['sales_representative_id']).catch(() => {}) }
-const emptyForm = () => ({ id: null as number | null, categoryId: undefined as string | undefined, categoryName: '', customer_code: '', customer_name: '', customer_short_name: '', unified_social_credit_code: '', country_region: '', country_region_code: undefined as string | undefined, sales_representative_id: undefined as string | undefined, remark: '', status: '0', contacts: [] as any[], addresses: [] as any[], tagOptions: [] as { label: string; value: string; disabled?: boolean }[], tagIds: [] as string[] })
+const { brandOptions, loadBrandOptions } = useBrandOptions()
+const emptyForm = () => ({ brandIds: [] as string[], id: null as number | null, categoryId: undefined as string | undefined, categoryName: '', customer_code: '', customer_name: '', customer_short_name: '', unified_social_credit_code: '', country_region: '', country_region_code: undefined as string | undefined, sales_representative_id: undefined as string | undefined, remark: '', status: '0', contacts: [] as any[], addresses: [] as any[], tagOptions: [] as { label: string; value: string; disabled?: boolean }[], tagIds: [] as string[] })
 const form = ref(emptyForm())
 // 记录打开时的完整主档与子项快照，仅用于判断取消时是否需要提醒；不会发送到后端。
 const initialForm = ref('')
 const rules: any = { customer_name: [{ required: true, message: '请输入客户名称' }], sales_representative_id: [{ required: true, message: '请选择业务员' }] }
-async function openAdd() { await loadCustomerCategories(); viewOnly.value = false; isEdit.value = false; form.value = emptyForm(); initialForm.value = JSON.stringify(form.value); showDlg.value = true }
+async function openAdd() { void loadBrandOptions(); await loadCustomerCategories(); viewOnly.value = false; isEdit.value = false; form.value = emptyForm(); initialForm.value = JSON.stringify(form.value); showDlg.value = true }
 async function openEdit(row: any) {
+  void loadBrandOptions()
   try { await loadCustomerCategories(); const res: any = await api.get('/system/customer/' + row.id); if (res.code !== 200) return message.error(res.msg); customerDetailCache.value[String(row.id)] = res.data || {}; viewOnly.value = !can('system:customer:edit'); isEdit.value = true; form.value = { ...emptyForm(), ...res.data, categoryId: res.data.categoryId || undefined, sales_representative_id: String(res.data.sales_representative_id) }; initialForm.value = JSON.stringify(form.value); showDlg.value = true }
   catch (e: any) { message.error(e?.response?.data?.msg || '详情加载失败') }
 }
@@ -555,10 +590,14 @@ async function save() {
   } finally { saving.value = false }
   if (Number(duplicate.data) > 0) {
     duplicateConfirmOpen.value = true
+    // 同名确认框也会挡住列表，需等它完全退场后再显示保存反馈。
+    let resolveConfirmClose: () => void = () => {}
+    const confirmClosed = new Promise<void>(resolve => { resolveConfirmClose = resolve })
     Modal.confirm({
       title: '存在同名客户', content: '已有同名客户，是否仍然保存？',
+      afterClose: resolveConfirmClose,
       // 保存失败时确认框仍可重试；取消或成功后才解锁。
-      onOk: async () => { await persist(); duplicateConfirmOpen.value = false },
+      onOk: async () => { await persist(confirmClosed); duplicateConfirmOpen.value = false },
       onCancel: () => { duplicateConfirmOpen.value = false },
     })
     return
@@ -566,18 +605,25 @@ async function save() {
   try { await persist() } catch { /* persist 已显示错误，保持弹窗供修改 */ }
 }
 /** 主档、联系人、地址及标签一次提交给后端事务；成功后刷新列表和可选标签。 */
-async function persist() {
+async function persist(confirmClosed?: Promise<void>) {
   if (saving.value) return
   saving.value = true
   try {
     const res: any = isEdit.value ? await api.put('/system/customer/' + form.value.id, form.value) : await api.post('/system/customer', form.value)
-    if (res.code === 200) { if (form.value.id) delete customerDetailCache.value[String(form.value.id)]; message.success('保存成功'); showDlg.value = false; await loadList(); await loadOptions() } else { message.error(res.msg || '保存失败'); throw new Error(res.msg) }
+    if (res.code !== 200) throw new Error(res.msg || '保存失败')
+    if (form.value.id) delete customerDetailCache.value[String(form.value.id)]
+    message.success('保存成功')
+    const refreshed = loadList()
+    saveFeedback.queueSavedRow(res.data ?? form.value.id, Promise.all([refreshed, confirmClosed]))
+    showDlg.value = false
+    await refreshed
+    await loadOptions()
   } catch (e: any) { message.error(e?.response?.data?.msg || e.message || '保存失败'); throw e } finally { saving.value = false }
 }
 /** 停用只改变档案可选状态，不删除记录，不改变历史订单和样衣。 */
 function changeCustomerStatus(row: any) {
   const next = row.status === '0' ? '1' : '0'
-  Modal.confirm({ title: next === '1' ? '停用客户' : '启用客户', content: next === '1' ? '历史及进行中业务不受影响，停用后不能新建引用。' : '确认启用该客户？', onOk: async () => { const res: any = await api.put('/system/customer/' + row.id + '/status', { status: next }); if (res.code !== 200) throw new Error(res.msg); await loadList() } })
+  return confirmStatusChange({ title: next === '1' ? '停用客户' : '启用客户', content: next === '1' ? '历史及进行中业务不受影响，停用后不能新建引用。' : '确认启用该客户？', onOk: async () => { const res: any = await api.put('/system/customer/' + row.id + '/status', { status: next }); if (res.code !== 200) throw new Error(res.msg); await loadList() } })
 }
 /** 删除客户须由服务端检查业务引用，联系人和地址会随未引用的客户一起删除。 */
 function deleteCustomer(row: any) {
@@ -676,7 +722,8 @@ onMounted(async () => {
     if (area) widthObserver?.observe(area)
   })
 })
-onBeforeUnmount(() => widthObserver?.disconnect())
+onDeactivated(() => stopHeaderResize?.())
+onBeforeUnmount(() => { stopHeaderResize?.(); widthObserver?.disconnect() })
 watch(treeCollapsed, () => { void scheduleAutoFit() })
 </script>
 
@@ -702,7 +749,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
       <a-button type="primary" @click="onSearch">查询</a-button>
       <a-button @click="resetFilters">重置</a-button>
       <span class="filter-spacer"></span>
-      <a-button v-if="can('system:customer:edit')" :disabled="!selectedRowKeys.length" @click="batchStatusTarget = undefined; batchStatusOpen = true">批量启停{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}</a-button>
+      <a-button v-if="can('system:customer:edit')" :disabled="!selectedRowKeys.length" :loading="batchStatusOpen || batchStatusLoading" @click="batchStatusTarget = undefined; batchStatusOpen = true">批量启停{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}</a-button>
       <a-button v-if="can('system:customer:export')" @click="exportRows">↓ 导出</a-button>
       <a-dropdown v-model:open="colSetOpen" :trigger="['click']">
         <a-button>⚙ 列设置</a-button>
@@ -738,7 +785,8 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
         <a-tree :tree-data="categoryTree" :selected-keys="[categoryFilter || 'all']" block-node @select="selectCustomerCategory" />
       </div>
     </template>
-    <div class="customer-list">
+    <div ref="listRoot" class="customer-list">
+    <ColumnResizeGuide :guide="guide" />
     <a-table
       :columns="columns"
       :data-source="filteredRows"
@@ -748,6 +796,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
       :scroll="{ x: scrollWidth, y: 'calc(100vh - 360px)' }"
       :row-selection="{ selectedRowKeys, onChange: (keys: (string|number)[]) => selectedRowKeys = keys.map(Number) }"
       row-key="id"
+      :row-class-name="rowClassName"
       size="middle"
       class="customer-table"
     >
@@ -798,7 +847,7 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
           </a-popover>
         </template>
         <template v-else-if="column.key === 'status'">
-          <a-switch :checked="record.status === '0'" :disabled="!can('system:customer:edit')" checked-children="启用" un-checked-children="停用" @change="changeCustomerStatus(record)" />
+          <StandardStatusAction :checked="record.status === '0'" :disabled="!can('system:customer:edit')" :change-status="() => changeCustomerStatus(record)" />
         </template>
         <template v-else-if="column.key === 'ops'">
           <div class="ops-btns">
@@ -821,12 +870,14 @@ watch(treeCollapsed, () => { void scheduleAutoFit() })
     </a-modal>
 
     <!-- 客户主档与子项在主弹窗内统一保存；子弹窗确认后仅写回本地草稿。 -->
-    <a-modal :open="showDlg" :mask-closable="false" :keyboard="false" :title="viewOnly ? '查看客户档案' : isEdit ? '编辑客户档案' : '新增客户档案'" :width="'min(960px, calc(100vw - 32px))'" :body-style="{ maxHeight: '65vh', overflowY: 'auto', overflowX: 'hidden' }" :confirm-loading="saving" ok-text="保存" cancel-text="取消" :footer="viewOnly ? null : undefined" @ok="save" @cancel="closeCustomer">
+    <a-modal :open="showDlg" :after-close="saveFeedback.highlightAfterClose" :mask-closable="false" :keyboard="false" :title="viewOnly ? '查看客户档案' : isEdit ? '编辑客户档案' : '新增客户档案'" :width="'min(960px, calc(100vw - 32px))'" :body-style="{ maxHeight: '65vh', overflowY: 'auto', overflowX: 'hidden' }" :confirm-loading="saving" ok-text="保存" cancel-text="取消" :footer="viewOnly ? null : undefined" @ok="save" @cancel="closeCustomer">
       <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" :disabled="viewOnly" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !viewOnly && !saving && !duplicateConfirmOpen && can('system:customer:add'), submit: save }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !viewOnly && !saving && !duplicateConfirmOpen && can('system:customer:add')" action="保存" />
         <section class="customer-form-section">
           <h3>基本信息</h3>
           <a-row :gutter="16">
             <a-col :xs="24" :sm="12"><a-form-item label="客户名称" name="customer_name"><a-input v-model:value="form.customer_name" :maxlength="200" placeholder="请输入客户名称" /></a-form-item></a-col>
+            <a-col :xs="24" :sm="12"><a-form-item label="经营品牌"><BrandSelect :value="form.brandIds" :options="brandOptions" multiple :disabled="viewOnly" placeholder="可多选经营品牌"
+              @update:value="value => form.brandIds = Array.isArray(value) ? value : []" /></a-form-item></a-col>
             <a-col :xs="24" :sm="12"><a-form-item label="客户简称"><a-input v-model:value="form.customer_short_name" :maxlength="100" placeholder="可不填" /></a-form-item></a-col>
             <a-col :xs="24" :sm="12"><a-form-item label="客户编号"><a-input :value="form.customer_code" disabled placeholder="保存时自动生成" /></a-form-item></a-col>
             <a-col :xs="24" :sm="12"><a-form-item label="统一社会信用代码"><a-input v-model:value="form.unified_social_credit_code" :maxlength="18" placeholder="境外客户可不填" /></a-form-item></a-col>

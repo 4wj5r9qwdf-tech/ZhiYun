@@ -63,6 +63,7 @@ const router = createRouter({
         { path: 'size-group', name: 'SizeGroupManage', component: () => import('../views/SizeGroupManage.vue'), meta: { title: '尺码组管理', tab: true } },
         { path: 'unit', name: 'UnitManage', component: () => import('../views/UnitManage.vue'), meta: { title: '计量单位', tab: true } },
         { path: 'category', name: 'CategoryManage', component: () => import('../views/CategoryManage.vue'), meta: { title: '分类管理', tab: true } },
+        { path: 'brands', name: 'BrandManage', component: () => import('../views/BrandManage.vue'), meta: { title: '品牌档案', tab: true } },
         { path: 'country-region', name: 'CountryRegionManage', component: () => import('../views/CountryRegionManage.vue'), meta: { title: '国家/地区', tab: true } },
       ],
     },
@@ -80,7 +81,7 @@ const router = createRouter({
       { path: 'finished', name: 'ApprovalFinished', component: () => import('../views/ApprovalWorkbench.vue'), props: { kind: 'finished' }, meta: { title: '我的已办', tab: true } },
       { path: 'bindings', name: 'ApprovalBindingManage', component: () => import('../views/ApprovalBindingManage.vue'), meta: { title: '审批对象配置', tab: true } },
     ] },
-    { path: '/order', component: () => import('../views/Home.vue'), children: [{ path: '', name: 'OrderIndex', component: () => import('../views/OrderIndex.vue'), meta: { title: '订单' } }, { path: 'manage', name: 'CustomerOrderManage', component: () => import('../views/CustomerOrderManage.vue'), meta: { title: '客户订单', tab: true } }, { path: 'customer', name: 'CustomerManage', component: () => import('../views/CustomerManage.vue'), meta: { title: '客户档案', tab: true } }, { path: 'demand-plans', name: 'MaterialDemandPlanManage', component: () => import('../views/MaterialDemandPlanManage.vue'), meta: { title: '物料需求计划', tab: true } }] },
+    { path: '/order', component: () => import('../views/Home.vue'), children: [{ path: '', name: 'OrderIndex', component: () => import('../views/OrderIndex.vue'), meta: { title: '订单' } }, { path: 'manage', name: 'CustomerOrderManage', component: () => import('../views/CustomerOrderManage.vue'), meta: { title: '客户订单', tab: true } }, { path: 'customer', name: 'CustomerManage', component: () => import('../views/CustomerManage.vue'), meta: { title: '客户档案', tab: true } }, { path: 'brands', redirect: { name: 'BrandManage' } }, { path: 'demand-plans', name: 'MaterialDemandPlanManage', component: () => import('../views/MaterialDemandPlanManage.vue'), meta: { title: '物料需求计划', tab: true } }] },
     { path: '/production', component: () => import('../views/Home.vue'), children: [
       { path: '', name: 'ProductionIndex', component: () => import('../views/ProductionIndex.vue'), meta: { title: '生产' } },
       // 旧书签进入研发的正式入口，沿用目标页的权限校验和模块高亮。
@@ -186,7 +187,7 @@ const ROUTE_PERMS: Record<string, string> = {
   WarehouseManage: 'inventory:warehouse:list', WarehouseLayoutManage: 'inventory:location:list', MaterialManage: 'inventory:material:list',
   SizeManage: 'system:size:list', SizeGroupManage: 'system:size-group:list', ColorManage: 'system:color:list',
   UnitManage: 'system:unit:list', CategoryManage: 'system:category:list',
-  Company: 'system:company:list', CustomerManage: 'system:customer:list', CountryRegionManage: 'system:country:list',
+  Company: 'system:company:list', CustomerManage: 'system:customer:list', BrandManage: 'system:brand:list', CountryRegionManage: 'system:country:list',
 }
 const needAuth = ['NoticeManage', 'LoginLogs', 'CodeGeneratorManage', 'FrameworkAdminConsole', 'FrameworkSnailJobConsole', 'FrameworkSnailAiConsole', 'FrameworkApiDocs', 'ApprovalIndex', 'ApprovalCategories', 'ApprovalDefinitions', 'ApprovalInstances', 'ApprovalTaskMonitor', 'WorkflowSpelManage', 'WorkflowLeaveDemo', 'ApprovalWaiting', 'ApprovalCopies', 'ApprovalInitiated', 'ApprovalFinished', 'ApprovalBindingManage', 'UnitManage', 'CategoryManage', 'ClientDirectory', 'StorageDirectory', 'FileDirectory', 'ParameterDirectory', 'DictionaryDirectory', 'CacheOverview', 'MenuDirectory', 'OperationLogs', 'OnlineUsers', 'SizeManage', 'SizeGroupManage', 'ColorManage', 'OrderIndex', 'ProductionIndex', 'ProductionPlanManage', 'OutputPlanManage', 'CustomerOrderManage', 'MaterialDemandPlanManage', 'CustomerManage', 'Workbench', 'SystemIndex', 'Company', 'RoleManage', 'SystemTemplate', 'TagManage', 'CountryRegionManage', 'PersonIndex', 'Person', 'OrgManage', 'PostManage', 'PropertyIndex', 'BuildingManage', 'StockIndex', 'WarehouseManage', 'WarehouseLayoutManage', 'MaterialManage', 'RAndDIndex', 'StyleManage', 'StyleBomManage', 'ComponentCatalogManage', 'CutTypeCatalogManage', 'PatternPieceCatalogManage', 'StyleCutCompositionManage', 'StyleProcessPlanManage', 'WelfareIndex']
 router.beforeEach(async (to, from) => {
@@ -210,6 +211,9 @@ router.beforeEach(async (to, from) => {
     tabs.tabs = tabs.tabs.map(tab => {
       if (tab.name === 'WarehouseLocationManage') {
         return { ...tab, name: 'WarehouseLayoutManage', title: '仓库布局', path: tab.path.replace(/^\/stock\/locations(?=[?#]|$)/, '/stock/layout') }
+      }
+      if (tab.name === 'BrandManage') {
+        return { ...tab, path: tab.path.replace(/^\/order\/brands(?=[?#]|$)/, '/system/brands') }
       }
       if (tab.name === 'ProductionStageManage' || tab.name === 'ProductionOperationManage') {
         return { ...tab, path: tab.path.replace(/^\/production\//, '/rd/') }

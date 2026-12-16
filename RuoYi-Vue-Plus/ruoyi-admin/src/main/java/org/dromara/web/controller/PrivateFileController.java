@@ -85,7 +85,7 @@ public class PrivateFileController {
         }
         String objectName = (String) row.get("object_name");
         String fileName = (String) row.get("file_name");
-        if (objectName.startsWith(STYLE_COVER_PREFIX)) return ResponseEntity.notFound().build();
+        if (objectName.startsWith(STYLE_COVER_PREFIX) || objectName.startsWith(BrandController.LOGO_PREFIX)) return ResponseEntity.notFound().build();
         return streamFile(objectName, fileName);
     }
 
@@ -95,7 +95,7 @@ public class PrivateFileController {
     @SaCheckLogin
     @GetMapping("/by-key/{objectName:.+}")
     public ResponseEntity<byte[]> getByKey(@PathVariable String objectName) {
-        if (objectName.startsWith(STYLE_COVER_PREFIX)) return ResponseEntity.notFound().build();
+        if (objectName.startsWith(STYLE_COVER_PREFIX) || objectName.startsWith(BrandController.LOGO_PREFIX)) return ResponseEntity.notFound().build();
         return streamFile(objectName, null);
     }
 

@@ -21,6 +21,9 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import BrandSelect from '../components/BrandSelect.vue'
+import { useBrandOptions } from '../utils/brands'
+
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import { convertFixedUnitQuantity, sumDecimal } from "../utils/decimalDisplay"
@@ -39,11 +42,16 @@ import { focusFirstFormEntry } from '../utils/formKeyboard'
 import { useRoute, useRouter } from 'vue-router'
 
 const base = '/order/customer-orders'
+const listTable = ref<InstanceType<typeof FoundationTable>>()
+let savedDraftId: string | undefined
 const route = useRoute()
 const router = useRouter()
 // 缓存标签可从多个功能跳入，只处理当前客户订单路由上的合法来源 ID。
 const linkedOrderId = computed(() => route.name==='CustomerOrderManage' && typeof route.query.orderId==='string'
   && /^\d+$/.test(route.query.orderId) ? route.query.orderId : undefined)
+const linkedBrandId = computed(() => route.name === 'CustomerOrderManage' && typeof route.query.brandId === 'string'
+  && /^\d+$/.test(route.query.brandId) ? route.query.brandId : undefined)
+const brandFilter = ref<string | undefined>(linkedBrandId.value)
 const permissions = (action: string) => can('order:customer-order:' + action)
 const statuses: Record<string,string> = { draft:'草稿', submitted:'待审核', approved:'已审核', cancelled:'已取消' }
 const supplyOptions = [{value:'customer',label:'客供'}, {value:'purchase',label:'自采'}, {value:'mixed',label:'客供＋自采',disabled:true}]
@@ -56,7 +64,7 @@ const canViewPrice = computed(() => permissions('price:view'))
 const canEditPrice = computed(() => canViewPrice.value && permissions('price:edit'))
 const columns = computed(() => [
   {key:'orderNo',title:'订单号'}, {key:'customerName',title:'客户'}, {key:'poNames',title:'客户 PO'},
-  {key:'styles',title:'款式'}, {key:'supplySummary',title:'订单默认供料'}, {key:'quantity',title:'订购数量'}, {key:'salesName',title:'业务员'},
+  {key:'styles',title:'款式'}, {key:'brandNames',title:'品牌'}, {key:'supplySummary',title:'订单默认供料'}, {key:'quantity',title:'订购数量'}, {key:'salesName',title:'业务员'},
   {key:'followerName',title:'跟单员'}, {key:'date',title:'订单日期'}, {key:'due',title:'最近交期'}, {key:'processingAmount',title:'加工金额'}, {key:'demandState',title:'算料状态'}, {key:'status',title:'状态'},
   {key:'updatedAt',title:'修改时间',defaultVisible:false},
 ].filter(column => column.key !== 'processingAmount' || canViewPrice.value))
@@ -70,6 +78,7 @@ function changeListPage(page: number, size: number) {
 const rows = ref<any[]>([])
 const options = ref<any>({})
 const destinationCountries = ref<any[]>([])
+const { brandOptions, loadBrandOptions } = useBrandOptions()
 const form = ref<any>()
 const orderEntryForm = ref()
 // 新单首次保存草稿后仍留在当前录入会话，直到返回列表或打开另一单。
@@ -366,7 +375,7 @@ async function run(action: () => Promise<void>) {
 function queryList() { listPage.value = 1; void run(load) }
 /** 读取当前页并准备 PO 和款式悬浮信息。 / Load the current page and prepare PO and style popovers. */
 async function load() {
-  const data = await call('get','/list',{keyword:keyword.value,status:status.value,pageNum:listPage.value,pageSize:listPageSize.value})
+  const data = await call('get','/list',{keyword:keyword.value,status:status.value,brandId:brandFilter.value,pageNum:listPage.value,pageSize:listPageSize.value})
   listTotal.value = data.total
   rows.value = data.rows.map((row:any)=>{
     const doc=row.document
@@ -379,6 +388,7 @@ async function load() {
     const styleDetails=orderStyleDetails(pos)
     const poDetails=pos.map((item:any)=>({...item,styleSummaries:orderPoStyleSummaries(item)}))
     return {...row,...doc,supplySummary,supplyDetail,poDetails,poNames:pos.map((p:any)=>p.number).join('、'),poSummary:pos.length ? `${pos.length} 个 PO` : '暂无 PO',
+      brandNames:[...new Set(lines.map((line:any)=>line.brandName).filter(Boolean))].join('、'),
       styles:[...new Set(lines.map((l:any)=>l.styleName))].join('、'),styleDetails,styleSummary:styleDetails.length ? `${styleDetails.length} 款式 · ${lines.length} 个规格` : '暂无款式',
       quantity:[['single','件'],['set','套']].map(([mode,unit])=>{
         const n=lines.filter((l:any)=>(l.productionMode==='single'?'single':'set')===mode).reduce((sum:number,l:any)=>sum+l.quantity,0)
@@ -390,10 +400,28 @@ async function load() {
 }
 let orderListLoaded = false
 onMounted(async () => {
+  void loadBrandOptions()
   await run(load)
   orderListLoaded = true
+  void consumeBrandLink()
   await openLinkedOrder(linkedOrderId.value)
 })
+// 品牌跳转只改变订单列表筛选，已修改的单据继续保留在编辑区。
+watch(linkedBrandId, id => {
+  if (!id) return
+  brandFilter.value = id
+  listPage.value = 1
+  if (form.value && !busy.value && !dirty.value) void close()
+  else if (!form.value) queryList()
+  else message.info('已设置品牌筛选，返回列表后查看结果')
+  void consumeBrandLink()
+})
+function consumeBrandLink() {
+  if (!linkedBrandId.value) return
+  const query = { ...route.query }
+  delete query.brandId
+  return router.replace({ name:'CustomerOrderManage', query })
+}
 watch(linkedOrderId, id => {
   if (orderListLoaded) void openLinkedOrder(id)
 }, {flush:'post'})
@@ -401,6 +429,7 @@ let orderActivated = false
 /** 返回订单标签时刷新显示名称；只替换名称，不覆盖正在编辑的订单内容。 */
 onActivated(() => {
   if (!orderActivated) { orderActivated = true; return }
+  void loadBrandOptions()
   void (async () => {
     try {
       await load()
@@ -541,13 +570,30 @@ function newLineKey() {
 /** 将所选颜色尺码或套装规格加入当前 PO。 / Add selected color-size or set specifications to the current PO. */
 function addLines() {
   const style=options.value.styles.find((s:any)=>s.id===styleId.value)
+  if (!style || !config.value || !selected.value.length) return
+  // 选款接口同步返回有效默认品牌；保留对尚未升级的选款接口的回退。
+  const defaultBrand=config.value.defaultBrand as { value:string; label:string } | null | undefined
+  const brand=defaultBrand===undefined
+    ? brandOptions.value.find(option=>option.value===style.brandId && option.status==='0')
+    : defaultBrand
   for (const pair of pairs.value.filter((p:any)=>selected.value.includes(p.value))) {
     if (po.value.lines.some((l:any)=>l.styleId===styleId.value && (l.setSpecId || ((l.colorId??null)+'/'+(l.sizeId??null)))===pair.value)) continue
     po.value.lines.push({...pair,key:newLineKey(), styleId:styleId.value,styleName:style.styleCode+' · '+style.name,
-      productionMode:style.productionMode,quantity:1})
+      brandId:brand?.value ?? (defaultBrand===null ? '' : undefined),brandName:brand?.label,productionMode:style.productionMode,quantity:1})
   }
   touch()
   stylePicker.value=false
+}
+/** 改选时更新名称用于即时显示，清空时提交空字符串以覆盖款式默认品牌。 */
+function changeLineBrand(line:any,value:string | string[] | undefined) {
+  const id=typeof value==='string' ? value : ''
+  line.brandId=id
+  line.brandName=brandOptions.value.find(option=>option.value===id)?.label
+  touch()
+}
+/** 只有品牌字段接入前的明细展示资料参考，录单时明确清空的行继续显示未指定。 */
+function legacyStyleBrand(line:any) {
+  return Object.hasOwn(line,'brandId') ? undefined : line.currentStyleBrandName
 }
 // 优先显示订单快照中的配套，款号名称和色码从当前可用档案解析。
 function childSpecLabel(child: ChildSpec) {
@@ -621,6 +667,7 @@ function removeLine(key:string) {
 async function save() {
   const current=active.value
   hydrate(await call('post','',form.value))
+  savedDraftId=form.value.id
   active.value=current
   message.success('草稿已保存')
 }
@@ -731,11 +778,16 @@ async function requestReverseApproval() {
 /** 关闭订单编辑器前确认是否丢弃未保存变更。 / Confirm before discarding unsaved changes when closing the order editor. */
 function close() {
   if (dirty.value && !window.confirm('离开后，本次未保存的修改将丢失。确定返回？')) return
+  const savedId= savedDraftId===form.value?.id ? savedDraftId : undefined
+  savedDraftId=undefined
   ++openRequest
   createEntrySession.value=false
   form.value=undefined
   void clearOrderLink()
-  return run(load)
+  return run(async()=>{
+    await load()
+    void listTable.value?.highlightSavedRow?.(savedId)
+  })
 }
 </script>
 
@@ -744,12 +796,15 @@ function close() {
     <template #filters>
       <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" allow-clear placeholder="订单号、客户、PO 或款号" @press-enter="queryList()" /></label>
       <label class="zy-filter-field"><span>订单状态</span><a-select v-model:value="status" allow-clear style="width:130px" :options="Object.entries(statuses).map(([value,label])=>({value,label}))" /></label>
+      <label class="zy-filter-field"><span>品牌</span><a-select v-model:value="brandFilter" allow-clear show-search option-filter-prop="label"
+        :options="brandOptions.map(item => ({ value: item.value, label: item.label + (item.status === '1' ? '（已停用）' : '') }))"
+        placeholder="全部品牌" style="width:160px" @change="queryList" /></label>
     </template>
-    <FoundationTable page-toolbar storage-key="customer_order_list" :server-total="listTotal" :server-page="listPage" :server-page-size="listPageSize" @page-change="changeListPage" :columns="columns" :rows="rows" :loading="busy" :action-width="170">
+    <FoundationTable ref="listTable" page-toolbar storage-key="customer_order_list" :server-total="listTotal" :server-page="listPage" :server-page-size="listPageSize" @page-change="changeListPage" :columns="columns" :rows="rows" :loading="busy" :action-width="170">
       <template #actions>
         <a-button v-if="permissions('add')" type="primary" @click="open()">新增订单</a-button>
         <a-button type="primary" @click="queryList()">查询</a-button>
-        <a-button @click="keyword=''; status=undefined; queryList()">重置</a-button>
+        <a-button @click="keyword=''; status=undefined; brandFilter=undefined; queryList()">重置</a-button>
       </template>
       <template #cell="{column,row}">
         <a-tag v-if="column.key==='status'" :color="row.status==='approved'?'green':row.status==='submitted'?'gold':'default'">{{ statuses[row.status] }}</a-tag>
@@ -855,10 +910,18 @@ function close() {
             <div v-if="!readonly" class="line-batch-actions"><span>已勾选 <strong>{{ selectedLines.length }}</strong> 项<template v-if="selectedLines.length > visibleSelectionCount">（含筛选外 {{ selectedLines.length - visibleSelectionCount }} 项）</template></span><a-button type="link" size="small" :disabled="!selectedLines.length" @click="batchSelection=[]">清空勾选</a-button><a-input-number v-model:value="batchQuantity" :min="1" :max="10000000" :precision="0" placeholder="订购数量" /><a-button :disabled="!selectedLines.length" @click="applyBatchQuantity">设置数量</a-button><a-input-number v-if="canEditPrice" v-model:value="batchUnitPrice" string-mode :min="0" :max="99999999.99" :precision="2" placeholder="加工单价" /><a-button v-if="canEditPrice" :disabled="!selectedLines.length" @click="applyBatchPrice">设置单价</a-button></div>
           </div>
           <div class="order-table">
-            <table><thead><tr><th v-if="!readonly" class="line-check"><a-checkbox :checked="!!filteredLines.length && visibleSelectionCount===filteredLines.length" :indeterminate="visibleSelectionCount>0 && visibleSelectionCount<filteredLines.length" :disabled="!filteredLines.length" aria-label="勾选当前筛选结果" @change="(e:any)=>selectVisible(e.target.checked)" /></th><th>款式</th><th>颜色尺码 / 套装配套</th><th>订购数量</th><th v-if="canViewPrice">加工单价</th><th v-if="canViewPrice">加工金额</th><th v-if="!readonly">操作</th></tr></thead>
+            <table><thead><tr><th v-if="!readonly" class="line-check"><a-checkbox :checked="!!filteredLines.length && visibleSelectionCount===filteredLines.length" :indeterminate="visibleSelectionCount>0 && visibleSelectionCount<filteredLines.length" :disabled="!filteredLines.length" aria-label="勾选当前筛选结果" @change="(e:any)=>selectVisible(e.target.checked)" /></th><th>款式</th><th>品牌</th><th>颜色尺码 / 套装配套</th><th>订购数量</th><th v-if="canViewPrice">加工单价</th><th v-if="canViewPrice">加工金额</th><th v-if="!readonly">操作</th></tr></thead>
               <tbody><tr v-for="line in filteredLines" :key="line.key">
                 <td v-if="!readonly" class="line-check"><a-checkbox :checked="batchSelection.includes(line.key)" :aria-label="'选择' + line.styleName + ' ' + spec(line)" @change="(e:any)=>selectLine(line.key,e.target.checked)" /></td>
                 <td>{{ line.styleName }} <router-link v-if="line.productionMode==='single' && can('rd:style-process:list')" class="style-process-link" :to="{name:'StyleProcessPlanManage',query:{styleId:line.styleId}}">工艺方案</router-link></td>
+                <td class="order-brand-cell">
+                  <span v-if="readonly">{{ line.brandName || legacyStyleBrand(line) || '—' }}</span>
+                  <BrandSelect v-else :value="line.brandId" :snapshot-label="line.brandName" :options="brandOptions"
+                    placeholder="未指定" @update:value="value => changeLineBrand(line,value)" />
+                  <small v-if="legacyStyleBrand(line)" class="order-brand-source">
+                    {{ readonly ? '款式当前品牌' : '款式当前品牌：' + legacyStyleBrand(line) }}
+                  </small>
+                </td>
                 <td>
                   <ul v-if="line.setSpecId && line.configuration?.length" class="set-child-list">
                     <li v-for="child in line.configuration" :key="child.childId">{{ childSpecLabel(child) }} <router-link v-if="can('rd:style-process:list')" class="style-process-link" :to="{name:'StyleProcessPlanManage',query:{styleId:child.childId}}">工艺方案</router-link></li>
@@ -981,6 +1044,8 @@ function close() {
 
 <style scoped>
 .style-process-link { margin-inline-start: 6px; white-space: nowrap }
+.order-brand-cell { min-width:130px }
+.order-brand-source { display:block; margin-top:2px; color:#62728a; font-size:12px }
 .order-associated-trigger { max-width:100%; padding:0; border:0; background:transparent; color:#1e5eff; cursor:pointer; font:inherit; text-align:left; white-space:nowrap; }
 .order-associated-trigger:hover,.order-associated-trigger:focus-visible { color:#1648c5; text-decoration:underline; outline:none; }
 :global(.ant-popover .order-associated-detail) { max-width:440px; max-height:360px; overflow:auto; }

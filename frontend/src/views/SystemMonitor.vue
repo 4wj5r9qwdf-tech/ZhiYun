@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 import { precisionKey, precisionLabels, readPrecision, displayDecimal } from "../utils/decimalDisplay"
 import { computed, reactive, ref, toRef, watch } from 'vue'
 import message from 'ant-design-vue/es/message'
@@ -221,7 +223,7 @@ const componentCodeSaving = ref(false)
 const componentCodeLoaded = ref(false)
 type ProductionCodeRule = { enabled: boolean; prefix: string; digits: number; start: number }
 type ProductionCodeParameter = {
-  kind: 'stage' | 'operation'
+  kind: 'stage' | 'operation' | 'brand'
   name: string
   draft: ProductionCodeRule | null
   saved: ProductionCodeRule | null
@@ -232,14 +234,19 @@ type ProductionCodeParameter = {
 const productionCodeParameters = reactive<ProductionCodeParameter[]>([
   { kind: 'stage', name: '工段', draft: null, saved: null, editing: false, saving: false, error: '' },
   { kind: 'operation', name: '工序', draft: null, saved: null, editing: false, saving: false, error: '' },
+  { kind: 'brand', name: '品牌', draft: null, saved: null, editing: false, saving: false, error: '' },
 ])
 
-/** 两类规则独立加载。读取失败时保留提示，避免使用前端默认值覆盖已生效规则。 */
+function catalogCodeRuleUrl(kind: ProductionCodeParameter['kind']) {
+  return kind === 'brand' ? '/order/brands/code-rule' : '/production/catalog/' + kind + '/code-rule'
+}
+
+/** 各编码规则独立加载。读取失败时保留提示，避免使用前端默认值覆盖已生效规则。 */
 async function loadProductionCodeParameters(request: number) {
   await Promise.all(productionCodeParameters.map(async parameter => {
     if (parameter.editing || parameter.saving) return
     try {
-      const response: any = await api.get('/production/catalog/' + parameter.kind + '/code-rule')
+      const response: any = await api.get(catalogCodeRuleUrl(parameter.kind))
       if (request !== requestId || parameter.editing) return
       if (response.code !== 200 || !response.data) throw new Error(response.msg || '读取规则失败')
       parameter.saved = { ...response.data }
@@ -263,7 +270,7 @@ async function saveProductionCodeParameter(parameter: ProductionCodeParameter) {
   }
   parameter.saving = true
   try {
-    const response: any = await api.post('/production/catalog/' + parameter.kind + '/code-rule', draft)
+    const response: any = await api.post(catalogCodeRuleUrl(parameter.kind), draft)
     if (response.code !== 200) throw new Error(response.msg || '保存规则失败')
     parameter.saved = { ...draft }
     parameter.editing = false
@@ -1141,7 +1148,7 @@ async function saveClient() {
 }
 function changeClientStatus(row: Record<string, any>) {
   const status = String(row.status) === '0' ? '1' : '0'
-  Modal.confirm({ title: status === '0' ? '启用客户端' : '停用客户端', content: `确认${status === '0' ? '启用' : '停用'}客户端“${row.clientKey}”吗？`, okText: '确认', cancelText: '取消', async onOk() {
+  return confirmStatusChange({ title: status === '0' ? '启用客户端' : '停用客户端', content: `确认${status === '0' ? '启用' : '停用'}客户端“${row.clientKey}”吗？`, okText: '确认', cancelText: '取消', async onOk() {
     const result: any = await api.put('/system/client/changeStatus', { clientId: row.clientId, status })
     if (result.code !== 200) throw new Error(result.msg || '修改客户端状态失败')
     message.success('客户端状态已更新')
@@ -1541,12 +1548,12 @@ watch(defaultCategorySetupRevision, () => {
         <template v-else-if="column.key === 'dictionaryAction'"><a-button type="link" size="small" @click="openDictionaryItems(record)">字典数据</a-button><a-button v-if="can('system:dict:edit')" type="link" size="small" @click="editDictionary(record)">编辑</a-button><a-button v-if="can('system:dict:remove')" type="link" danger size="small" @click="removeDictionary(record)">删除</a-button></template>
         <template v-else-if="column.key === 'menuType'"><a-tag>{{ ({M:'目录',C:'菜单',F:'按钮'} as Record<string,string>)[String(text)] || text || '—' }}</a-tag></template>
         <template v-else-if="column.key === 'menuAction'"><a-button v-if="can('system:menu:edit')" type="link" size="small" @click="editMenu(record)">编辑</a-button><a-button v-if="can('system:menu:remove')" type="link" danger size="small" @click="removeMenu(record)">删除</a-button></template>
-        <template v-else-if="column.key === 'clientAction'"><a-button v-if="can('system:client:edit')" type="link" size="small" @click="editClient(record)">编辑</a-button><a-button v-if="can('system:client:edit')" type="link" size="small" @click="changeClientStatus(record)">{{ String(record.status)==='0'?'停用':'启用' }}</a-button><a-button v-if="can('system:client:remove')" type="link" danger size="small" @click="removeClient(record)">删除</a-button></template>
+        <template v-else-if="column.key === 'clientAction'"><a-button v-if="can('system:client:edit')" type="link" size="small" @click="editClient(record)">编辑</a-button><a-button v-if="can('system:client:remove')" type="link" danger size="small" @click="removeClient(record)">删除</a-button></template>
         <template v-else-if="column.key === 'storageAction'"><a-button v-if="can('system:ossConfig:edit')" type="link" size="small" @click="editStorageConfig(record)">编辑</a-button><a-button v-if="can('system:ossConfig:edit') && record.status!=='Y'" type="link" size="small" @click="changeStorageStatus(record)">设为默认</a-button><a-tag v-else-if="record.status==='Y'" color="green">当前默认</a-tag><a-button v-if="can('system:ossConfig:remove')" type="link" danger size="small" @click="removeStorageConfig(record)">删除</a-button></template>
         <a-button v-else-if="column.key === 'auditDetail'" type="link" @click="selected = record">查看</a-button>
         <template v-else-if="column.key === 'status' && ['operlog', 'loginInfo'].includes(kind)"><a-tag :color="String(text) === '0' ? 'green' : 'red'">{{ String(text) === '0' ? '成功' : '失败' }}</a-tag></template>
         <template v-else-if="column.key === 'loginTime' && typeof text === 'number'">{{ new Date(text).toLocaleString('zh-CN') }}</template>
-        <template v-else-if="column.key === 'status' && kind==='clients'"><a-tag :color="String(text)==='0'?'green':'red'">{{ String(text)==='0'?'启用':'停用' }}</a-tag></template>
+        <template v-else-if="column.key === 'status' && kind==='clients'"><StandardStatusAction :checked="String(text)==='0'" :disabled="!can('system:client:edit')" :change-status="() => changeClientStatus(record)" /></template>
         <template v-else-if="column.key === 'status' && kind==='storage-config'"><a-tag :color="text==='Y'?'green':'default'">{{ text==='Y'?'默认':'未启用' }}</a-tag></template>
       </template>
     </a-table>

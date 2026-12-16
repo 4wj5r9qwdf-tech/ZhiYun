@@ -41,7 +41,7 @@ public class CustomerController {
     private final JdbcTemplate jdbc;
     private final org.dromara.web.service.CategoryAccessService categories;
     private static final String CATEGORY_KEY = "sales.customer.defaultCategoryScheme";
-    private static final String SELECT = "SELECT c.*, c.category_id::text AS \"categoryId\", bc.category_name AS \"categoryName\", c.customer_id AS id, u.nick_name AS sales_name, COALESCE(cr.name_zh,c.country_region) AS country_display FROM customer_master c LEFT JOIN base_category bc ON bc.category_id=c.category_id LEFT JOIN sys_user u ON u.user_id=c.sales_representative_id LEFT JOIN sys_country_region cr ON cr.country_code=c.country_region_code ";
+    private static final String SELECT = "SELECT c.*, c.category_id::text AS \"categoryId\", bc.category_name AS \"categoryName\", c.customer_id AS id, u.nick_name AS sales_name, COALESCE(cr.name_zh,c.country_region) AS country_display, (SELECT string_agg(b.name,'、' ORDER BY b.code,b.id) FROM biz_customer_brand r JOIN biz_brand b ON b.id=r.brand_id WHERE r.customer_id=c.customer_id) AS brand_names FROM customer_master c LEFT JOIN base_category bc ON bc.category_id=c.category_id LEFT JOIN sys_user u ON u.user_id=c.sales_representative_id LEFT JOIN sys_country_region cr ON cr.country_code=c.country_region_code ";
 
     /** 分页查询支持客户分类和人员分类权限；未分类客户仅对未受限范围的人员可见。 / Enforce employee category scope for customer list results. */
     @SaCheckPermission("system:customer:list")
@@ -134,6 +134,7 @@ public class CustomerController {
         if(found.isEmpty()) return R.fail("客户不存在");
         Map<String,Object> row=found.get(0);
         if (!customerCategoryAllowed(number(row.get("category_id")))) return R.fail("客户不存在或当前人员无权查看");
+        row.put("brandIds",jdbc.queryForList("SELECT brand_id::text FROM biz_customer_brand WHERE customer_id=? ORDER BY brand_id",String.class,id));
         row.put("contacts",jdbc.queryForList("SELECT * FROM customer_contact WHERE customer_id=? ORDER BY contact_id",id));
         row.put("addresses",jdbc.queryForList("""
             SELECT a.*,a.administrative_region_id::text AS administrative_region_id,
@@ -354,6 +355,19 @@ public class CustomerController {
             }
         }
         if (!customerCategoryAllowed(categoryId)) return R.fail("当前人员没有可用客户分类权限；请选择授权分类后再保存");
+        // 老接口省略品牌字段时保留原关联。只校验新增项，已有停用品牌可保留或移除。
+        var brandIds = new java.util.TreeSet<Long>();
+        if (b.containsKey("brandIds")) {
+            if (!(b.get("brandIds") instanceof List<?> values)) return R.fail("经营品牌必须是编号列表");
+            for (Object value : values) {
+                Long brandId = BrandReference.id(value);
+                if (brandId == null) return R.fail("经营品牌编号无效");
+                brandIds.add(brandId);
+            }
+            var oldBrands = id == null ? List.<Long>of() : jdbc.queryForList(
+                "SELECT brand_id FROM biz_customer_brand WHERE customer_id=?",Long.class,id);
+            for (Long brandId : brandIds) if (!oldBrands.contains(brandId)) BrandReference.active(jdbc,brandId);
+        }
         if(id==null) id=jdbc.queryForObject("INSERT INTO customer_master(customer_name,customer_short_name,unified_social_credit_code,country_region,country_region_code,sales_representative_id,remark,create_by) VALUES (?,?,?,?,?,?,?,?) RETURNING customer_id",Long.class,name,shortName,credit,customerCountry.name(),customerCountry.code(),sales,remark,user);
         else if(jdbc.update("UPDATE customer_master SET customer_name=?,customer_short_name=?,unified_social_credit_code=?,country_region=?,country_region_code=?,sales_representative_id=?,remark=?,update_by=?,update_time=now() WHERE customer_id=?",name,shortName,credit,customerCountry.name(),customerCountry.code(),sales,remark,user,id)==0) return R.fail("客户不存在");
         // 档案子项按客户整组保存；下游单据必须保存开单时快照，不能依赖这些可变档案行。
@@ -368,6 +382,12 @@ public class CustomerController {
         }
         jdbc.update("DELETE FROM sys_tag_relation WHERE module_key='customer_master' AND record_id=?",id);
         for(Long tag:tags) jdbc.update("INSERT INTO sys_tag_relation(module_key,record_id,tag_id,create_by) VALUES ('customer_master',?,?,?)",id,tag,user);
+        if (b.containsKey("brandIds")) {
+            jdbc.update("DELETE FROM biz_customer_brand WHERE customer_id=? AND NOT (brand_id=ANY(?::bigint[]))",
+                id,"{"+String.join(",",brandIds.stream().map(String::valueOf).toList())+"}");
+            for (Long brandId : brandIds) jdbc.update(
+                "INSERT INTO biz_customer_brand(customer_id,brand_id) VALUES (?,?) ON CONFLICT DO NOTHING",id,brandId);
+        }
         recordAudit(previous.isEmpty() ? "新增客户" : "修改客户",id,name,before,auditMaster(id));
         return R.ok(id);
     }
@@ -471,6 +491,10 @@ public class CustomerController {
                    category_id::text AS "客户分类编号"
             FROM customer_master WHERE customer_id=?
             """,id);
+        snapshot.put("经营品牌",jdbc.queryForList("""
+            SELECT b.name||' / ID '||b.id FROM biz_customer_brand r JOIN biz_brand b ON b.id=r.brand_id
+            WHERE r.customer_id=? ORDER BY b.id
+            """,String.class,id));
         snapshot.put("联系人",jdbc.queryForList("""
             SELECT contact_name,contact_title,contact_role,is_primary,
                    phone_number AS phone,

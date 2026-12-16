@@ -83,7 +83,7 @@ public class StyleBomController {
         var sql = new StringBuilder("""
             SELECT s.style_id::text AS id,s.internal_code AS "styleCode",s.style_name AS name,
                    s.production_mode AS "productionMode",s.status,s.category_id::text AS "categoryId",c.category_name AS "categoryName",
-                   cu.customer_name AS "customerName"
+                   cu.customer_name AS "customerName",s.brand_id::text AS "brandId"
             FROM rd_style s LEFT JOIN base_category c ON c.category_id=s.category_id
             LEFT JOIN customer_master cu ON cu.customer_id=s.customer_id WHERE
             """);

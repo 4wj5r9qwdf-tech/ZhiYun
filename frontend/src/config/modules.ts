@@ -96,6 +96,7 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'system_unit', title: '计量单位', desc: '全局单位档案与固定换算', icon: 'ColumnWidthOutlined', route: 'UnitManage', module: 'system', perm: 'system:unit:list' },
   { key: 'system_category', title: '分类管理', desc: '按业务体系维护多级分类', icon: 'ApartmentOutlined', route: 'CategoryManage', module: 'system', perm: 'system:category:list' },
   { key: 'system_country_region', title: '国家/地区', desc: '维护国家和地区基础资料', icon: 'GlobalOutlined', route: 'CountryRegionManage', module: 'system', perm: 'system:country:list' },
+  { key: 'brands', title: '品牌档案', desc: '品牌及客户经营关系', icon: 'TagsOutlined', route: 'BrandManage', module: 'system', perm: 'system:brand:list' },
   { key: 'customer_orders', title: '客户订单', desc: '客户 PO、配码、交期和物料需求', icon: 'FileTextOutlined', route: 'CustomerOrderManage', module: 'order', perm: 'order:customer-order:list' },
   { key: 'material_demand_plans', title: '物料需求计划', desc: '按客户订单或投产计划算料，调整需求并提交审批', icon: 'FileSearchOutlined', route: 'MaterialDemandPlanManage', module: 'order', perm: 'order:material-demand-plan:list' },
   { key: 'customer_master', title: '客户档案', desc: '客户主档/联系人/地址', icon: 'TeamOutlined', route: 'CustomerManage', module: 'order', perm: 'system:customer:list' },

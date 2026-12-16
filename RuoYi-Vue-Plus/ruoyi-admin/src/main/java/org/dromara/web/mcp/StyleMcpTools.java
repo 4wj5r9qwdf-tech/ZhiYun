@@ -1,7 +1,7 @@
 /*
  * 文件用途：向受控智能体暴露织云 ERP 的款式档案 MCP 工具能力。
  * 文件版本：1.0.0
- * 功能目的：向受控智能体暴露织云 ERP 的款式档案 MCP 工具能力。
+ * 功能目的：向受控智能体暴露款式档案和单款尺寸规格的 MCP 工具能力。
  * 设计思路：工具契约以显式权限、输入白名单、当前用户身份和数据范围为边界，复用既有业务实现。
  * 实现方法：解析参数、校验身份权限和格式、调用业务层并按最小必要字段返回结构化结果。
  * 关键约束：不得扩大员工数据范围或返回非必要敏感信息。
@@ -11,8 +11,8 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：JY
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-21
- * 修改标记：ZY-ERP-20261121-款式 MCP 输入契约；校验标量白名单、嵌套集合和生产模式适用字段
+ * 最近修改时间：2026-12-16
+ * 修改标记：单款尺寸规格查询和递归输入契约
  * 最近测试时间：2026-11-21
  * 测试人员：Codex（智能体）
  * 测试状态：通过（MCP 通用工具契约 9 项、款式输入契约 5 项）
@@ -35,6 +35,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
+import java.math.BigDecimal;
 
 /** 款式 MCP 复用控制器的分类授权、事务与业务审计。 / Reuse style authorization, transactions and audit. */
 @Component
@@ -72,7 +73,7 @@ public class StyleMcpTools {
     }
     /** 读取款式主档、套装子款及已配置规格。 / Read style data, set members and configured specifications. */
 
-    @McpTool(name = "style_configuration", description = "查询款式颜色、尺码和套装子款，受人员分类权限约束，需要 rd:style:list 权限")
+    @McpTool(name = "style_configuration", description = "查询款式颜色、可用尺码、单款尺寸规格及套装子款，受人员分类权限约束，需要 rd:style:list 权限")
     public R<?> configuration(@McpToolParam(description = "款式ID，十进制字符串") String id) {
         requireList();
         return controller.configuration(McpInputValidator.requirePositiveId(id, "款式ID"));
@@ -86,7 +87,7 @@ public class StyleMcpTools {
     }
     /** 通过 MCP 创建款式并保留服务端分类与字段校验。 / Create a style through MCP while retaining server-side authorization and validation. */
 
-    @McpTool(name = "style_create", description = "新增单款或套装；MCP适配器递归校验ID字符串、对象字段与数组元素；调用前向员工展示本次主档、生产方式、规格、子款和附件/主图及关联影响，并取得本次明确确认；需要 rd:style:list 与 rd:style:add 权限")
+    @McpTool(name = "style_create", description = "新增单款或套装，单款可填写 measurements 尺寸规格；调用前展示主档、尺寸规格、子款、附件及关联影响并取得本次明确确认；需要 rd:style:list 与 rd:style:add 权限")
     public R<?> create(@McpToolParam(description = "款式字段对象：styleCode、name、categoryId必填；其余字段、嵌套对象和空值语义见款式档案API字段矩阵") Map<String, Object> body) {
         requireList();
         StpUtil.checkPermission("rd:style:add");
@@ -94,7 +95,7 @@ public class StyleMcpTools {
     }
     /** 通过 MCP 更新款式并保留审计及关联校验。 / Update a style through MCP with auditing and reference validation. */
 
-    @McpTool(name = "style_update", description = "完整替换款式标量字段并按提供的关联集合维护规格；省略关联集合保留现值，空数组清除相应集合；调用前展示款号/名称、所有标量字段变化、关联最终集合及被移除项影响并取得本次明确确认；需要 rd:style:list 与 rd:style:edit 权限")
+    @McpTool(name = "style_update", description = "完整替换款式标量并按提供的关联维护规格；measurements 是单款尺寸表的完整最终对象，省略或null保留；points空数组清空；调用前展示变化和影响并取得本次明确确认；需要 rd:style:list 与 rd:style:edit 权限")
     public R<?> update(@McpToolParam(description = "款式ID，十进制字符串") String id,
                        @McpToolParam(description = "完整款式资料：必须包含styleCode、name、customerId、categoryId、season、description、coverOssId、remark、productionMode、sameHanger；关联集合可省略表示保留。所有嵌套ID使用十进制字符串，字段表见款式档案API") Map<String, Object> body) {
         requireList();
@@ -123,7 +124,7 @@ public class StyleMcpTools {
     /** 递归校验款式 Map 与全部嵌套 Map/数组，确保每个 bigint 先以字符串验证再解析为 DTO Long。 / Recursively validate style maps and string IDs before DTO conversion. */
     Map<String, Object> styleBody(Map<String, Object> body, boolean creating) {
         if (body == null) throw new org.dromara.common.core.exception.ServiceException("款式字段对象不能为空");
-        Set<String> fields = Set.of("styleCode", "name", "customerId", "categoryId", "season", "description", "coverOssId", "remark", "tagIds", "productionMode", "sameHanger", "members", "colorIds", "sizeIds", "excludedPairs", "attachments", "setSpecs");
+        Set<String> fields = Set.of("styleCode", "name", "customerId", "categoryId", "season", "description", "coverOssId", "remark", "tagIds", "productionMode", "sameHanger", "members", "colorIds", "sizeIds", "excludedPairs", "attachments", "setSpecs", "measurements", "brandId");
         for (String key : body.keySet()) if (!fields.contains(key)) throw new org.dromara.common.core.exception.ServiceException("不支持的款式字段：" + key);
         Set<String> required = creating
             ? Set.of("styleCode", "name", "categoryId")
@@ -137,6 +138,8 @@ public class StyleMcpTools {
         validateText(body, "remark", false, 500);
         validateId(body, "categoryId", true);
         validateId(body, "customerId", false);
+        // 空字符串是明确清除品牌；省略或 null 保留原关联，其他输入使用标准十进制主键。
+        if (!"".equals(body.get("brandId"))) validateId(body, "brandId", false);
         validateId(body, "coverOssId", false);
         if (body.containsKey("productionMode") && body.get("productionMode") != null
             && (!(body.get("productionMode") instanceof String mode) || !Set.of("single", "combined", "separate").contains(mode))) {
@@ -152,6 +155,7 @@ public class StyleMcpTools {
         validateMembers(body.get("members"));
         validateAttachments(body.get("attachments"));
         validateSetSpecs(body.get("setSpecs"));
+        validateMeasurements(body.get("measurements"));
 
         boolean anySpec = body.get("colorIds") != null || body.get("sizeIds") != null || body.get("excludedPairs") != null;
         if (anySpec && (body.get("colorIds") == null || body.get("sizeIds") == null || body.get("excludedPairs") == null)) {
@@ -160,7 +164,61 @@ public class StyleMcpTools {
         if (anySpec && body.get("productionMode") instanceof String mode && !"single".equals(mode)) {
             throw new org.dromara.common.core.exception.ServiceException("合并或分开生产套装不能提交单款颜色、尺码和排除组合字段");
         }
+        if (body.get("measurements") != null && body.get("productionMode") instanceof String mode && !"single".equals(mode)) {
+            throw new org.dromara.common.core.exception.ServiceException("尺寸规格请在单款或子款档案维护");
+        }
         return new LinkedHashMap<>(body);
+    }
+
+    /** 验证尺寸表的 JSON 类型和嵌套字段，具体尺码及图片归属由款式保存事务复核。 */
+    private void validateMeasurements(Object raw) {
+        if (raw == null) return;
+        var doc = object(raw, "measurements", Set.of("unit", "points"), Set.of("points"));
+        if (doc.get("unit") != null && (!(doc.get("unit") instanceof String unit) || !Set.of("cm", "mm", "in").contains(unit))) {
+            throw new org.dromara.common.core.exception.ServiceException("measurements.unit无效");
+        }
+        if (!(doc.get("points") instanceof List<?> points) || points.size() > 100) {
+            throw new org.dromara.common.core.exception.ServiceException("measurements.points必须是最多100项的数组");
+        }
+        Set<String> pointIds = new HashSet<>();
+        for (Object item : points) {
+            var point = object(item, "测量部位", Set.of("id", "name", "method", "minusTolerance", "plusTolerance", "illustrationOssId", "values"), Set.of("id", "name"));
+            if (!(point.get("id") instanceof String id) || !id.matches("[A-Za-z0-9_-]{1,64}") || !pointIds.add(id)) {
+                throw new org.dromara.common.core.exception.ServiceException("测量部位标识无效或重复");
+            }
+            validateText(point, "name", true, 80);
+            validateText(point, "method", false, 500);
+            validateId(point, "illustrationOssId", false);
+            validateMeasurementNumber(point, "minusTolerance", false);
+            validateMeasurementNumber(point, "plusTolerance", false);
+            Object rawValues = point.get("values");
+            if (rawValues == null) continue;
+            if (!(rawValues instanceof List<?> values) || values.size() > 100) {
+                throw new org.dromara.common.core.exception.ServiceException("尺码尺寸必须是最多100项的数组");
+            }
+            Set<Long> sizes = new HashSet<>();
+            for (Object value : values) {
+                var cell = object(value, "尺码尺寸", Set.of("sizeId", "standard", "minusTolerance", "plusTolerance"), Set.of("sizeId"));
+                Long sizeId = McpInputValidator.requirePositiveId(cell.get("sizeId"), "sizeId");
+                if (!sizes.add(sizeId)) throw new org.dromara.common.core.exception.ServiceException("同一测量部位的尺码不能重复");
+                validateMeasurementNumber(cell, "standard", true);
+                validateMeasurementNumber(cell, "minusTolerance", false);
+                validateMeasurementNumber(cell, "plusTolerance", false);
+            }
+        }
+    }
+
+    private void validateMeasurementNumber(Map<String, Object> body, String key, boolean positive) {
+        Object raw = body.get(key);
+        if (raw == null) return;
+        if (!(raw instanceof Number)) throw new org.dromara.common.core.exception.ServiceException(key + "必须是JSON数字或null");
+        try {
+            var number = new BigDecimal(raw.toString()).stripTrailingZeros();
+            if (number.signum() < 0 || (positive && number.signum() == 0) || number.scale() > 4
+                || number.compareTo(BigDecimal.valueOf(99999)) > 0) throw new NumberFormatException();
+        } catch (NumberFormatException ex) {
+            throw new org.dromara.common.core.exception.ServiceException(key + "超出允许范围或小数位数");
+        }
     }
 
     /** 校验字符串字段，不把数字、布尔或嵌套 JSON 隐式转为文本。 / Validate text values without coercing other JSON types. */

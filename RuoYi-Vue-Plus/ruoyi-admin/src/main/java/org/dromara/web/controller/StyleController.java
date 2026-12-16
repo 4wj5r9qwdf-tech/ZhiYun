@@ -1,9 +1,9 @@
 /*
  * 文件用途：为织云 ERP 的款式档案接口提供服务端 HTTP 接口。
  * 文件版本：1.0.0
- * 功能目的：为织云 ERP 的款式档案接口提供服务端 HTTP 接口。
+ * 功能目的：维护款式档案及单款当前的尺寸规格。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
- * 实现方法：校验参数和权限范围后调用服务/持久层，并通过项目统一响应返回。
+ * 实现方法：在档案事务中先保存可用尺码和私有附件，再校验尺寸规格引用并写入审计。
  * 关键约束：接口权限、数据范围、异常和审计须与 API 契约一致。
  * 依赖与引用：Docs/API/API文档.md；Docs/规范/开发规范.md；Docs/项目记录/功能实现状态.md
  * 初始开发人员：JY（织云项目自研内容）
@@ -11,8 +11,8 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-07
- * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
+ * 最近修改时间：2026-12-16
+ * 修改标记：单款档案尺寸规格
  * 最近测试时间：2026-12-07
  * 测试人员：Codex（智能体）
  * 测试状态：后端定向测试及打包通过
@@ -24,12 +24,14 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.domain.R;
 import org.dromara.common.core.exception.ServiceException;
+import org.dromara.common.json.utils.JsonUtils;
 import org.dromara.common.log.annotation.Log;
 import org.dromara.common.log.enums.BusinessType;
 import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.system.controller.system.BusinessAudit;
 import org.dromara.system.domain.DefaultCategoryScheme;
 import org.dromara.web.service.CategoryAccessService;
+import org.dromara.web.service.StyleMeasurements;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.MediaType;
@@ -54,6 +56,7 @@ public class StyleController {
     private static final String SELECT = """
         SELECT s.style_id::text AS id,s.internal_code AS "styleCode",
                s.style_name AS name,s.customer_id::text AS "customerId",c.customer_name AS "customerName",
+               s.brand_id::text AS "brandId",brand.name AS "brandName",
                s.category_id::text AS "categoryId",b.category_name AS "categoryName",s.season,s.description,
                s.cover_oss_id::text AS "coverOssId",s.status,s.remark,s.production_mode AS "productionMode",s.same_hanger AS "sameHanger",s.create_time AS "createTime",s.update_time AS "updateTime",
                (SELECT u.nick_name FROM sys_user u WHERE u.user_id=s.create_by) AS "creatorName",
@@ -61,6 +64,7 @@ public class StyleController {
                ARRAY(SELECT r.tag_id::text FROM sys_tag_relation r
                      WHERE r.module_key='rd_style' AND r.record_id=s.style_id ORDER BY r.tag_id) AS "tagIds"
         FROM rd_style s LEFT JOIN customer_master c ON c.customer_id=s.customer_id
+        LEFT JOIN biz_brand brand ON brand.id=s.brand_id
         JOIN base_category b ON b.category_id=s.category_id WHERE
         """;
     private final JdbcTemplate jdbc;
@@ -111,12 +115,13 @@ public class StyleController {
     /** 套装组成的展示与写入均检查每个子款的分类权限。 / Enforce each child style's category grant for both set display and updates. */
     @GetMapping("/{id}/configuration")
     public R<Map<String,Object>> configuration(@PathVariable Long id) {
-        current(id, false);
+        var style = current(id, false);
         var members = members(id, true);
         boolean restricted = members.size() != members(id, false).size();
         return R.ok(Map.of("members", members, "restricted", restricted,
             "setSpecs", restricted ? List.of() : setSpecs(id),
-            "colorIds", specIds(id, COLOR), "sizeIds", specIds(id, SIZE), "excludedPairs", exclusions(id)));
+            "colorIds", specIds(id, COLOR), "sizeIds", specIds(id, SIZE), "excludedPairs", exclusions(id),
+            "measurements", "single".equals(style.get("productionMode")) ? measurements(id) : StyleMeasurements.empty()));
     }
     /** 返回当前人员可访问的款式分类选项，保留导航所需祖先节点。 / Return caller-authorized style categories with ancestors needed for navigation. */
 
@@ -323,7 +328,16 @@ public class StyleController {
     public record StyleInput(String styleCode, String name, Long customerId, Long categoryId,
                              String season, String description, Long coverOssId, String remark, List<Long> tagIds,
                              String productionMode, Boolean sameHanger, List<Member> members,
-                             List<Long> colorIds, List<Long> sizeIds, List<SpecPair> excludedPairs, List<AttachmentInput> attachments, List<SetSpec> setSpecs) {}
+                             List<Long> colorIds, List<Long> sizeIds, List<SpecPair> excludedPairs, List<AttachmentInput> attachments,
+                             List<SetSpec> setSpecs, StyleMeasurements.Document measurements, String brandId) {
+        public StyleInput(String styleCode, String name, Long customerId, Long categoryId, String season, String description,
+                          Long coverOssId, String remark, List<Long> tagIds, String productionMode, Boolean sameHanger,
+                          List<Member> members, List<Long> colorIds, List<Long> sizeIds, List<SpecPair> excludedPairs,
+                          List<AttachmentInput> attachments, List<SetSpec> setSpecs, StyleMeasurements.Document measurements) {
+            this(styleCode,name,customerId,categoryId,season,description,coverOssId,remark,tagIds,productionMode,sameHanger,
+                members,colorIds,sizeIds,excludedPairs,attachments,setSpecs,measurements,null);
+        }
+    }
     public record SetSpec(Long id, String colorName, String sizeName, String remark, List<SetSpecItem> items) {}
     public record SetSpecItem(Long childId, Long colorId, Long sizeId) {}
     public record Member(Long childId, String roleName, Integer quantity) {}
@@ -401,9 +415,19 @@ public class StyleController {
         } catch (DuplicateKeyException e) {
             throw new ServiceException("款号已存在，或主图已被其他款式使用");
         }
+        // 缺省字段兼容旧客户端，空字符串由新页面用于明确清除已有品牌。
+        if (input.brandId() != null) {
+            Long nextBrand = BrandReference.id(input.brandId());
+            if (!Objects.equals(nextBrand,BrandReference.id(before.get("brandId")))) {
+                if (nextBrand != null) BrandReference.active(jdbc,nextBrand);
+                jdbc.update("UPDATE rd_style SET brand_id=? WHERE style_id=?",nextBrand,savedId);
+            }
+        }
         saveConfiguration(savedId, mode, input);
         saveSetSpecs(savedId, mode, input.setSpecs());
         saveAttachments(savedId, input.attachments(), user, id(before.get("coverOssId")));
+        saveMeasurements(savedId, mode, input.measurements(),
+            (StyleMeasurements.Document)beforeConfig.getOrDefault("尺寸规格", StyleMeasurements.empty()));
         if (tags != null) {
             jdbc.update("DELETE FROM sys_tag_relation WHERE module_key=? AND record_id=?", TAG_FEATURE, savedId);
             for (Long tagId : tags) {
@@ -570,7 +594,35 @@ public class StyleController {
     private Map<String,Object> configurationAudit(Long id) {
         if (id == null) return Map.of();
         return Map.of("套装规格",setSpecs(id),"套装组成",members(id,false),"可用颜色ID",specIds(id,COLOR),
-            "可用尺码ID",specIds(id,SIZE),"排除的颜色尺码组合",exclusions(id),"款式标签",tagOptions(id),"款式附件",attachmentRows(id));
+            "可用尺码ID",specIds(id,SIZE),"排除的颜色尺码组合",exclusions(id),"款式标签",tagOptions(id),"款式附件",attachmentRows(id),
+            "尺寸规格",measurements(id));
+    }
+
+    private StyleMeasurements.Document measurements(Long styleId) {
+        String json = jdbc.queryForObject("SELECT measurements::text FROM rd_style WHERE style_id=?", String.class, styleId);
+        return JsonUtils.parseObject(json, StyleMeasurements.Document.class);
+    }
+
+    private void saveMeasurements(Long styleId, String mode, StyleMeasurements.Document input, StyleMeasurements.Document previous) {
+        StyleMeasurements.Document next;
+        if ("single".equals(mode)) {
+            if (input == null && previous.points().isEmpty()) return;
+            var sizes = Set.copyOf(specIds(styleId, SIZE));
+            // 示意图必须属于本款最终关联的私有图片。上传者权限不能代替款式附件归属。
+            var images = Set.copyOf(jdbc.queryForList("""
+                SELECT a.oss_id::text FROM rd_style_attachment a JOIN sys_oss o ON o.oss_id=a.oss_id
+                WHERE a.style_id=? AND o.service='minio-private' AND starts_with(o.file_name,?)
+                    AND lower(o.original_name) ~ '[.](png|jpg|jpeg)$'
+                """, String.class, styleId, STYLE_COVER_PREFIX));
+            next = input == null ? StyleMeasurements.retainReferences(previous, sizes, images)
+                : StyleMeasurements.validate(input, sizes, images);
+        } else {
+            if (input != null) throw new ServiceException("请到单款或各子款档案维护尺寸规格");
+            next = StyleMeasurements.empty();
+        }
+        if (!next.equals(previous)) {
+            jdbc.update("UPDATE rd_style SET measurements=?::jsonb WHERE style_id=?", JsonUtils.toJsonString(next), styleId);
+        }
     }
 
     /** 同一事务更新主档和组成或规格；异常时一并回滚。 / Persist master data and related composition or specifications atomically; roll back on failure. */
@@ -718,6 +770,8 @@ public class StyleController {
             "season","description","coverOssId","status","remark"};
         String[] labels = {"款号","款式名称","客户ID","客户","分类ID","款式分类","季节","款式说明","主图文件","状态","备注"};
         for (int i=0;i<keys.length;i++) fields.put(labels[i],row.get(keys[i]));
+        fields.put("品牌ID",row.get("brandId"));
+        fields.put("品牌",row.get("brandName"));
         fields.put("款式标签ID",row.get("tagIds"));
         fields.put("生产模式",row.get("productionMode"));
         fields.put("要求同架生产",row.get("sameHanger"));

@@ -55,7 +55,11 @@ public class CustomerOrderController {
 
     /** 一行款式或子款的颜色尺码数量及供料/加工单价，key 用于 PO 内关联交付分配。 / One style or set-component color-size line; its UUID links delivery allocations. */
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
-    public record Line(UUID key, Long styleId, Long colorId, Long sizeId, Long setSpecId, Integer quantity, String supply, BigDecimal unitPrice) {}
+    public record Line(UUID key, Long styleId, Long colorId, Long sizeId, Long setSpecId, Integer quantity, String supply, BigDecimal unitPrice, String brandId) {
+        public Line(UUID key, Long styleId, Long colorId, Long sizeId, Long setSpecId, Integer quantity, String supply, BigDecimal unitPrice) {
+            this(key,styleId,colorId,sizeId,setSpecId,quantity,supply,unitPrice,null);
+        }
+    }
     /** 一次分批交付安排；allocations 按订单行 UUID 记录本次交付数量。 / One partial-delivery schedule with quantities keyed by order-line UUID. */
     public record Delivery(LocalDate date, String destination, Map<UUID,Integer> allocations, Place destinationRegion) {}
     /** 一个 PO 的日期、交期、生产下线日、供料覆盖及款式明细。 / One purchase order with schedule, supply override, and style lines. */
@@ -111,10 +115,20 @@ public class CustomerOrderController {
         catch (NumberFormatException e) { return 0; }
     }
 
-    /** 用订单权限查询单款与套装有效规格。 / Resolve valid single-style and set specifications within order permissions. */
+    /** 查询单款和套装的有效规格，通过款式范围校验后，同时返回当前启用的默认品牌。 */
     @GetMapping("/styles/{id}")
     public R<Map<String,Object>> style(@PathVariable Long id) {
-        return boms.context(id);
+        var context = boms.context(id);
+        if (context.getData() == null) return context;
+        var data = new LinkedHashMap<>(context.getData());
+        // 选款时读取最新关联，录单页的品牌候选请求未完成也能立即显示默认值。
+        var brands = jdbc.queryForList("""
+            SELECT b.id::text AS value,b.name AS label
+            FROM rd_style s JOIN biz_brand b ON b.id=s.brand_id AND b.status='0'
+            WHERE s.style_id=?
+            """, id);
+        data.put("defaultBrand", brands.isEmpty() ? null : brands.getFirst());
+        return R.ok(data);
     }
 
     /** 建议单号可由用户编辑。 / Return an editable order-number suggestion; persistence performs the authoritative uniqueness check. */
@@ -158,11 +172,14 @@ public class CustomerOrderController {
     public R<Map<String,Object>> list(@RequestParam(defaultValue="") String keyword,
                                       @RequestParam(defaultValue="") String status,
                                       @RequestParam(defaultValue="1") int pageNum,
-                                      @RequestParam(defaultValue="20") int pageSize) {
+                                      @RequestParam(defaultValue="20") int pageSize,
+                                      @RequestParam(required=false) String brandId) {
         int size = Math.clamp(pageSize, 1, 100);
         Long user = LoginHelper.getUserId();
         String filter = """
             WHERE (created_by=? OR sales_id=? OR follower_id=? OR ?)
+              AND (?::text IS NULL OR document @> jsonb_build_object('pos',jsonb_build_array(
+                jsonb_build_object('lines',jsonb_build_array(jsonb_build_object('brandId',?::text))))))
               AND (?='' OR status=?) AND (order_no ILIKE ? OR COALESCE(document->>'customerName','') ILIKE ? OR EXISTS (
                 SELECT 1 FROM jsonb_array_elements(COALESCE(document->'pos','[]'::jsonb)) p WHERE COALESCE(p->>'number','') ILIKE ?
               ) OR EXISTS (
@@ -172,7 +189,9 @@ public class CustomerOrderController {
               ))
             """;
         String pattern = "%" + keyword + "%";
-        Object[] args = {user, user, user, reviewer(), status, status, pattern, pattern, pattern, pattern, pattern};
+        var brand = BrandReference.id(brandId);
+        var brandKey = brand == null ? null : brand.toString();
+        Object[] args = {user, user, user, reviewer(), brandKey, brandKey, status, status, pattern, pattern, pattern, pattern, pattern};
         // 总数和当前页复用筛选及人员范围，避免分页器统计不可见订单。
         // Apply identical filters and employee scope to totals and rows so pagination reveals no hidden orders.
         // Apply the same filters and employee scope to the total and the page.
@@ -182,7 +201,7 @@ public class CustomerOrderController {
         pageArgs.add((Math.max(1L, pageNum) - 1) * size);
         var rows = jdbc.queryForList(SELECT + filter + " ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?", pageArgs.toArray())
             .stream().map(this::decode).toList();
-        enrichListDisplayNames(rows);
+        enrichOrderDisplayNames(rows,false);
         var newest=new HashMap<String,String>();
         for (var bom : jdbc.queryForList("SELECT DISTINCT ON (style_id) style_id::text AS style, id::text AS id FROM rd_style_bom WHERE status='released' ORDER BY style_id, version DESC")) newest.put(bom.get("style").toString(),bom.get("id").toString());
         for (var row : rows) row.put("demandState",demandState(row,newest));
@@ -214,7 +233,7 @@ public class CustomerOrderController {
     public R<Map<String,Object>> detail(@PathVariable Long id) {
         var result = load(id,false);
         // 详情仅调整返回给页面的名称，订单持久化快照和业务版本保持原样。
-        enrichListDisplayNames(List.of(result.getData()));
+        enrichOrderDisplayNames(List.of(result.getData()),true);
         CustomerOrderPriceAccess.filter(result.getData());
         return result;
     }
@@ -238,8 +257,8 @@ public class CustomerOrderController {
         return row;
     }
 
-    /** 批量解析订单显示名称；款式名称取当前档案，其余历史规格名称仅在快照缺失时补齐。 */
-    private void enrichListDisplayNames(List<Map<String,Object>> rows) {
+    /** 批量解析订单显示名称；品牌字段接入前的明细仅在详情中附加当前款式品牌供核对。 */
+    private void enrichOrderDisplayNames(List<Map<String,Object>> rows, boolean includeLegacyBrand) {
         var colorIds=new LinkedHashSet<Long>();
         var sizeIds=new LinkedHashSet<Long>();
         var setSpecIds=new LinkedHashSet<Long>();
@@ -253,6 +272,7 @@ public class CustomerOrderController {
         for (var setSpec : displayRows("SELECT id::text AS id,color_name AS colorName,size_name AS sizeName FROM rd_style_set_spec WHERE id IN (%s)",setSpecIds))
             setSpecs.put(Objects.toString(setSpec.get("id"),""),setSpec);
 
+        var legacyBrandLines=new ArrayList<Map<String,Object>>();
         for (var row : rows) {
             var document=mutableMap(row.get("document"));
             if (document==null || !(document.get("pos") instanceof List<?> posList)) continue;
@@ -262,6 +282,10 @@ public class CustomerOrderController {
                 for (Object lineValue : lines) {
                     var line=mutableMap(lineValue);
                     if (line==null) continue;
+                    // 兼容此前清除品牌后只清掉 ID 的订单快照，避免列表和详情仍显示旧品牌。
+                    if (line.get("brandName")!=null && textId(line.get("brandId")).isBlank()) line.put("brandName",null);
+                    // 已保存的空值代表留空，只有从未存过品牌字段的历史行需要当前档案参考。
+                    if (includeLegacyBrand && !line.containsKey("brandId")) legacyBrandLines.add(line);
                     replaceStyleDisplayLabel(line,"styleName",childStyles,line.get("styleId"));
                     fillDisplayLabel(line,"colorName",colorNames,line.get("colorId"));
                     fillDisplayLabel(line,"sizeName",sizeNames,line.get("sizeId"));
@@ -280,6 +304,15 @@ public class CustomerOrderController {
                 }
             }
         }
+        var legacyStyleIds=new LinkedHashSet<Long>();
+        for (var line : legacyBrandLines) addDisplayId(legacyStyleIds,line.get("styleId"));
+        var currentBrandNames=displayLabels("""
+            SELECT s.style_id::text AS id,b.name AS label
+            FROM rd_style s JOIN biz_brand b ON b.id=s.brand_id AND b.status='0'
+            WHERE s.style_id IN (%s)
+            """,legacyStyleIds);
+        // 参考名称使用独立字段，订单品牌筛选、列表汇总及写入继续使用订单快照。
+        for (var line : legacyBrandLines) fillDisplayLabel(line,"currentStyleBrandName",currentBrandNames,line.get("styleId"));
     }
 
     /** 收集一个订单 JSON 中要解析的颜色、尺码、套装规格和子款主键。 / Collect reference IDs from a saved order snapshot for batched label lookup. */
@@ -397,7 +430,7 @@ public class CustomerOrderController {
         var pos = input.pos()==null ? List.<Po>of() : input.pos();
         document.put("sources",input.sources()==null?Map.of():input.sources());
         // 基础资料编辑仅保留旧单价；价格增删改必须拥有专门权限。
-        var savedPos=validate(CustomerOrderPriceAccess.preserve(pos,before,StpUtil.hasPermission(CustomerOrderPriceAccess.EDIT) && StpUtil.hasPermission(CustomerOrderPriceAccess.VIEW)),input.customerId(),input.id(),false);
+        var savedPos=validate(CustomerOrderPriceAccess.preserve(pos,before,StpUtil.hasPermission(CustomerOrderPriceAccess.EDIT) && StpUtil.hasPermission(CustomerOrderPriceAccess.VIEW)),input.customerId(),input.id(),false,before);
         applyDestinationSnapshots(savedPos,oldDocument);
         document.put("pos",savedPos);
         String number = clean(input.orderNo());
@@ -513,7 +546,18 @@ public class CustomerOrderController {
     private String clean(String value) { return value==null ? "" : value.trim(); }
 
     /** 校验 PO 去重、规格有效性及交付分配，按 PO 保留款式和套装配套快照。 / Validate PO uniqueness, specifications and delivery allocations while preserving each PO pairing snapshot. */
-    private List<Map<String,Object>> validate(List<Po> pos,Long customer,Long order,boolean submit) {
+    private List<Map<String,Object>> validate(List<Po> pos,Long customer,Long order,boolean submit,Map<String,Object> before) {
+        // 明细主键和款式同时匹配才沿用历史快照，换款或新行重新校验品牌。
+        var oldLines = new HashMap<String,Map<String,Object>>();
+        if (before.get("document") instanceof Map<?,?> oldDocument && oldDocument.get("pos") instanceof List<?> oldPos) {
+            for (Object value : oldPos) {
+                if (!(value instanceof Map<?,?> oldPo) || !(oldPo.get("lines") instanceof List<?> lines)) continue;
+                for (Object row : lines) {
+                    var old = mutableMap(row);
+                    if (old != null && old.get("key") != null) oldLines.put(old.get("key").toString(),old);
+                }
+            }
+        }
         if (submit && pos.isEmpty()) throw new ServiceException("至少需要一个客户 PO");
         var numbers = new HashSet<String>();
         var result = new ArrayList<Map<String,Object>>();
@@ -534,7 +578,7 @@ public class CustomerOrderController {
                     throw new ServiceException("PO "+no+" 的款式或数量无效");
                 if (!combinations.add(List.of(line.styleId().toString(),Objects.toString(line.colorId(),""),Objects.toString(line.sizeId(),""),Objects.toString(line.setSpecId(),""))))
                     throw new ServiceException("PO "+no+" 存在重复款式规格，请合并数量");
-                var source = jdbc.queryForMap("SELECT internal_code,style_name,production_mode,status FROM rd_style WHERE style_id=?",line.styleId());
+                var source = jdbc.queryForMap("SELECT s.internal_code,s.style_name,s.production_mode,s.status,b.id AS active_brand_id                     FROM rd_style s LEFT JOIN biz_brand b ON b.id=s.brand_id AND b.status='0' WHERE s.style_id=?",line.styleId());
                 if (!"0".equals(source.get("status"))) throw new ServiceException("PO "+no+" 选用了停用款式");
                 if ("single".equals(source.get("production_mode")) && Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM rd_style_member m JOIN rd_style parent ON parent.style_id=m.style_id
@@ -547,6 +591,23 @@ public class CustomerOrderController {
                 // 数量已校验为正整数、单价最多两位小数，因此乘积可精确落到分；按行固化两位金额供总额汇总。
                 // Integer quantity and a two-decimal price make this product exact to cents; persist the row amount at that scale.
                 snapshot.put("processingAmount",line.unitPrice()==null ? null : line.unitPrice().multiply(BigDecimal.valueOf(line.quantity())).setScale(2));
+                var old = oldLines.getOrDefault(line.key().toString(),Map.of());
+                if (!line.styleId().toString().equals(Objects.toString(old.get("styleId"),""))) old = Map.of();
+                var oldBrand = BrandReference.id(old.get("brandId"));
+                // 新行默认沿用款式的启用品牌；已存行省略字段时保持原品牌，空字符串表示明确清除。
+                var nextBrand = line.brandId() == null
+                    ? old.isEmpty() ? BrandReference.id(source.get("active_brand_id")) : oldBrand
+                    : BrandReference.id(line.brandId());
+                if (nextBrand != null && !nextBrand.equals(oldBrand)) {
+                    snapshot.putAll(BrandReference.active(jdbc,nextBrand));
+                } else if (!old.isEmpty() && !old.containsKey("brandId") && line.brandId()==null) {
+                    // 旧草稿只改其他字段时保留品牌未接入的状态；显式传空字符串仍记录为留空。
+                    snapshot.remove("brandId");
+                    snapshot.remove("brandName");
+                } else {
+                    snapshot.put("brandId",nextBrand == null ? null : nextBrand.toString());
+                    snapshot.put("brandName",nextBrand == null ? null : old.get("brandName"));
+                }
                 snapshot.put("styleName",source.get("internal_code")+" · "+source.get("style_name"));
                 snapshot.put("productionMode",source.get("production_mode"));
                 snapshot.put("configuration",boms.orderSelection(line.styleId(),line.setSpecId(),line.colorId(),line.sizeId()));
@@ -703,7 +764,7 @@ public class CustomerOrderController {
                 if (!lockApprovalBinding("customer_order")) throw new ServiceException("当前未配置审批流程，请直接审核");
                 var saved = storedInput(before);
                 if (before.get("followerId")==null) throw new ServiceException("请指定跟单员");
-                doc.put("pos",validate(saved.pos(),Long.valueOf(before.get("customerId").toString()),id,true));
+                doc.put("pos",validate(saved.pos(),Long.valueOf(before.get("customerId").toString()),id,true,before));
                 // 订单审核不依赖 BOM；已审核后再保存完整用料快照。
                 // Order submission is independent of BOM readiness; material planning can follow approval.
                 demand=List.of();
@@ -716,7 +777,7 @@ public class CustomerOrderController {
                     if (lockApprovalBinding("customer_order")) throw new ServiceException("当前已配置审批流程，请先提审");
                     var saved=storedInput(before);
                     if (before.get("followerId")==null) throw new ServiceException("请指定跟单员");
-                    doc.put("pos",validate(saved.pos(),Long.valueOf(before.get("customerId").toString()),id,true));
+                    doc.put("pos",validate(saved.pos(),Long.valueOf(before.get("customerId").toString()),id,true,before));
                     demand=List.of();
                 } else if (!state.equals("submitted")) throw new ServiceException("订单已不在待审核状态");
                 target=input.action().equals("approve")?"approved":"draft";

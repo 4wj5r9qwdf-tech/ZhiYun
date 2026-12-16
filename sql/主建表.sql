@@ -1914,6 +1914,8 @@ CREATE INDEX IF NOT EXISTS idx_rd_style_customer ON rd_style(customer_id);
 CREATE INDEX IF NOT EXISTS idx_rd_style_category ON rd_style(category_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_rd_style_cover ON rd_style(cover_oss_id) WHERE cover_oss_id IS NOT NULL;
 COMMENT ON TABLE rd_style IS '款式主档，研发、样衣任务和生产订单共用';
+ALTER TABLE rd_style ADD COLUMN IF NOT EXISTS measurements jsonb NOT NULL DEFAULT '{"unit":"cm","points":[]}'::jsonb;
+COMMENT ON COLUMN rd_style.measurements IS '单款当前尺寸规格，按测量部位记录量法、默认公差及各可用尺码标准值';
 COMMENT ON COLUMN rd_style.style_id IS '款式档案主键，订单、样衣和 BOM 通过此稳定 ID 引用';
 COMMENT ON COLUMN rd_style.internal_code IS '客户款号，款式对外识别编码；有效档案中忽略大小写唯一';
 COMMENT ON COLUMN rd_style.style_name IS '款式名称，用于档案、订单和生产任务展示';
@@ -3493,3 +3495,5 @@ WHERE perms IN (
     'system:role:list','system:role:query','system:role:add','system:role:edit','system:role:remove','system:role:export',
     'system:template:list'
 );
+
+\ir 品牌档案_20261216.sql
