@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
@@ -357,17 +359,29 @@ async function loadBuildings() {
 }
 
 // 状态切换（0 启用 / 1 停用），走编辑接口整行提交
-async function toggleStatus(row: any, checked: any) {
+function toggleStatus(row: any, checked: boolean) {
   // 启停属于编辑权限，按钮禁用和请求前检查共同避免无意发起写请求。
   if (!canEdit.value) return
-  const res: any = await api.put('/system/org', {
-    orgId: row.orgId, parentId: row.parentId, orgName: row.orgName,
-    orgCategory: row.orgCategory, buildingId: row.buildingId ?? null, orderNum: row.orderNum,
-    leader: row.leader, phone: row.phone, email: row.email,
-    status: checked ? '0' : '1',
+  const action = checked ? '启用' : '停用'
+  return confirmStatusChange({
+    title: action + '组织',
+    content: `确认${action}「${row.orgName}」吗？`,
+    okText: '确认',
+    cancelText: '取消',
+    async onOk() {
+      try {
+        const res: any = await api.put('/system/org', {
+          orgId: row.orgId, parentId: row.parentId, orgName: row.orgName,
+          orgCategory: row.orgCategory, buildingId: row.buildingId ?? null, orderNum: row.orderNum,
+          leader: row.leader, phone: row.phone, email: row.email,
+          status: checked ? '0' : '1',
+        })
+        if (res.code === 200) message.success('已' + action)
+        else message.error(res.msg || '操作失败')
+        await loadTree(true)
+      } catch (error: any) { message.error(error?.response?.data?.msg || '操作失败') }
+    },
   })
-  if (res.code === 200) { message.success(checked ? '已启用' : '已停用'); loadTree(true) }
-  else { message.error(res.msg || '操作失败'); loadTree(true) }
 }
 
 // ===== 表单弹窗 =====
@@ -705,12 +719,10 @@ onActivated(() => { void loadTree() })
           {{ record.phone || '-' }}
         </template>
         <template v-else-if="column.key === 'status'">
-          <a-switch
+          <StandardStatusAction
             :checked="String(record.status) === '0'"
             :disabled="!canEdit"
-            checked-children="启用"
-            un-checked-children="停用"
-            @change="toggleStatus(record, $event)"
+            :change-status="value => toggleStatus(record, value)"
           />
         </template>
         <template v-else-if="column.key === 'ops'">

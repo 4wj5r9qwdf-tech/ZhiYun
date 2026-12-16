@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
@@ -160,7 +162,7 @@ function deleteCountry(row: Country) {
 function changeStatus(row: Country, checked: unknown) {
   const next = checked === true ? '0' : '1'
   if (next === row.status) return
-  Modal.confirm({ title: `${next === '0' ? '启用' : '停用'}「${row.name_zh}」？`, content: next === '1' ? '停用后不能新增引用，已有客户和地址保留原记录。' : '启用后可供新业务选择。', okText: '确认', cancelText: '取消', onOk: async () => { const res: any = await api.put(`/system/country-region/${encodeURIComponent(row.country_code)}/status`, { status: next }); if (res.code !== 200) throw new Error(res.msg || '状态修改失败'); await loadRows(); message.success('状态已更新') } })
+  return confirmStatusChange({ title: `${next === '0' ? '启用' : '停用'}「${row.name_zh}」？`, content: next === '1' ? '停用后不能新增引用，已有客户和地址保留原记录。' : '启用后可供新业务选择。', okText: '确认', cancelText: '取消', onOk: async () => { const res: any = await api.put(`/system/country-region/${encodeURIComponent(row.country_code)}/status`, { status: next }); if (res.code !== 200) throw new Error(res.msg || '状态修改失败'); await loadRows(); message.success('状态已更新') } })
 }
 onMounted(async () => { loadColumns(); await loadRows(); if (!manualWidths.value) await autoFit(); widthObserver = new ResizeObserver(() => { if (!manualWidths.value) void autoFit() }); const area = document.querySelector<HTMLElement>('.country-table .ant-table-container'); if (area) widthObserver.observe(area) })
 onBeforeUnmount(() => widthObserver?.disconnect())
@@ -179,7 +181,7 @@ onBeforeUnmount(() => widthObserver?.disconnect())
     <a-table :columns="columns" :data-source="filteredRows" :loading="loading" row-key="country_code" size="middle" class="country-table zy-fill-table" table-layout="fixed" :scroll="{ x: scrollWidth, y: 'calc(100vh - 390px)' }" :pagination="{ current: pageNum, pageSize, total: filteredRows.length, showSizeChanger: true, showQuickJumper: true, showTotal: (n: number) => `共 ${n} 条`, onChange: (p: number, ps: number) => { pageNum=p; pageSize=ps } }">
       <template #bodyCell="{column,record,index}">
         <template v-if="column.key === 'index'">{{ (pageNum-1)*pageSize+index+1 }}</template>
-        <template v-else-if="column.key === 'status'"><a-switch :checked="record.status === '0'" :disabled="!can('system:country:edit')" checked-children="启用" un-checked-children="停用" @change="v => changeStatus(record as Country, v)" /></template>
+        <template v-else-if="column.key === 'status'"><StandardStatusAction :checked="record.status === '0'" :disabled="!can('system:country:edit')" :change-status="v => changeStatus(record as Country, v)" /></template>
         <template v-else-if="column.key === 'action'"><a-space><a-button size="small" @click="regionsCountry=record as Country;regionsOpen=true">行政区</a-button><a-button v-if="can('system:country:edit')" type="primary" size="small" @click="openEdit(record as Country)">编辑</a-button><a-button v-if="can('system:country:remove')" danger size="small" @click="deleteCountry(record as Country)">删除</a-button></a-space></template>
       </template>
       <template #summary><a-table-summary fixed><a-table-summary-row><a-table-summary-cell :index="0" :col-span="columns.length" class="summary-cell">合计（筛选结果）　{{ filteredRows.length }} 条</a-table-summary-cell></a-table-summary-row></a-table-summary></template>

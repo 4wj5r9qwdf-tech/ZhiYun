@@ -21,6 +21,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 物料主档维护：分类、库存单位与颜色均引用共享基础资料；不在此页维护库存批次。 / Maintain reusable material master data without mixing in stock transactions. */
@@ -476,7 +478,7 @@ function validateVariants() {
 /** 保存物料主档及其颜色、单位、共用属性和规格明细。 / Persist material data with colors, units, shared attributes and variants. */
 async function save(again=false){if(saving.value)return;if(!validateVariants())return;if(!form.value.code.trim()||!form.value.name.trim()||!form.value.schemeId||!form.value.categoryId||!form.value.inventoryUnitId){message.warning('请填写物料编码、名称，并选择分类类型、所属分类和库存单位');return}saving.value=true;try{const payload={...form.value,code:form.value.code.trim(),name:form.value.name.trim(),colorIds:form.value.colorIds||[],specValues:activeSpecValues(),variantFields:variantAttributeFields.value.map(field => field.key),variants:form.value.multiSpec ? form.value.variants : []};const res:any=editMode.value?await api.put(`/inventory/material/${form.value.id}`,payload):await api.post('/inventory/material',payload);if(res.code!==200)throw new Error(res.msg||'保存失败');message.success(editMode.value?'物料已保存':'物料已新增');if(!editMode.value)savedDefaults.save(payload);await load();if(again&&!editMode.value){dialog.value=false;await openAdd(true)}else dialog.value=false}catch(e:any){message.error(e?.response?.data?.msg||e?.message||'保存失败')}finally{saving.value=false}}
 /** 启停物料并保留已存在的 BOM 和库存历史引用。 / Change material availability while preserving BOM and inventory history. */
-function toggleStatus(row:Material){const next=row.status==='0'?'1':'0';Modal.confirm({title:`${next==='0'?'启用':'停用'}物料`,content:`确认${next==='0'?'启用':'停用'}“${row.name}（${row.code}）”吗？停用后不能用于新的业务选择，历史引用仍保留。`,okText:'确认',cancelText:'取消',onOk:async()=>{const res:any=await api.put(`/inventory/material/${row.id}/status`,{status:next});if(res.code!==200)throw new Error(res.msg||'状态更新失败');await load()}})}
+function toggleStatus(row:Material){const next=row.status==='0'?'1':'0';return confirmStatusChange({title:`${next==='0'?'启用':'停用'}物料`,content:`确认${next==='0'?'启用':'停用'}“${row.name}（${row.code}）”吗？停用后不能用于新的业务选择，历史引用仍保留。`,okText:'确认',cancelText:'取消',onOk:async()=>{const res:any=await api.put(`/inventory/material/${row.id}/status`,{status:next});if(res.code!==200)throw new Error(res.msg||'状态更新失败');await load()}})}
 /** 删除未被其他业务引用的物料，存在引用时提示改为停用。 / Delete only unreferenced materials and direct referenced records to deactivation. */
 function remove(row:Material){Modal.confirm({title:'删除物料',content:`确认删除“${row.name}（${row.code}）”吗？已被业务引用的物料不能删除，可停用。`,okText:'确认删除',cancelText:'取消',okButtonProps:{danger:true},onOk:async()=>{const res:any=await api.delete(`/inventory/material/${row.id}`);if(res.code!==200)throw new Error(res.msg||'删除失败');message.success('物料已删除');await load()}})}
 const headers = ['物料编码','物料名称','分类类型编码','分类编码','规格尺寸','型号','品牌','材质说明',
@@ -611,7 +613,7 @@ onMounted(load)
           <a-button v-if="can('inventory:material:export')" @click="exportCsv"><template #icon><DownloadOutlined /></template>导出</a-button>
         </template>
         <template #cell="{column,row}">
-          <a-switch v-if="column.key === 'status'" :checked="row.status==='0'" :disabled="!canEdit" checked-children="启用" un-checked-children="停用" @change="toggleStatus(row)" />
+          <StandardStatusAction v-if="column.key === 'status'" :checked="row.status==='0'" :disabled="!canEdit" :change-status="() => toggleStatus(row)" />
           <a-popover v-else-if="column.key === 'variantSummary' && row.multiSpec" title="物料规格" :trigger="['hover', 'focus', 'click']">
             <template #content>
               <div class="material-list-detail">

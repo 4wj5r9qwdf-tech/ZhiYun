@@ -25,7 +25,7 @@ import StandardPicker from '../src/components/StandardPicker.vue'
 let wrapper
 const router = createRouter({ history:createMemoryHistory(), routes:[{path:'/:pathMatch(.*)*',name:'test',component:{template:'<div />'}}] })
 async function settle() { await nextTick(); await flushPromises(); await nextTick() }
-async function start(component = SystemTemplate, props = {}) { wrapper = mount(component,{props,attachTo:document.body,global:{plugins:[router]}}); await settle(); return wrapper.vm.$.setupState }
+async function start(component = SystemTemplate, props = {}, stubs) { wrapper = mount(component,{props,attachTo:document.body,global:{plugins:[router],stubs}}); await settle(); return wrapper.vm.$.setupState }
 function buttons(label) { return [...document.querySelectorAll('button')].filter(button => button.textContent.replace(/\s/g,'').includes(label)) }
 
 beforeEach(() => { perms.set = new Set(['*']); perms.loaded = true; localStorage.clear(); sessionStorage.clear(); HTMLElement.prototype.scrollIntoView = vi.fn() })
@@ -40,12 +40,17 @@ test('外层移除重复的模式二入口，更多样式中仍可体验分区�
 })
 
 test('普通新增按稳定人员 ID 回填，保存明细后编辑可回读且不直接修改原记录', async () => {
-  const state = await start(); state.openAdd(false); await settle()
+  // 使用真实 Vue 过渡，让 Ant Modal 的关闭回调在退场后触发。
+  const state = await start(SystemTemplate, {}, { transition:false }); state.openAdd(false); await settle()
   state.form.code = 'DEMO-NEW'; state.form.name = '示例资料'; state.openPicker('org'); state.confirmPicker(['d111'])
   state.openPicker('person', true); state.confirmPicker(['p1','p9'])
   state.addBasicDetail(); state.form.details[0].name = '包装要求'; state.form.details[0].quantity = 12
   await state.saveRow(); await settle()
   const row = state.demoRows.find(item=>item.code === 'DEMO-NEW')
+  await vi.waitFor(() => {
+    expect(document.querySelector('.ant-modal-wrap .basic-form-intro')?.closest('.ant-modal-wrap')?.style.display).toBe('none')
+    expect(wrapper.findAll('tbody tr.zy-saved-row').map(item=>item.attributes('data-row-key'))).toEqual([String(row.id)])
+  })
   expect(row.ownerIds).toEqual(['p1','p9']); expect(row.owner).toBe('张三、张三')
   expect(row.sampleDetails[0]).toMatchObject({ name:'包装要求', quantity:12 })
   expect(row.detailGroups).toEqual([{title:'补充明细',items:['包装要求 · 12 件']}])
@@ -79,6 +84,7 @@ test('连续新增保存后保留可改内容，清空草稿需要确认', async
   state.form.details[0].name = '第一项'; state.form.details[0].quantity = 2
   await state.saveRow(true); await settle()
   expect(state.showDlg).toBe(true); expect(state.form.details[0].name).toBe('第一项'); expect(state.form.id).toBeNull()
+  expect(wrapper.find('tbody tr.zy-saved-row').exists()).toBe(false)
   state.form.name = '仍未保存的输入'
   const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue({ destroy:vi.fn(), update:vi.fn() })
   state.clearBasicForm(); expect(state.form.name).toBe('仍未保存的输入'); expect(confirm).toHaveBeenCalledOnce()
@@ -126,4 +132,46 @@ test('取消选择器只丢弃临时修改，单选点击整行替换原选择',
   expect(state.selected).toEqual(['p2']); expect(wrapper.emitted('update:modelValue')).toBeUndefined()
   const cancel = buttons('取消').find(button=>button.closest('.ant-modal')); cancel.click(); await settle()
   expect(wrapper.emitted('update:open')[0]).toEqual([false]); expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+})
+
+test('名称列在拥挤视口中手动拖宽后，松手、重排和重新打开都保留宽度', async () => {
+  const state = await start()
+  const viewport = wrapper.get('.tpl-viewport').element
+  Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1440 })
+  state.autoColumns()
+  await settle()
+  const nameWidth = () => state.columns.find(column => column.key === 'name').width
+  const startWidth = nameWidth()
+  const targetWidth = 300
+  expect(startWidth).toBeLessThan(targetWidth)
+  const nameHeader = wrapper.findAll('th').find(cell => cell.text().trim() === '名称')
+  expect(nameHeader).toBeTruthy()
+  vi.spyOn(nameHeader.element, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(400 - startWidth, 0, startWidth, 40),
+  )
+  await nameHeader.trigger('mousedown', { clientX: 399, button: 0 })
+  document.dispatchEvent(new MouseEvent('mousemove', { clientX: 399 + targetWidth - startWidth }))
+  expect(nameWidth()).toBe(targetWidth)
+  // 视口重新布局也不能在拖动中途把预览宽度拉回去。
+  state.treeCollapsed = !state.treeCollapsed
+  await settle()
+  expect(nameWidth()).toBe(targetWidth)
+  document.dispatchEvent(new MouseEvent('mouseup'))
+  await settle()
+
+  expect(nameWidth()).toBe(targetWidth)
+  expect(state.scrollWidth).toBeGreaterThan(viewport.clientWidth)
+  state.treeCollapsed = !state.treeCollapsed
+  await settle()
+  expect(nameWidth()).toBe(targetWidth)
+
+  wrapper.unmount()
+  const reopened = await start()
+  Object.defineProperty(wrapper.get('.tpl-viewport').element, 'clientWidth', { configurable: true, value: 1440 })
+  reopened.treeCollapsed = !reopened.treeCollapsed
+  await settle()
+  expect(reopened.columns.find(column => column.key === 'name').width).toBe(targetWidth)
+  reopened.autoColumns()
+  await settle()
+  expect(reopened.columns.find(column => column.key === 'name').width).toBeLessThan(targetWidth)
 })

@@ -12,7 +12,7 @@
  * 最近测试时间：2026-12-09；测试责任人：JY；AI辅助执行：Codex；测试状态：构建与相关检查通过，浏览器目视待验收
  */
 
-export type LayoutColumn = { key: string; min: number; preferred: number; grow?: boolean }
+export type LayoutColumn = { key: string; min: number; preferred: number; grow?: boolean; keepPreferred?: boolean }
 
 /**
  * 估算自动列宽：参考标题、调用方建议宽度和少量简单单元格内容，并给长文本设上限。
@@ -32,7 +32,7 @@ export function estimateTableColumnWidth(title: string, values: unknown[], prefe
 
 /**
  * 根据当前容器计算实际列宽；调用方始终持有原始 preferred 值，不应保存本函数的压缩结果。
- * @param columns 参与布局的可见列，grow 为真时该列可以分配剩余空间。
+ * @param columns 可见列。grow 启用自动扩宽，keepPreferred 保留用户手动指定的宽度。
  * @param available 可用于这些列的宽度；序号和选择列等固定空间由调用方预先扣除。
  * @param fill 当自动列宽开启时均分剩余空间；用户手动列宽时保留原宽，不主动拉伸。
  */
@@ -40,7 +40,7 @@ export function fitTableColumns(columns: LayoutColumn[], available: number, fill
   const entries = columns.map(column => {
     const min = Math.max(0, Math.ceil(Number.isFinite(column.min) ? column.min : 0))
     const preferred = Math.max(min, Math.round(Number.isFinite(column.preferred) ? column.preferred : min))
-    return { ...column, min, preferred, width: preferred }
+    return { ...column, min: column.keepPreferred ? preferred : min, preferred, width: preferred }
   })
   const budget = Math.max(0, Math.floor(Number.isFinite(available) ? available : 0))
   const total = entries.reduce((sum, column) => sum + column.width, 0)
@@ -63,7 +63,7 @@ export function fitTableColumns(columns: LayoutColumn[], available: number, fill
       if (!remaining) break
     }
   } else if (fill) {
-    const growing = entries.filter(column => column.grow)
+    const growing = entries.filter(column => column.grow && !column.keepPreferred)
     if (growing.length) {
       const extra = budget - total
       const each = Math.floor(extra / growing.length)

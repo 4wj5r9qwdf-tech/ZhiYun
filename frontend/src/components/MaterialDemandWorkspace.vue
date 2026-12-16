@@ -11,6 +11,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import message from 'ant-design-vue/es/message'
 import StandardColumnSettings from './StandardColumnSettings.vue'
+import ColumnResizeGuide from './ColumnResizeGuide.vue'
+import { useColumnResizeGuide } from '../composables/useColumnResizeGuide'
 import { convertFixedUnitQuantity, displayQuantityPrecision, sumDecimal } from '../utils/decimalDisplay'
 import { calculatePoPreparation, convertManualTotal, distributeDemandTotal } from '../utils/materialDemandAllocation'
 import { isComposingKey } from '../utils/keyboard'
@@ -84,6 +86,7 @@ function restoreLayout(){
 }
 const savedLayout=restoreLayout(),columnOrder=ref<string[]>(savedLayout.order),preferredWidths=ref<Record<string,number>>(savedLayout.widths)
 const workspaceRoot=ref<HTMLElement>(),viewportWidth=ref(0),draggedColumn=ref('')
+const { guide, startGuide, updateGuide, endGuide } = useColumnResizeGuide()
 let resizeObserver:ResizeObserver|undefined,stopResize:(()=>void)|undefined
 const orderedColumns=computed(()=>columnOrder.value.map(key=>columns.find(column=>column.key===key)).filter((column):column is typeof columns[number]=>!!column))
 const visibleDefinitions=computed(()=>orderedColumns.value.filter(column=>!hiddenColumns.value.includes(column.key)))
@@ -91,7 +94,10 @@ const fittedWidths=computed(()=>{
   const definitions=visibleDefinitions.value
   const available=Math.max(0,viewportWidth.value-(selection.value?48:0)-2)
   if(!available)return Object.fromEntries(definitions.map(column=>[column.key,preferredWidths.value[column.key] ?? column.width]))
-  return fitTableColumns(definitions.map(column=>({key:column.key,min:columnMin(column.key),preferred:preferredWidths.value[column.key] ?? column.width,grow:column.key!=='action'})),available,Object.keys(preferredWidths.value).length===0)
+  return fitTableColumns(definitions.map(column=>({
+    key:column.key,min:columnMin(column.key),preferred:preferredWidths.value[column.key] ?? column.width,
+    grow:column.key!=='action',keepPreferred:Object.hasOwn(preferredWidths.value,column.key),
+  })),available,Object.keys(preferredWidths.value).length===0)
 })
 const visibleColumns=computed(()=>visibleDefinitions.value.map(column=>({...column,width:fittedWidths.value[column.key],customHeaderCell:()=>({
   class:column.key==='action'?'ops-th':'demand-resizable-th',draggable:column.key!=='action',
@@ -111,12 +117,16 @@ function adjustColumn(key:string,delta:number){
   preferredWidths.value={...preferredWidths.value,[key]:Math.max(columnMin(key),Math.min(1200,Math.round((preferredWidths.value[key] ?? fittedWidths.value[key] ?? column.width)+delta)))};persistLayout()
 }
 function resizeColumn(key:string,event:MouseEvent){
-  const cell=event.currentTarget as HTMLElement;if(event.clientX<cell.getBoundingClientRect().right-14)return
+  const cell=event.currentTarget as HTMLElement;if(event.button!==0 || event.clientX<cell.getBoundingClientRect().right-14)return
   const column=columns.find(item=>item.key===key);if(!column)return
   const origin=event.clientX,width=fittedWidths.value[key] ?? column.width
-  const onMove=(move:MouseEvent)=>{preferredWidths.value={...preferredWidths.value,[key]:Math.max(columnMin(key),Math.min(1200,Math.round(width+move.clientX-origin)))}}
-  const onUp=()=>{document.removeEventListener('mousemove',onMove);document.removeEventListener('mouseup',onUp);stopResize=undefined;persistLayout()}
-  stopResize?.();stopResize=onUp;document.addEventListener('mousemove',onMove);document.addEventListener('mouseup',onUp);event.preventDefault();event.stopPropagation()
+  const onMove=(move:MouseEvent)=>{
+    const next=Math.max(columnMin(key),Math.min(1200,Math.round(width+move.clientX-origin)))
+    preferredWidths.value={...preferredWidths.value,[key]:next}
+    updateGuide(next)
+  }
+  const onUp=()=>{document.removeEventListener('mousemove',onMove);document.removeEventListener('mouseup',onUp);stopResize=undefined;endGuide();persistLayout()}
+  stopResize?.();stopResize=onUp;startGuide(cell,workspaceRoot.value,width);document.addEventListener('mousemove',onMove);document.addEventListener('mouseup',onUp);event.preventDefault();event.stopPropagation()
 }
 function autoColumns(){preferredWidths.value={};persistLayout()}
 onMounted(()=>{if(workspaceRoot.value){viewportWidth.value=workspaceRoot.value.clientWidth;resizeObserver=new ResizeObserver(()=>{if(workspaceRoot.value)viewportWidth.value=workspaceRoot.value.clientWidth});resizeObserver.observe(workspaceRoot.value)}})
@@ -327,6 +337,7 @@ function applyAllocation(){
     <p v-if="hiddenColumns.includes('units') && groups.some((group:any)=>group.roundingUnits?.length>1 && !purchaseUnitId(group))" class="demand-note">部分物料需要选择采购单位，请在列设置中显示「单位与换算」。</p>
     <p v-if="editable" class="demand-note">填写库存或采购单位的计划总量，离开输入框即自动换算；加备量包含采购单位取整增加的数量。</p>
     <p v-if="editable && !canConfigure" class="demand-note">请先保存当前数量调整，再设置加备。</p>
+    <ColumnResizeGuide :guide="guide" />
     <a-table v-if="groups.length" class="demand-table" size="middle" bordered row-key="key" :columns="visibleColumns" :data-source="groups" :row-selection="selection" :pagination="{pageSize:20,showSizeChanger:true,showTotal:(total:number)=>`共 ${total} 项`}" :scroll="{x:tableWidth}" :sticky="true">
       <template #bodyCell="{column,record}">
         <strong v-if="column.key==='materialCode'">{{ record.materialCode || '—' }}</strong>

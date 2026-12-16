@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 /** 提供审批待办、已办处理和流程配置入口，并复用业务单据详情。 / Provide approval tasks, completed work and workflow setup linked to business documents. */
 /** 使用框架分页接口，流程配置和审批办理均以服务端权限校验为准。 */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -70,14 +72,13 @@ const designerReadonly = ref(true)
 const definitionImport = ref<HTMLInputElement>()
 const definitionActions = [
   ['copy', '复制'], ['publish', '发布'], ['unPublish', '取消发布'],
-  ['activate', '启用'], ['suspend', '挂起'], ['export', '导出'], ['remove', '删除'],
+  ['export', '导出'], ['remove', '删除'],
 ] as const
 
 /** 通过框架原有权限控制流程维护入口。 / Use the framework's existing permissions for definition maintenance. */
 function definitionActionVisible(action: string, row: any) {
   const published = Number(row.isPublish) === 1
   if (action === 'publish' || action === 'unPublish') return can('workflow:definition:publish') && (action === 'unPublish' ? published : Number(row.isPublish) === 0)
-  if (action === 'activate' || action === 'suspend') return can('workflow:definition:active') && (action === 'suspend') === (Number(row.activityStatus) === 1)
   return can('workflow:definition:' + action) && (action !== 'remove' || !published)
 }
 
@@ -108,6 +109,16 @@ async function maintainDefinition(action: string, row: any) {
     message.success('操作成功')
     await load()
   } catch (error:any) { message.error(error?.response?.data?.msg || error.message || '流程操作失败') }
+}
+
+function changeDefinitionStatus(row: any, enabled: boolean) {
+  return confirmStatusChange({
+    title: enabled ? '启用流程' : '挂起流程',
+    content: enabled ? '确认启用此流程？' : '确认挂起此流程？',
+    okText: '确认',
+    cancelText: '取消',
+    onOk: () => maintainDefinition(enabled ? 'activate' : 'suspend', row),
+  })
 }
 
 /** 导入框架生成的流程文件。 / Import a workflow definition file produced by the framework. */
@@ -330,14 +341,17 @@ onMounted(load)
               <template #overlay><a-menu>
                 <template v-for="[action,label] in definitionActions" :key="action">
                   <a-menu-item v-if="definitionActionVisible(action, record)">
-                    <a-popconfirm v-if="['remove','unPublish','suspend'].includes(action)" :title="'确认' + label + '此流程？'" @confirm="maintainDefinition(action, record)"><span>{{ label }}</span></a-popconfirm>
+                    <a-popconfirm v-if="['remove','unPublish'].includes(action)" :title="'确认' + label + '此流程？'" @confirm="maintainDefinition(action, record)"><span>{{ label }}</span></a-popconfirm>
                     <span v-else @click="maintainDefinition(action, record)">{{ label }}</span>
                   </a-menu-item>
                 </template>
               </a-menu></template>
             </a-dropdown>
           </a-space>
-        </template><template v-else-if="column.key === 'isPublish'">{{ Number(record.isPublish) === 1 ? '已发布' : Number(record.isPublish) === 9 ? '已失效' : '未发布' }}</template><template v-else-if="column.key === 'activityStatus'">{{ Number(record.activityStatus) === 1 ? '启用' : '停用' }}</template><a-button v-else-if="column.key === 'action' && rowBusinessType(record)" size="small" @click="openTask(record)">办理</a-button></template>
+        </template><template v-else-if="column.key === 'isPublish'">{{ Number(record.isPublish) === 1 ? '已发布' : Number(record.isPublish) === 9 ? '已失效' : '未发布' }}</template><template v-else-if="column.key === 'activityStatus'">
+          <StandardStatusAction :checked="Number(record.activityStatus) === 1" :disabled="!can('workflow:definition:active')"
+            :change-status="enabled => changeDefinitionStatus(record, enabled)" />
+        </template><a-button v-else-if="column.key === 'action' && rowBusinessType(record)" size="small" @click="openTask(record)">办理</a-button></template>
       </a-table>
     </div>
   </StandardListLayout>

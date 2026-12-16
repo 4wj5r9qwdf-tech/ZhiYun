@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
@@ -381,13 +383,24 @@ async function save(continueAdding = false) {
     message.error(error?.response?.data?.msg || error.message || '保存仓储位置失败')
   } finally { saving.value = false }
 }
-async function changeStatus(row: Location, next: string) {
-  try {
-    const res: any = await api.put(`/system/warehouse-location/${row.location_id}/status`, { locationStatus: next })
-    if (res.code !== 200) throw new Error(res.msg || '修改状态失败')
-    message.success(`${levelName(Number(row.location_level))}状态已更新`)
-    await loadTree()
-  } catch (error: any) { message.error(error?.response?.data?.msg || error.message || '修改状态失败') }
+function changeStatus(row: Location, next: string) {
+  if (next === row.location_status) return
+  const label = statusOptions.find(option => option.value === next)?.label
+  const level = levelName(Number(row.location_level))
+  return confirmStatusChange({
+    title: '修改' + level + '状态',
+    content: `确认将「${row.location_name}」的状态改为“${label}”吗？`,
+    okText: '确认',
+    cancelText: '取消',
+    async onOk() {
+      try {
+        const res: any = await api.put(`/system/warehouse-location/${row.location_id}/status`, { locationStatus: next })
+        if (res.code !== 200) throw new Error(res.msg || '修改状态失败')
+        message.success(level + '状态已更新')
+        await loadTree()
+      } catch (error: any) { message.error(error?.response?.data?.msg || error.message || '修改状态失败') }
+    },
+  })
 }
 function remove(row: Location) {
   Modal.confirm({
@@ -564,7 +577,13 @@ onMounted(async () => { loadColState(); await Promise.all([loadOptions(), loadCo
           <template v-else-if="column.key === 'agv'">{{ record.agv_reachable ? '可达' : '不可达' }}</template>
           <template v-else-if="column.key === 'capacity'">{{ record.capacity_limit == null ? '—' : `${record.capacity_limit} ${record.capacity_unit || ''}` }}</template>
           <template v-else-if="column.key === 'status'">
-            <a-select :value="record.location_status" size="small" style="width:110px" :options="statusOptions" :disabled="!canEnter('inventory:location:edit')" @change="(value:any) => changeStatus(record,String(value))" />
+            <StandardStatusAction :disabled="!canEnter('inventory:location:edit')">
+              <template #control="{ pending, run }">
+                <a-select :value="record.location_status" size="small" style="width:110px" :options="statusOptions"
+                  :disabled="pending || !canEnter('inventory:location:edit')" :loading="pending"
+                  @change="value => run(() => changeStatus(record, String(value)))" />
+              </template>
+            </StandardStatusAction>
           </template>
           <template v-else-if="column.key === 'action'">
             <a-space>

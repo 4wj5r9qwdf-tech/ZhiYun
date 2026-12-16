@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
@@ -172,12 +174,21 @@ async function save() {
   finally { saving.value = false }
 }
 /** 修改仓库启停状态；状态由后端校验并写入审计记录。 */
-async function changeStatus(row: Row, checked: boolean) {
-  try {
-    const res: any = await api.put(`/system/warehouse/${row.warehouse_id}/status`, { status: checked ? '0' : '1' })
-    if (res.code === 200) { message.success(checked ? '仓库已启用' : '仓库已停用'); await loadList() }
-    else message.error(res.msg || '修改状态失败')
-  } catch (error: any) { message.error(error?.response?.data?.msg || '修改状态失败') }
+function changeStatus(row: Row, checked: boolean) {
+  const action = checked ? '启用' : '停用'
+  return confirmStatusChange({
+    title: action + '仓库',
+    content: `确认${action}「${row.warehouse_name}」吗？`,
+    okText: '确认',
+    cancelText: '取消',
+    async onOk() {
+      try {
+        const res: any = await api.put(`/system/warehouse/${row.warehouse_id}/status`, { status: checked ? '0' : '1' })
+        if (res.code === 200) { message.success('仓库已' + action); await loadList() }
+        else message.error(res.msg || '修改状态失败')
+      } catch (error: any) { message.error(error?.response?.data?.msg || '修改状态失败') }
+    },
+  })
 }
 /** 二次确认后逻辑删除仓库，避免误删并保留历史关联可追溯性。 */
 function remove(row: Row) {
@@ -208,7 +219,7 @@ onMounted(async () => { await Promise.all([loadOptions(), loadList(), loadCodeRu
           <template v-if="column.key === 'index'">{{ index + 1 }}</template>
           <template v-else-if="column.key === 'place'">{{ [record.floor_name, record.area_name].filter(Boolean).join(' / ') || '—' }}</template>
           <template v-else-if="column.key === 'inbound_location_level'">{{ ['仓库级','库区级','货架级','货位级'][Number(record.inbound_location_level)] || '货架级' }}</template>
-          <template v-else-if="column.key === 'status'"><a-switch :checked="String(record.status) === '0'" :disabled="!canEnter('inventory:warehouse:edit')" checked-children="启用" un-checked-children="停用" @change="(v:any) => changeStatus(record,Boolean(v))" /></template>
+          <template v-else-if="column.key === 'status'"><StandardStatusAction :checked="String(record.status) === '0'" :disabled="!canEnter('inventory:warehouse:edit')" :change-status="v => changeStatus(record, v)" /></template>
           <template v-else-if="column.key === 'action'"><a-space><a-button v-if="canEnter('inventory:location:list')" type="link" size="small" @click="openLayout(record)">仓库布局</a-button><a-button v-if="!canEnter('inventory:warehouse:edit')" type="link" size="small" @click="openEdit(record)">查看</a-button><a-button v-if="canEnter('inventory:warehouse:edit')" type="link" size="small" @click="openEdit(record)">编辑</a-button><a-button v-if="canEnter('inventory:warehouse:remove')" danger type="link" size="small" @click="remove(record)">删除</a-button></a-space></template>
         </template>
         <template #summary><a-table-summary fixed><a-table-summary-row><a-table-summary-cell :index="0" :col-span="tableColumns.length">合计（筛选结果） {{ total }} 条</a-table-summary-cell></a-table-summary-row></a-table-summary></template>

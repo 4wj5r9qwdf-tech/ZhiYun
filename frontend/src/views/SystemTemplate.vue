@@ -40,6 +40,8 @@ AI辅助工具：Codex（智能体）
   演示数据：纯前端内存生成, 不入库不内置——刷新即重置
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 import DocumentBackupStatus from '../components/DocumentBackupStatus.vue'
 import DocumentRecovery from '../components/DocumentRecovery.vue'
 import { useDocumentBackup } from '../composables/useDocumentBackup'
@@ -58,6 +60,9 @@ import EditorSectionNav from '../components/EditorSectionNav.vue'
 import ReferenceSelectField from '../components/ReferenceSelectField.vue'
 import StandardTreePanel from '../components/StandardTreePanel.vue'
 import StandardColumnWidthControl from '../components/StandardColumnWidthControl.vue'
+import ColumnResizeGuide from '../components/ColumnResizeGuide.vue'
+import { useColumnResizeGuide } from '../composables/useColumnResizeGuide'
+import { useSavedRowAfterModalClose, useSavedRowHighlight } from '../composables/useSavedRowHighlight'
 import StandardKeyboardGuide from '../components/StandardKeyboardGuide.vue'
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import SystemTemplateShowcase from './SystemTemplateShowcase.vue'
@@ -322,7 +327,12 @@ const colSetOpen = ref(false)
 const manualWidths = ref(false)
 const preferredWidths = ref<Record<string, number>>({})
 const preferredOpsWidth = ref<number>()
+// 只保留用户明确拖动或用列设置调整过的列。进入手动模式时记录的其他列仍可压缩。
+const resizedColumns = ref(new Set<string>())
 const tableViewport = ref<HTMLElement>()
+const { guide, startGuide, updateGuide, endGuide } = useColumnResizeGuide()
+const { highlightSavedRow, savedRowClass } = useSavedRowHighlight(tableViewport)
+const rowClassName = (row: DemoRow) => savedRowClass(row.id)
 let widthObserver: ResizeObserver | undefined
 const colStoreKey = computed(() => `tpl_list:${localStorage.getItem('userId') || 'anon'}`)
 const opsWidth = ref(120)
@@ -344,6 +354,13 @@ function loadColState() {
   if(colState.value.length && !colState.value.some(c=>c.visible)) colState.value[0]!.visible=true
   preferredWidths.value = manualWidths.value ? Object.fromEntries(colState.value.map(c => [c.key, c.width ?? ALL_COLUMNS.find(item => item.key === c.key)?.width ?? 100])) : {}
   try { preferredOpsWidth.value = manualWidths.value ? Number(localStorage.getItem(`${colStoreKey.value}:ops_w`)) || 120 : undefined } catch { preferredOpsWidth.value = undefined }
+  resizedColumns.value = new Set()
+  if (manualWidths.value) {
+    try {
+      const keys = JSON.parse(localStorage.getItem(`${colStoreKey.value}:resized-widths`) || '[]')
+      if (Array.isArray(keys)) resizedColumns.value = new Set(keys.filter(key => key === 'ops' || ALL_COLUMNS.some(column => column.key === key)))
+    } catch { /* 旧设置或损坏的宽度标记按未单独调整处理。 */ }
+  }
   opsWidth.value = preferredOpsWidth.value ?? 120
 }
 function saveColState() { try { localStorage.setItem(colStoreKey.value, JSON.stringify(colState.value.map(({ key, visible }) => manualWidths.value ? { key, visible, width: preferredWidths.value[key] } : { key, visible }))) } catch { /* 存储不可用不阻断使用。 */ } }
@@ -356,7 +373,12 @@ function toggleCol(key: string) {
 }
 function autoColumns() {
   manualWidths.value = false; preferredWidths.value = {}; preferredOpsWidth.value = undefined
-  try { localStorage.removeItem(`${colStoreKey.value}:manual_widths`); localStorage.removeItem(`${colStoreKey.value}:ops_w`) } catch { /* 存储不可用不阻断使用。 */ }
+  resizedColumns.value.clear()
+  try {
+    localStorage.removeItem(`${colStoreKey.value}:manual_widths`)
+    localStorage.removeItem(`${colStoreKey.value}:ops_w`)
+    localStorage.removeItem(`${colStoreKey.value}:resized-widths`)
+  } catch { /* 存储不可用不阻断使用。 */ }
   saveColState(); void scheduleAutoFit()
 }
 function showAllCols() {
@@ -384,18 +406,25 @@ function moveCol(index: number, dir: -1 | 1) {
  */
 async function scheduleAutoFit() {
   await nextTick()
+  // 容器观察器可能在拖动过程中触发，松手前由鼠标位置决定预览宽度。
+  if (stopHeaderResize) return
   // 只测外层可见视口，不测被内容撑大的表格容器。
   const available = Math.max(0, (tableViewport.value?.clientWidth || 0) - 20 - 48 - 64)
   if (!available) return
   const visible = colState.value.filter(col => col.visible)
+  const preferredOps = manualWidths.value ? (preferredOpsWidth.value ?? 120) : 120
   const widths=fitTableColumns([
     ...visible.map(col=>{
       const definition=ALL_COLUMNS.find(item=>item.key===col.key)!
-      // 自动列宽为日期时间和名称保留可读空间；用户手动调宽仍可按原规则覆盖。
       const readableMin=manualWidths.value ? 90 : col.key==='createdAt' || col.key==='updatedAt' ? 170 : col.key==='name' ? 140 : 90
-      return {key:col.key,min:Math.max(readableMin,Array.from(definition.title).length*16+48),preferred:manualWidths.value ? (preferredWidths.value[col.key] ?? definition.width) : estimateTableColumnWidth(definition.title,demoRows.value.slice(0,50).map(row=>(row as any)[col.key]),definition.width),grow:true}
+      const preferred=manualWidths.value
+        ? (preferredWidths.value[col.key] ?? definition.width)
+        : estimateTableColumnWidth(definition.title,demoRows.value.slice(0,50).map(row=>(row as any)[col.key]),definition.width)
+      // 将手动指定的宽度纳入布局下限，其他列用尽可压缩空间后由表格横向滚动。
+      const min=Math.max(readableMin,Array.from(definition.title).length*16+48)
+      return {key:col.key,min,preferred,grow:true,keepPreferred:resizedColumns.value.has(col.key)}
     }),
-    {key:'__ops',min:120,preferred:manualWidths.value ? (preferredOpsWidth.value ?? 120) : 120},
+    {key:'__ops',min:120,preferred:preferredOps,keepPreferred:resizedColumns.value.has('ops')},
   ],available,!manualWidths.value)
   visible.forEach(col=>{col.width=widths[col.key]});opsWidth.value=widths.__ops
 }
@@ -427,7 +456,12 @@ function beginManualWidths() {
 function finishManualWidths(key:string) {
   if(key==='ops') preferredOpsWidth.value=opsWidth.value
   else { const col=colState.value.find(item=>item.key===key); if(col?.width) preferredWidths.value[key]=col.width }
-  try { localStorage.setItem(`${colStoreKey.value}:manual_widths`,'1'); if(preferredOpsWidth.value) localStorage.setItem(`${colStoreKey.value}:ops_w`,String(preferredOpsWidth.value)) } catch { /* 存储不可用不阻断使用。 */ }
+  resizedColumns.value.add(key)
+  try {
+    localStorage.setItem(`${colStoreKey.value}:manual_widths`,'1')
+    localStorage.setItem(`${colStoreKey.value}:resized-widths`,JSON.stringify([...resizedColumns.value]))
+    if(preferredOpsWidth.value) localStorage.setItem(`${colStoreKey.value}:ops_w`,String(preferredOpsWidth.value))
+  } catch { /* 存储不可用不阻断使用。 */ }
   saveColState(); void scheduleAutoFit()
 }
 function columnPreferredWidth(key:string) {
@@ -457,38 +491,33 @@ function onHeaderMouseMove(key: string, e: MouseEvent) {
 }
 function onHeaderMouseLeave(e: MouseEvent) { (e.currentTarget as HTMLElement).style.cursor = '' }
 function onHeaderMouseDown(key: string, e: MouseEvent) {
-  if (key === 'index' || key === 'selection') return
+  if (e.button !== 0 || key === 'index' || key === 'selection') return
   const th = e.currentTarget as HTMLTableCellElement
   const rect = th.getBoundingClientRect()
-  const atOpsLeft = key === 'ops' && e.clientX <= rect.left + 16
-  const atOpsRight = key === 'ops' && e.clientX >= rect.right - 16
-  if (atOpsLeft || atOpsRight) {
-    beginManualWidths()
-    const fromLeft = atOpsLeft
-    const startX = e.clientX
-    const startW = opsWidth.value
-    const onMove = (ev: MouseEvent) => onColResize('ops', fromLeft ? startW - (ev.clientX - startX) : startW + (ev.clientX - startX))
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp)
-      document.body.style.cursor = ''; suppressHeaderClickUntil = Date.now() + 300; stopHeaderResize=undefined; finishManualWidths('ops')
-    }
-    stopHeaderResize?.(); stopHeaderResize=onUp
-    document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp)
-    document.body.style.cursor = 'col-resize'
-    e.preventDefault(); e.stopPropagation()
-    return
-  }
-  if (key === 'ops') return
-  if (e.clientX < rect.right - 14) return
-  beginManualWidths()
+  const fromLeft = key === 'ops' && e.clientX <= rect.left + 16
+  const edgeWidth = key === 'ops' ? 16 : 14
+  if (!fromLeft && e.clientX < rect.right - edgeWidth) return
+  stopHeaderResize?.()
   const startX = e.clientX
-  const startW = rect.width
-  const onMove = (ev: MouseEvent) => onColResize(key, startW + (ev.clientX - startX))
+  const startW = key === 'ops' ? opsWidth.value : rect.width
+  let moved = false
+  const onMove = (ev: MouseEvent) => {
+    const delta = ev.clientX - startX
+    if (!moved && !delta) return
+    if (!moved) beginManualWidths()
+    moved = true
+    onColResize(key, startW + (fromLeft ? -delta : delta))
+    updateGuide(key === 'ops' ? opsWidth.value : (colState.value.find(column => column.key === key)?.width ?? startW))
+  }
   const onUp = () => {
     document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp)
-    document.body.style.cursor = ''; suppressHeaderClickUntil = Date.now() + 300; stopHeaderResize=undefined; finishManualWidths(key)
+    endGuide()
+    document.body.style.cursor = ''; suppressHeaderClickUntil = Date.now() + 300; stopHeaderResize=undefined
+    if (moved) finishManualWidths(key)
+    else void scheduleAutoFit()
   }
-  stopHeaderResize?.(); stopHeaderResize=onUp
+  stopHeaderResize=onUp
+  startGuide(th,tableViewport.value,startW,fromLeft)
   document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp)
   document.body.style.cursor = 'col-resize'
   e.preventDefault(); e.stopPropagation()
@@ -527,6 +556,8 @@ const scrollWidth = computed(() => 48 + 64 + opsWidth.value + colState.value.fil
 const showDlg = ref(false)
 // 模式二使用独立示例数据；引用选择只在确认后写入表单，保存后才加入演示列表。
 const modeTwoOpen = ref(false)
+const basicSaveFeedback = useSavedRowAfterModalClose(highlightSavedRow, () => showDlg.value || modeTwoOpen.value)
+const modeTwoSaveFeedback = useSavedRowAfterModalClose(highlightSavedRow, () => showDlg.value || modeTwoOpen.value)
 const modeTwoSaving = ref(false)
 const modeTwoActive = ref('basic')
 type ModeTwoDetail = { id: number; name: string; quantity: number | null }
@@ -600,8 +631,10 @@ async function saveModeTwo() {
     // 示例数据仅进入当前页面内存；真实业务必须调用接口，并重新校验关联对象与权限。
     const data=modeTwoForm.value
     const now=dayjs().format(demoTimeFormat)
-    demoRows.value.unshift({id:`mode-two-${Date.now()}`,code:data.code.trim(),name:data.name.trim(),orgId:data.orgId!,type:data.type,status:'0',amount:0,owner:modeTwoOwners.value.map(person=>person.name).join('、'),ownerIds:[...data.ownerIds],remark:data.remark,createdAt:now,updatedAt:now,reviewStatus:'pending',detailGroups:data.details.length ? [{title:'示例明细',items:data.details.map(line=>`${line.name.trim()} · ${line.quantity} 件`)}] : []})
+    const savedId=`mode-two-${Date.now()}`
+    demoRows.value.unshift({id:savedId,code:data.code.trim(),name:data.name.trim(),orgId:data.orgId!,type:data.type,status:'0',amount:0,owner:modeTwoOwners.value.map(person=>person.name).join('、'),ownerIds:[...data.ownerIds],remark:data.remark,createdAt:now,updatedAt:now,reviewStatus:'pending',detailGroups:data.details.length ? [{title:'示例明细',items:data.details.map(line=>`${line.name.trim()} · ${line.quantity} 件`)}] : []})
     backup.clear()
+    modeTwoSaveFeedback.queueSavedRow(savedId)
     modeTwoOpen.value=false; message.success('已保存到示例列表，刷新后重置')
   } finally { modeTwoSaving.value=false }
 }
@@ -756,7 +789,10 @@ async function saveRow(continueAdding = false) {
       await nextTick()
       formRef.value?.clearValidate()
       codeInput.value?.focus({ cursor: 'all' })
-    } else showDlg.value = false
+    } else {
+      basicSaveFeedback.queueSavedRow(row.id)
+      showDlg.value = false
+    }
     message.success('已保存（内存演示，刷新即重置）')
   } catch (error: any) {
     const name = error?.errorFields?.[0]?.name
@@ -772,7 +808,7 @@ function removeOne(row: any) {
   })
 }
 function toggleStatus(row: any, checked: any) {
-  Modal.confirm({ title: checked ? '启用该记录？' : '停用该记录？', content: checked ? '启用后可再次用于新业务。' : '停用后不能新建引用，已有业务继续执行。', okText: '确认', cancelText: '取消', onOk: () => { row.status = checked ? '0' : '1'; markDemoUpdated(row); message.success(checked ? '已启用（内存演示）' : '已停用（内存演示）') } })
+  return confirmStatusChange({ title: checked ? '启用该记录？' : '停用该记录？', content: checked ? '启用后可再次用于新业务。' : '停用后不能新建引用，已有业务继续执行。', okText: '确认', cancelText: '取消', onOk: () => { row.status = checked ? '0' : '1'; markDemoUpdated(row); message.success(checked ? '已启用（内存演示）' : '已停用（内存演示）') } })
 }
 
 // 以下为可选标准能力的演示；不连接业务接口，也不预设实际模块的审核、导入或删除规则。
@@ -972,7 +1008,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
       <a-button type="primary" @click="runSearch">查询</a-button>
       <a-button @click="resetFilters">重置</a-button>
       <span class="filter-spacer"></span>
-      <a-button :disabled="!hasSelection" @click="openBatchStatus">批量启停{{ hasSelection ? `（${selectedRowKeys.length}）` : '' }}</a-button>
+      <a-button :disabled="!hasSelection" :loading="batchStatusVisible" @click="openBatchStatus">批量启停{{ hasSelection ? `（${selectedRowKeys.length}）` : '' }}</a-button>
       <a-button :disabled="!hasSelection" @click="batchEdit">批量修改</a-button>
       <a-button :disabled="!hasSelection" @click="batchAudit">批量审核</a-button>
       <a-button :disabled="!hasSelection" danger @click="removeBatch">
@@ -984,7 +1020,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
         <a-button><SettingOutlined />列设置</a-button>
         <template #overlay>
           <a-card class="col-set-panel" :body-style="{ padding: '8px 4px' }">
-            <div class="col-set-hint">可拖动表头，或使用 − / + 每次调整 10 像素；空间不足时会临时压缩。自动列宽保留显示列与顺序。</div>
+            <div class="col-set-hint">可拖动表头，或使用 − / + 每次调整 10 像素。手动调整的列会保留宽度，空间不足时可横向滚动。</div>
             <div v-for="(c, i) in colState" :key="c.key" class="col-set-item">
               <a-checkbox :checked="c.visible" @change="toggleCol(c.key)">{{ colTitle(c.key) }}</a-checkbox>
               <span class="col-move">
@@ -1015,6 +1051,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
     </template>
     <template #default>
       <div ref="tableViewport" class="tpl-viewport">
+        <ColumnResizeGuide :guide="guide" />
         <a-table
           :columns="columns"
           :data-source="pagedRows"
@@ -1024,6 +1061,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
           :scroll="{ x: scrollWidth, y: 'calc(100vh - 390px)' }"
           table-layout="fixed"
           row-key="id"
+          :row-class-name="rowClassName"
           size="middle"
           class="tpl-table zy-fill-table"
           @change="onTableChange"
@@ -1039,7 +1077,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
               <a-tag :color="typeColorOf(record.type)">{{ record.type }}</a-tag>
             </template>
             <template v-else-if="column.key === 'status'">
-              <a-switch :checked="record.status === '0'" checked-children="启用" un-checked-children="停用" @change="(v: any) => toggleStatus(record, v)" />
+              <StandardStatusAction :checked="record.status === '0'" :change-status="v => toggleStatus(record, v)" />
             </template>
             <template v-else-if="column.key === 'reviewStatus'">
               <a-tag :color="record.reviewStatus === 'approved' ? 'green' : 'orange'">{{ record.reviewStatus === 'approved' ? '已审核' : '待审核' }}</a-tag>
@@ -1087,6 +1125,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
     <!-- 新增/编辑弹窗（B.5.1.2） -->
     <a-modal
       :open="showDlg"
+      :after-close="basicSaveFeedback.highlightAfterClose"
       :mask-closable="false"
       :keyboard="false"
       :title="isEdit ? '编辑演示记录' : '新增演示记录'"
@@ -1141,7 +1180,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
       <template #footer><div class="continuous-add-footer"><DocumentBackupStatus :text="backup.status.value" /><a-button :disabled="saving" @click="closeForm">取消</a-button><a-button v-if="!isEdit" :loading="saving" @click="saveRow(true)">保存并新增</a-button><a-button type="primary" :loading="saving" @click="saveRow()">保存</a-button></div></template>
     </a-modal>
     <!-- 分区表单示例包含引用选择、明细编辑和保存确认；数据只保留在演示列表。 -->
-    <a-modal :open="modeTwoOpen" title="新增页面模式二（示例）" :width="1080" :body-style="{ padding: 0, overflowX: 'hidden' }" :mask-closable="false" :keyboard="!modeTwoSaving" :closable="!modeTwoSaving" :footer="null" @cancel="closeModeTwo">
+    <a-modal :open="modeTwoOpen" :after-close="modeTwoSaveFeedback.highlightAfterClose" title="新增页面模式二（示例）" :width="1080" :body-style="{ padding: 0, overflowX: 'hidden' }" :mask-closable="false" :keyboard="!modeTwoSaving" :closable="!modeTwoSaving" :footer="null" @cancel="closeModeTwo">
       <div class="mode-two-layout">
         <EditorSectionNav eyebrow="功能模板" title="创建示例资料" description="按需要填写，也可以通过左侧导航定位。" :sections="modeTwoSections" :active="modeTwoActive" @select="goToModeTwo" />
         <div ref="modeTwoContent" class="mode-two-content" @scroll.passive="syncModeTwoSection">

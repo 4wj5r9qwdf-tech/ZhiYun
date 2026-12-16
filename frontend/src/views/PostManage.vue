@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
@@ -290,7 +292,7 @@ watch(() => form.value.postName, (v) => {
 function changePostStatus(row: { postId: string | number; postName: string }, checked: unknown) {
   const enabled = checked === true
   const action = enabled ? '启用' : '停用'
-  Modal.confirm({
+  return confirmStatusChange({
     title: `确认${action}岗位「${row.postName}」？`,
     content: enabled ? '启用后可再次分配此岗位。' : '已分配人员的岗位不能停用。',
     okText: '确认',
@@ -479,8 +481,7 @@ onMounted(() => { loadList(); loadRootOrg(); loadColState() })
           {{ (pageNum - 1) * pageSize + index + 1 }}
         </template>
         <template v-if="column.key === 'status'">
-          <a-switch :checked="record.status === '0'" :disabled="!can('system:post:edit')"
-            checked-children="启用" un-checked-children="停用" @change="value => changePostStatus({ postId: record.postId, postName: record.postName }, value)" />
+          <StandardStatusAction :checked="record.status === '0'" :disabled="!can('system:post:edit')" :change-status="value => changePostStatus({ postId: record.postId, postName: record.postName }, value)" />
         </template>
         <template v-else-if="column.key === 'ops'">
           <div class="ops-btns">

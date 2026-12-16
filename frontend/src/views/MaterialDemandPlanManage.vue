@@ -69,6 +69,8 @@ function changeListPage(page: number, size: number) {
   listPageSize.value = size
   void load()
 }
+const listTable=ref<InstanceType<typeof FoundationTable>>()
+let savedPlanId: string | undefined
 const rows=ref<any[]>([]),loading=ref(false),busy=ref(false), form=ref<any>(), tableKeyword=ref(''),tableStatus=ref<string>(),tableCalcStatus=ref<string>(),tablePo=ref('')
 const applied=ref({keyword:'',status:undefined as string|undefined,calculationStatus:undefined as string|undefined,poNumber:''})
 type ReferenceType = 'customerOrder'|'outputPlan'
@@ -392,9 +394,13 @@ async function open(row:any,savedDocument?:any){
 function prepare(data:any){const copy=structuredClone(data);copy.items=(copy.items||[]).map((item:any)=>({...item,originalQuantity:item.originalRaw ?? String(item.originalQuantity),plannedQuantity:item.plannedRaw ?? String(item.plannedQuantity),_savedQuantity:item.plannedRaw ?? String(item.plannedQuantity)}));return copy}
 /** 关闭详情前保护未保存数量调整，确认后移除路由中的计划定位。 / Protect unsaved quantity edits before leaving the detail view. */
 function close(){
-  const leave=()=>{
+  const leave=async()=>{
+    // 列表在保存后已刷新，等详情卸载和列表重新挂载，再提示当前可见的对应行。
+    const savedId=savedPlanId===String(form.value?.id) ? savedPlanId : undefined
+    savedPlanId=undefined
     form.value=undefined
-    void router.replace({query:{}})
+    await router.replace({query:{}})
+    if (savedId && !form.value && !creating.value) void listTable.value?.highlightSavedRow?.(savedId)
   }
   if (hasPendingChanges.value) {
     Modal.confirm({title:'放弃未保存的计划调整？',okText:'放弃修改',cancelText:'继续编辑',onOk:leave})
@@ -545,6 +551,7 @@ async function saveDraft() {
         {outputPlanId:outputReference.value?selected.id:undefined,existingPlanId:existingId,
           existingRevision:sourcePreview.value?.existingRevision},60_000)
       await open(saved,saved)
+      savedPlanId=String(saved.id)
       message.success('物料需求草稿已保存')
       await load()
     } catch(error:any) {
@@ -579,6 +586,7 @@ async function generate(row:{orderId:string},outputId?:string) {
     const path='/generate/'+row.orderId+(outputId?'/from-output/'+outputId:'')
     const result=await call('post',path,{remark:creating.value?remarkValue.value.trim():''})
     await open(result)
+    savedPlanId=String(result.id)
     await load()
   } catch(error:any) { message.error(error?.response?.data?.msg||error.message||'保存草稿失败') }
   finally { busy.value=false }
@@ -594,6 +602,7 @@ async function saveQuantities() {
     const payload={revision:form.value.revision,reason:hasChanges.value?fullAdjustmentReason():'',remark:remarkValue.value.trim(),manualTotalUnits:manualTotalUnits.value,
       items:changedItems.value.map((item:any)=>({itemId:item.itemId,plannedQuantity:item.plannedQuantity}))}
     form.value=prepare(await call('put','/'+form.value.id+'/draft',payload))
+    savedPlanId=String(form.value.id)
     manualTotalUnits.value={...(form.value.document?.manualTotalUnits || {})};savedManualTotalUnits.value={...manualTotalUnits.value}
     savedRemark.value=String(form.value.document?.demandRemark || '');remarkValue.value=savedRemark.value
     adjustmentReason.value=''
@@ -673,7 +682,7 @@ onMounted(load)
       <label class="zy-filter-field"><span>算料状态</span><a-select v-model:value="tableCalcStatus" allow-clear placeholder="全部状态" style="width:145px" :options="calculationOptions" /></label>
       <label class="zy-filter-field"><span>单据状态</span><a-select v-model:value="tableStatus" allow-clear placeholder="全部状态" style="width:130px" :options="statusOptions" /></label>
     </template>
-    <FoundationTable page-toolbar storage-key="material_demand_plan_list" :server-total="listTotal"
+    <FoundationTable ref="listTable" page-toolbar storage-key="material_demand_plan_list" :server-total="listTotal"
       :server-page="listPage" :server-page-size="listPageSize" @page-change="changeListPage"
       :columns="columns" :rows="listRows" :loading="loading" :action-width="110">
       <template #actions>

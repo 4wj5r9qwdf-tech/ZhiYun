@@ -3,7 +3,7 @@
 文件版本：1.1.0
 功能目的：为织云 ERP 页面提供可复用的基础资料表格展示或交互能力。
 设计思路：以属性接收调用页面提供的数据和配置，以事件返回用户操作；组件不决定业务授权。
-实现方法：封装列配置和分页，业务顺序模式按传入顺序连续展示，并允许自定义行事件和序号。主列表填满父容器，单据内嵌表格可设置明确的表体高度上限。
+实现方法：封装列配置和分页，业务顺序模式按传入顺序连续展示，并允许自定义行事件和序号。序号固定在左侧居中显示，列宽单独记忆。主列表填满父容器，内嵌表格可限制表体高度。
 关键约束：不能绕过调用页或服务端的数据权限。
 依赖与引用：Docs/规范/前端规范.md；frontend/src/components/StandardColumnSettings.vue；frontend/src/utils/tableColumnLayout.ts
 初始开发人员：JY（织云项目自研内容）
@@ -24,11 +24,14 @@ AI辅助工具：Codex（智能体）
  * Shared foundation table following the approved template, with per-user column preferences.
  */
 import '../assets/standard-list-fill.css'
-import { computed, inject, nextTick, onMounted, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, onMounted, onBeforeUnmount, onDeactivated, ref, watch, type Ref } from 'vue'
 import { CloseOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import { compareTableValues, estimateTableColumnWidth, fitTableColumns } from '../utils/tableColumnLayout'
 import StandardColumnSettings from './StandardColumnSettings.vue'
+import ColumnResizeGuide from './ColumnResizeGuide.vue'
+import { useColumnResizeGuide } from '../composables/useColumnResizeGuide'
+import { useSavedRowHighlight } from '../composables/useSavedRowHighlight'
 export type FoundationColumn = { key: string; title: string; width?: number; minWidth?: number; numeric?: boolean; defaultVisible?: boolean; serverSortable?: boolean; filters?: { text: string; value: string }[]; filterMultiple?: boolean; serverFilterable?: boolean }
 type Direction = 'ascend' | 'descend'
 const props = defineProps<{ storageKey: string; columns: FoundationColumn[];
@@ -44,13 +47,20 @@ const emit = defineEmits<{ (e: 'update:selectedKeys', keys: string[]): void; (e:
 let stopResize: (() => void) | undefined
 let suppressClickUntil = 0
 const state = ref<{ key: string; visible: boolean; width: number }[]>([])
+const defaultIndexWidth = 64
+const minimumIndexWidth = 56
+const indexWidth = ref(defaultIndexWidth)
 const actionWidth = ref(props.actionWidth ?? 220)
 const tableRoot = ref<HTMLElement>()
+const { guide, startGuide, updateGuide, endGuide } = useColumnResizeGuide()
+const { highlightSavedRow, savedRowClass } = useSavedRowHighlight(tableRoot)
+defineExpose({ highlightSavedRow })
+const rowClassName = (row: { id: string|number }) => savedRowClass(row.id)
 const manualWidths = ref(false)
-// 手动宽度作为用户偏好保留；视口不足时只压缩当前显示宽度，视口恢复后还原偏好。
-// Keep user widths as preferences; temporarily compress them to fit, then restore when space returns.
+// 进入手动模式时记录各列基准，只有实际调整过的列必须保留指定宽度。
 const preferredWidths = ref<Record<string, number>>({})
 const preferredActionWidth = ref<number>()
+const resizedColumns = ref(new Set<string>())
 let widthObserver: ResizeObserver | undefined
 const page = ref(1), pageSize = ref(20), dragged = ref('')
 const clientFilters = ref<Record<string, string[]>>({})
@@ -77,8 +87,18 @@ const minimumWidth=(key:string)=>{
 const actionMinimumWidth=()=>Math.max(0,props.actionMinWidth ?? Math.min(120,props.actionWidth ?? 220))
 /** 恢复当前用户列偏好，新增列自动补齐。 / Restore only known columns and append newly introduced fields. */
 function restore() {
+  // 序号宽度单独保存，避免把固定列写入已有的显隐与排序偏好。
+  indexWidth.value = defaultIndexWidth
+  try {
+    const saved = localStorage.getItem(`${preferenceKey.value}:index-width`)
+    if (saved && Number.isFinite(Number(saved))) indexWidth.value = Math.max(minimumIndexWidth, Math.round(Number(saved)))
+  } catch { /* 存储不可用时使用默认宽度。 */ }
   try { manualWidths.value = localStorage.getItem(`${preferenceKey.value}:manual-widths`) === '1' || !!localStorage.getItem(`${preferenceKey.value}:action-width`) } catch { manualWidths.value = false }
-  try { actionWidth.value = Math.max(120,actionMinimumWidth(), Number(localStorage.getItem(`${preferenceKey.value}:action-width`)) || props.actionWidth || 220) } catch { actionWidth.value = Math.max(actionMinimumWidth(),props.actionWidth ?? 220) }
+  try {
+    const saved = localStorage.getItem(`${preferenceKey.value}:action-width`)
+    const width = manualWidths.value && saved !== null && Number.isFinite(Number(saved)) ? Number(saved) : (props.actionWidth ?? 220)
+    actionWidth.value = Math.max(actionMinimumWidth(), width)
+  } catch { actionWidth.value = Math.max(actionMinimumWidth(),props.actionWidth ?? 220) }
   let saved: typeof state.value = []
   try { saved = JSON.parse(localStorage.getItem(preferenceKey.value) || '[]') } catch { /* 损坏偏好回退默认。 / Fall back on corrupt preferences. */ }
   if (!Array.isArray(saved)) saved = []
@@ -89,6 +109,20 @@ function restore() {
   if(state.value.length && !state.value.some(c=>c.visible)) state.value[0]!.visible=true
   preferredWidths.value = manualWidths.value ? Object.fromEntries(state.value.map(c => [c.key, c.width])) : {}
   preferredActionWidth.value = manualWidths.value ? actionWidth.value : undefined
+  resizedColumns.value = new Set()
+  if (manualWidths.value) {
+    try {
+      const rawKeys=localStorage.getItem(`${preferenceKey.value}:resized-widths`)
+      // 旧版没有区分哪些列拖过，保留已保存的那组宽度，避免升级时重新压缩旧布局。
+      const savedKeys=rawKeys===null
+        ? [
+          ...saved.filter(item=>item && typeof item.width==='number' && Number.isFinite(item.width)).map(item=>item.key),
+          ...(localStorage.getItem(`${preferenceKey.value}:action-width`) !== null ? ['__action'] : []),
+        ]
+        : JSON.parse(rawKeys)
+      if (Array.isArray(savedKeys)) resizedColumns.value = new Set(savedKeys.filter(key => key === '__action' || props.columns.some(column => column.key === key)))
+    } catch { /* 损坏的单列标记不影响表格显示。 */ }
+  }
   void scheduleAutoFit()
 }
 /** 持久化仅保存视图设置，失败不影响业务。 / Persist non-sensitive per-user view preferences. */
@@ -103,27 +137,54 @@ function persist() {
 /** 按外层列表容器宽度自适应，避免读取被表格内容撑大的滚动体宽度。 / Fit to the outer list viewport, never to the content-expanded scroll body. */
 async function scheduleAutoFit() {
   await nextTick()
+  // 容器重新布局时不覆盖正在拖动的宽度。
+  if (stopResize) return
   // 滚动体可能按列宽扩展，不能用它测视口，否则会把已有溢出继续均分放大。
   // The scroll body may expand with its columns; measuring it would amplify existing overflow.
   const available=Math.max(0,(tableRoot.value?.clientWidth || 0)-20)
   if(!available)return
   const visible=state.value.filter(c=>c.visible)
-  const fixed=(props.selectedKeys?48:0)+64
+  const fixed=(props.selectedKeys?48:0)+indexWidth.value
   const operationMinimum=actionMinimumWidth()
-  // 手动偏好始终保存在 preferredWidths；压缩结果只用于当前视口，不回写偏好。
+  // 未手调的列仍可压缩；手调列和其他列的最小宽度放不下时，交给横向滚动。
   const widths=fitTableColumns([
-    ...visible.map(c=>{const definition=props.columns.find(d=>d.key===c.key)!;return { key:c.key, min:minimumWidth(c.key), preferred:manualWidths.value ? (preferredWidths.value[c.key] ?? c.width) : estimateTableColumnWidth(definition.title,props.serverTotal===undefined ? props.rows.slice(0,50).map(row=>row[c.key]) : [],definition.width), grow:true }}),
-    {key:'__action',min:operationMinimum,preferred:manualWidths.value ? (preferredActionWidth.value ?? actionWidth.value) : (props.actionWidth ?? 220)},
+    ...visible.map(c=>{
+      const definition=props.columns.find(d=>d.key===c.key)!
+      return {
+        key:c.key,min:minimumWidth(c.key),
+        preferred:manualWidths.value ? (preferredWidths.value[c.key] ?? c.width) : estimateTableColumnWidth(definition.title,props.serverTotal===undefined ? props.rows.slice(0,50).map(row=>row[c.key]) : [],definition.width),
+        grow:true,keepPreferred:resizedColumns.value.has(c.key),
+      }
+    }),
+    {key:'__action',min:operationMinimum,preferred:manualWidths.value ? (preferredActionWidth.value ?? actionWidth.value) : (props.actionWidth ?? 220),keepPreferred:resizedColumns.value.has('__action')},
   ],available-fixed,!manualWidths.value)
   visible.forEach(c=>{c.width=widths[c.key]})
   actionWidth.value=widths.__action
 }
 /** 重置到列定义默认值。 / Reset the current view to configured defaults. */
-function resetColumns() { try { localStorage.removeItem(preferenceKey.value); localStorage.removeItem(`${preferenceKey.value}:action-width`);localStorage.removeItem(`${preferenceKey.value}:manual-widths`) } catch { /* 继续恢复内存默认值。 / Continue with in-memory defaults. */ }; restore() }
+function resetColumns() {
+  stopResize?.()
+  try {
+    localStorage.removeItem(preferenceKey.value)
+    localStorage.removeItem(`${preferenceKey.value}:index-width`)
+    localStorage.removeItem(`${preferenceKey.value}:action-width`)
+    localStorage.removeItem(`${preferenceKey.value}:manual-widths`)
+    localStorage.removeItem(`${preferenceKey.value}:resized-widths`)
+  } catch { /* 继续恢复内存默认值。 */ }
+  restore()
+}
 /** 仅恢复自动列宽，保留用户选择的列与顺序。 */
 function autoColumns() {
+  stopResize?.()
+  indexWidth.value=defaultIndexWidth
   manualWidths.value=false; preferredWidths.value={}; preferredActionWidth.value=undefined
-  try { localStorage.removeItem(`${preferenceKey.value}:manual-widths`); localStorage.removeItem(`${preferenceKey.value}:action-width`) } catch { /* 不影响当前显示。 */ }
+  resizedColumns.value.clear()
+  try {
+    localStorage.removeItem(`${preferenceKey.value}:index-width`)
+    localStorage.removeItem(`${preferenceKey.value}:manual-widths`)
+    localStorage.removeItem(`${preferenceKey.value}:action-width`)
+    localStorage.removeItem(`${preferenceKey.value}:resized-widths`)
+  } catch { /* 不影响当前显示。 */ }
   persist(); void scheduleAutoFit()
 }
 /** 至少保留一列数据，避免误操作后表格只剩序号和操作。 */
@@ -134,55 +195,109 @@ function setVisible(key:string, visible:boolean) {
 }
 /** 调整列顺序，拖拽和设置面板共用。 / Reorder columns consistently from both controls. */
 function move(from: number, to: number) { if (from < 0 || to < 0 || to >= state.value.length) return; const [item] = state.value.splice(from, 1); if (item) state.value.splice(to, 0, item); persist() }
-// 列设置里的按钮与拖拽共用偏好；空间不足时只临时压缩显示，不覆盖期望宽度。
+/** 拖动和加减按钮共用写入路径，保留用户明确调整过的列。 */
+function commitWidth(key: string, width: number) {
+  if (key==='__index') {
+    // 序号宽度固定，调整后按剩余可用空间适配其余列。
+    indexWidth.value=width
+    try { localStorage.setItem(`${preferenceKey.value}:index-width`, String(width)) } catch { /* 仍可在当前界面调整。 */ }
+    void scheduleAutoFit()
+    return
+  }
+  if (!manualWidths.value) {
+    preferredWidths.value=Object.fromEntries(state.value.map(column=>[column.key,column.width]))
+    preferredActionWidth.value=actionWidth.value
+  }
+  manualWidths.value=true
+  if (key==='__action') preferredActionWidth.value=width
+  else preferredWidths.value[key]=width
+  resizedColumns.value.add(key)
+  try {
+    localStorage.setItem(`${preferenceKey.value}:manual-widths`,'1')
+    localStorage.setItem(`${preferenceKey.value}:resized-widths`,JSON.stringify([...resizedColumns.value]))
+    if (preferredActionWidth.value !== undefined) localStorage.setItem(`${preferenceKey.value}:action-width`,String(preferredActionWidth.value))
+  } catch { /* 偏好不可写时仍可调整当前视图。 */ }
+  persist()
+  void scheduleAutoFit()
+}
 function adjustColumnWidth(key:string,delta:number) {
   const item=state.value.find(column=>column.key===key)
   if(!item || !item.visible)return
-  if(!manualWidths.value){preferredWidths.value=Object.fromEntries(state.value.map(column=>[column.key,column.width]));preferredActionWidth.value=actionWidth.value}
-  manualWidths.value=true
-  item.width=Math.max(minimumWidth(key),Math.round((preferredWidths.value[key] ?? item.width)+delta))
-  preferredWidths.value[key]=item.width
-  try{localStorage.setItem(`${preferenceKey.value}:manual-widths`,'1')}catch{/* 偏好不可写时仍可调整当前视图。 */}
-  persist();void scheduleAutoFit()
+  commitWidth(key,Math.max(minimumWidth(key),Math.round((preferredWidths.value[key] ?? item.width)+delta)))
 }
 function adjustActionWidth(delta:number) {
-  if(!manualWidths.value){preferredWidths.value=Object.fromEntries(state.value.map(column=>[column.key,column.width]));preferredActionWidth.value=actionWidth.value}
-  manualWidths.value=true
-  actionWidth.value=Math.max(actionMinimumWidth(),Math.round((preferredActionWidth.value ?? actionWidth.value)+delta))
-  preferredActionWidth.value=actionWidth.value
-  try{localStorage.setItem(`${preferenceKey.value}:manual-widths`,'1');localStorage.setItem(`${preferenceKey.value}:action-width`,String(actionWidth.value))}catch{/* 偏好不可写时仍可调整当前视图。 */}
-  persist();void scheduleAutoFit()
+  commitWidth('__action',Math.max(actionMinimumWidth(),Math.round((preferredActionWidth.value ?? actionWidth.value)+delta)))
 }
-/** 将表头右缘拖动转换为可持久化列宽。 / Resize from the header edge without triggering sorting. */
+function adjustIndexWidth(delta:number) {
+  commitWidth('__index', Math.max(minimumIndexWidth, indexWidth.value + delta))
+}
+/** 普通列从右缘拖动，操作列还可从左缘拖动。拖动期间只预览，松手后保存。 */
 function resize(key: string, event: MouseEvent) {
+  if (event.button !== 0) return
   const cell = event.currentTarget as HTMLElement
-  if (event.clientX < cell.getBoundingClientRect().right - 14) return
-  const item = state.value.find(c => c.key === key); if (!item) return
-  if(!manualWidths.value){preferredWidths.value=Object.fromEntries(state.value.map(c=>[c.key,c.width]));preferredActionWidth.value=actionWidth.value}
-  manualWidths.value=true;try{localStorage.setItem(`${preferenceKey.value}:manual-widths`,'1')}catch{/* 存储不可用不阻塞拖动。 / Resizing works without storage. */}
-  const origin = event.clientX, width = item.width
-  const minimum=minimumWidth(key)
-  const onMove = (e: MouseEvent) => { item.width = Math.max(minimum, width + e.clientX - origin) }
+  const rect=cell.getBoundingClientRect()
+  const action=key==='__action'
+  const fromLeft=action && event.clientX<=rect.left+14
+  if (!fromLeft && event.clientX<rect.right-14) return
+  const item=state.value.find(c=>c.key===key)
+  const fixedWidth=action ? actionWidth : key==='__index' ? indexWidth : undefined
+  if (!fixedWidth && !item) return
   stopResize?.()
-  const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); stopResize=undefined; suppressClickUntil=Date.now()+300; preferredWidths.value[key]=item.width;persist();void scheduleAutoFit() }
-  stopResize=onUp
-  document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp); event.preventDefault(); event.stopPropagation()
-}
-/** 操作列宽度按用户保存，适配不同页面的按钮数量。 / Persist the operation column width per user and page. */
-function resizeAction(event: MouseEvent) {
-  const cell=event.currentTarget as HTMLElement
-  if(event.clientX<cell.getBoundingClientRect().right-14)return
-  if(!manualWidths.value){preferredWidths.value=Object.fromEntries(state.value.map(c=>[c.key,c.width]));preferredActionWidth.value=actionWidth.value}
-  manualWidths.value=true;try{localStorage.setItem(`${preferenceKey.value}:manual-widths`,'1')}catch{/* 存储不可用不阻塞拖动。 / Resizing works without storage. */}
-  const origin=event.clientX, width=actionWidth.value
-  const onMove=(e:MouseEvent)=>{actionWidth.value=Math.max(actionMinimumWidth(),width+e.clientX-origin)}
-  stopResize?.()
-  const onUp=()=>{document.removeEventListener('mousemove',onMove);document.removeEventListener('mouseup',onUp);stopResize=undefined;preferredActionWidth.value=actionWidth.value;persist();try{localStorage.setItem(`${preferenceKey.value}:action-width`,String(actionWidth.value))}catch{/* 不影响列表使用。 / Storage is optional. */}void scheduleAutoFit()}
-  stopResize=onUp;document.addEventListener('mousemove',onMove);document.addEventListener('mouseup',onUp);event.preventDefault();event.stopPropagation()
+  const origin=event.clientX
+  const previousWidth=fixedWidth?.value ?? item!.width
+  const width=rect.width || previousWidth
+  const minimum=action ? actionMinimumWidth() : key==='__index' ? minimumIndexWidth : minimumWidth(key)
+  let preview: number | undefined
+  const setPreviewWidth=(value:number)=>{
+    if (fixedWidth) fixedWidth.value=value
+    else item!.width=value
+  }
+  const onMove=(move:MouseEvent)=>{
+    const delta=move.clientX-origin
+    if (preview===undefined && !delta) return
+    preview=Math.max(minimum,Math.round(width+(fromLeft ? -delta : delta)))
+    setPreviewWidth(preview)
+    updateGuide(preview)
+  }
+  const cleanup=()=>{
+    document.removeEventListener('mousemove',onMove)
+    document.removeEventListener('mouseup',onUp)
+    document.body.style.cursor=''
+    endGuide()
+    stopResize=undefined
+  }
+  const onUp=()=>{
+    cleanup()
+    suppressClickUntil=Date.now()+300
+    if (preview!==undefined) commitWidth(key,preview)
+    else void scheduleAutoFit()
+  }
+  stopResize=()=>{
+    cleanup()
+    // 标签切换或重新发起拖动时，恢复松手确认前的列宽。
+    if (preview!==undefined) setPreviewWidth(previousWidth)
+  }
+  startGuide(cell,tableRoot.value,width,fromLeft)
+  document.addEventListener('mousemove',onMove)
+  document.addEventListener('mouseup',onUp)
+  document.body.style.cursor='col-resize'
+  event.preventDefault()
+  event.stopPropagation()
 }
 const continuous = computed(() => props.orderedRows && props.serverTotal === undefined)
+const indexTitle = computed(() => continuous.value ? '顺序' : '序号')
 const columns = computed(() => [
-  { key: 'index', title: continuous.value ? '顺序' : '序号', width: 64, fixed: 'left' as const, customHeaderCell: () => ({ class: 'zy-th-noresize' }) },
+  { key: 'index', title: indexTitle.value, width: indexWidth.value, fixed: 'left' as const, align: 'center' as const,
+    customHeaderCell: () => ({
+      // 固定列表头的伪元素用于滚动阴影，在右缘直接反馈鼠标光标。
+      class: 'index-th',
+      onMousedown: (event: MouseEvent) => resize('__index', event),
+      onMousemove: (event: MouseEvent) => {
+        const cell=event.currentTarget as HTMLElement
+        cell.style.cursor=event.clientX>=cell.getBoundingClientRect().right-14 ? 'col-resize' : ''
+      },
+      onMouseleave: (event: MouseEvent) => { (event.currentTarget as HTMLElement).style.cursor='' },
+    }) },
   ...state.value.filter(c => c.visible).map(c => {
     const definition = props.columns.find(d => d.key === c.key)!
     const server=props.serverTotal !== undefined
@@ -194,10 +309,10 @@ const columns = computed(() => [
         filteredValue:activeFilters.value[c.key] || null,
         ...(!server ? { onFilter:(value:any,row:any)=>String(row[c.key] ?? '')===String(value) } : {}) } : {}),
       customHeaderCell: () => ({ draggable: true, onClickCapture: (event: MouseEvent) => { if(Date.now()<suppressClickUntil){event.preventDefault();event.stopPropagation()} }, onMousedown: (event: MouseEvent) => resize(c.key, event),
-        onDragstart: () => { dragged.value = c.key }, onDragover: (event: DragEvent) => event.preventDefault(),
+        onDragstart: (event: DragEvent) => { if (stopResize) event.preventDefault(); else dragged.value = c.key }, onDragover: (event: DragEvent) => event.preventDefault(),
         onDrop: () => { move(state.value.findIndex(s => s.key === dragged.value), state.value.findIndex(s => s.key === c.key)); dragged.value = '' } }) }
   }),
-  { key: 'action', title: '操作', width: actionWidth.value, fixed: 'right' as const, customHeaderCell: () => ({ class: 'ops-th', onMousedown: resizeAction }) },
+  { key: 'action', title: '操作', width: actionWidth.value, fixed: 'right' as const, customHeaderCell: () => ({ class: 'ops-th', onMousedown: (event: MouseEvent) => resize('__action',event) }) },
 ])
 // 只有显式接入的服务端列上报排序，普通列表仍用原来的本地比较。
 function tableChanged(_pagination: unknown, filters: Record<string, (string | number | boolean)[] | null>, sorter: any, extra: { action: string }) {
@@ -224,10 +339,11 @@ function removeFilter(key?:string,value?:string) {
   emit('filterChange',next)
 }
 const selection = computed(() => props.selectedKeys ? { selectedRowKeys: props.selectedKeys, preserveSelectedRowKeys: true, onChange: (keys: (string | number)[]) => emit('update:selectedKeys', keys.map(String)) } : undefined)
-watch(preferenceKey, restore, { immediate: true })
+watch(preferenceKey, () => { stopResize?.(); restore() }, { immediate: true })
 watch(() => props.rows, () => { if (props.serverTotal === undefined) { page.value = 1; if(!manualWidths.value) void scheduleAutoFit() } })
-watch(() => props.columns, () => {
-  restore()
+watch(() => props.columns, columns => {
+  const sameKeys=columns.length===state.value.length && columns.every(column=>state.value.some(item=>item.key===column.key))
+  if (!stopResize || !sameKeys) { stopResize?.(); restore() }
   if(props.serverTotal===undefined) {
     const allowed=new Set(props.columns.filter(column=>column.filters).map(column=>column.key))
     const next=Object.fromEntries(Object.entries(clientFilters.value).filter(([key])=>allowed.has(key)))
@@ -237,23 +353,25 @@ watch(() => props.columns, () => {
 watch(() => Boolean(props.selectedKeys), () => { void scheduleAutoFit() })
 watch(() => props.filterResetKey, () => { removeFilter() })
 onMounted(async()=>{await nextTick();if(tableRoot.value){widthObserver=new ResizeObserver(()=>{void scheduleAutoFit()});widthObserver.observe(tableRoot.value)}void scheduleAutoFit()})
+onDeactivated(() => stopResize?.())
 onBeforeUnmount(() => {stopResize?.();widthObserver?.disconnect()})
 </script>
 <template>
   <div ref="tableRoot" class="foundation-table" :class="{ 'foundation-table--fill': fillsParent }">
+    <ColumnResizeGuide :guide="guide" />
     <Teleport :to="pageToolbarTarget || 'body'" :disabled="!pageToolbar || !pageToolbarTarget">
     <div class="foundation-actions">
       <slot name="actions" />
       <span class="spacer" />
       <slot name="toolbar-actions" />
-      <StandardColumnSettings :compact="compactColumnSettings" :action-width="manualWidths ? (preferredActionWidth ?? actionWidth) : actionWidth"
+      <StandardColumnSettings :compact="compactColumnSettings" :index-column="{ title:indexTitle, width:indexWidth }" :action-width="manualWidths ? (preferredActionWidth ?? actionWidth) : actionWidth"
         :items="state.map(col=>({key:col.key,title:props.columns.find(c=>c.key===col.key)?.title || col.key,visible:col.visible,width:manualWidths ? (preferredWidths[col.key] ?? col.width) : col.width}))"
-        @visible="setVisible" @adjust="adjustColumnWidth" @move="move" @adjust-action="adjustActionWidth" @auto="autoColumns" @reset="resetColumns" />
+        @visible="setVisible" @adjust="adjustColumnWidth" @move="move" @adjust-index="adjustIndexWidth" @adjust-action="adjustActionWidth" @auto="autoColumns" @reset="resetColumns" />
     </div>
     </Teleport>
     <div v-if="activeFilterTags.length" class="active-filters"><span>列筛选</span><button v-for="tag in activeFilterTags" :key="`${tag.key}:${tag.value}`" type="button" :aria-label="`移除${tag.title}筛选：${tag.label}`" @click="removeFilter(tag.key,tag.value)">{{ tag.title }}：{{ tag.label }} <CloseOutlined aria-hidden="true" /></button><a-button type="link" size="small" @click="removeFilter()">清除列筛选</a-button></div>
-    <a-table :class="fillsParent ? 'zy-fill-table' : 'zy-bounded-table'" :columns="columns" :data-source="displayedRows" :loading="loading" row-key="id" :custom-row="customRow" size="middle" table-layout="fixed" :row-selection="selection"
-      :scroll="{ x: (selection ? 48 : 0)+64+actionWidth+state.filter(c=>c.visible).reduce((sum,c)=>sum+c.width,0), y: bodyMaxHeight ?? '100%' }"
+    <a-table :class="fillsParent ? 'zy-fill-table' : 'zy-bounded-table'" :columns="columns" :data-source="displayedRows" :loading="loading" row-key="id" :row-class-name="rowClassName" :custom-row="customRow" size="middle" table-layout="fixed" :row-selection="selection"
+      :scroll="{ x: (selection ? 48 : 0)+indexWidth+actionWidth+state.filter(c=>c.visible).reduce((sum,c)=>sum+c.width,0), y: bodyMaxHeight ?? '100%' }"
       :pagination="continuous ? false : { current:serverTotal === undefined ? page : serverPage, pageSize:serverTotal === undefined ? pageSize : serverPageSize, total:serverTotal, showSizeChanger:true, showQuickJumper:true, showTotal:(total:number)=>`共 ${total} 条`, onChange:(p:number,size:number)=>{if(serverTotal === undefined){page=p;pageSize=size}else emit('pageChange',p,size)} }" @change="tableChanged">
       <template v-if="$slots.empty" #emptyText><slot name="empty" /></template>
       <template #bodyCell="{ column,record,index }"><slot v-if="column.key==='index'" name="index" :row="record" :index="index">{{ ((serverTotal === undefined ? page : (serverPage || 1))-1)*(serverTotal === undefined ? pageSize : (serverPageSize || 20))+index+1 }}</slot><slot v-else-if="column.key==='action'" name="action" :row="record" /><slot v-else name="cell" :column="column" :row="record"><span>{{ record[String(column.key)] ?? '—' }}</span></slot></template>
@@ -267,6 +385,6 @@ onBeforeUnmount(() => {stopResize?.();widthObserver?.disconnect()})
 .column-hint{max-width:340px;margin-bottom:8px;color:#728196;font-size:12px;line-height:1.5}
 .active-filters{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 8px;color:#8190a2;font-size:12px}.active-filters button:not(.ant-btn){display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border:1px solid #d7e6ff;border-radius:5px;background:#f3f7ff;color:#315fa9;cursor:pointer}.active-filters button:not(.ant-btn):focus-visible{outline:2px solid #80a4ff;outline-offset:2px}
 /* Ant Design Vue uses ::after to draw fixed-column shadows. Keep resize handles off that pseudo-element to prevent duplicate header dividers after HMR. */
-.foundation-table :deep(th.ant-table-cell:not(.zy-th-noresize):not(.ops-th):not(.ant-table-cell-fix-left-first):not(.ant-table-cell-fix-left-last):not(.ant-table-cell-fix-right-first):not(.ant-table-cell-fix-right-last)){position:relative}
-.foundation-table :deep(th.ant-table-cell:not(.zy-th-noresize):not(.ops-th):not(.ant-table-cell-fix-left-first):not(.ant-table-cell-fix-left-last):not(.ant-table-cell-fix-right-first):not(.ant-table-cell-fix-right-last)::after){content:'';position:absolute;right:0;top:0;width:12px;height:100%;cursor:col-resize}
+.foundation-table :deep(th.ant-table-cell:not(.index-th):not(.ops-th):not(.ant-table-cell-fix-left-first):not(.ant-table-cell-fix-left-last):not(.ant-table-cell-fix-right-first):not(.ant-table-cell-fix-right-last)){position:relative}
+.foundation-table :deep(th.ant-table-cell:not(.index-th):not(.ops-th):not(.ant-table-cell-fix-left-first):not(.ant-table-cell-fix-left-last):not(.ant-table-cell-fix-right-first):not(.ant-table-cell-fix-right-last)::after){content:'';position:absolute;right:0;top:0;width:12px;height:100%;cursor:col-resize}
 </style>

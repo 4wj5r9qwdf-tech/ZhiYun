@@ -141,6 +141,9 @@ const columns:FoundationColumn[]=props.work ? [
 const form=ref<Plan>(), keyword=ref(''), status=ref<string>(), filters=ref<{ keyword:string; status?:string }>({ keyword:'' })
 // 当前投产新单保存草稿后仍可连续录入；打开已有单据时重新判断权限与模式。
 const createEntrySession=ref(false)
+const listTable=ref<InstanceType<typeof FoundationTable>>()
+let savedDocumentId: string | undefined
+let returnHighlightId: string | undefined
 const rows=ref<ListRow[]>([]), total=ref(0), page=ref(1), size=ref(20), loading=ref(false), busy=ref(false)
 // 列表使用分项单自身的 ID，同一投产计划下的多张单据各自定位。
 const tableRows=computed(()=>props.work ? rows.value.map(row=>({...row,planId:row.id,id:row.workId || row.id})) : rows.value)
@@ -460,12 +463,16 @@ function response<T>(result:any):T {
 function report(error:unknown) { message.error(error instanceof Error?error.message:'操作失败') }
 
 async function load() {
+  // 从详情返回时仅消耗一次记录主键，列表刷新失败或该行已被筛出时不延迟提示。
+  const savedId=returnHighlightId
+  returnHighlightId=undefined
   loading.value=true
   try {
     const sort=sortOrder.value==='ascend'?'dueAsc':sortOrder.value==='descend'?'dueDesc':undefined
     const result=response<{rows:ListRow[];total:number}>(await api.get(base,{params:{...filters.value,
       page:page.value,size:size.value,sort,outputView:props.outputOnly||undefined,work:props.work}}))
     rows.value=result.rows; total.value=result.total
+    if (savedId && !form.value) void listTable.value?.highlightSavedRow?.(savedId)
   } catch(error) { report(error) } finally { loading.value=false }
 }
 function query() { filters.value={keyword:keyword.value.trim(),status:status.value}; page.value=1; void load() }
@@ -1299,6 +1306,7 @@ async function save() {
       applyPlan(response(result))
       message.success(`${pageTitle}草稿已保存`)
     }
+    savedDocumentId=props.work ? currentWork.value?.id : form.value?.id
   } catch(error) { report(error) } finally { busy.value=false }
 }
 
@@ -1452,6 +1460,10 @@ function confirm() {
 }
 function close() {
   const back=()=>{
+    // 子单据列表按各自的工作单 ID 定位，投产列表按投产单 ID 定位。
+    const activeId=props.work ? currentWork.value?.id : form.value?.id
+    returnHighlightId=savedDocumentId===activeId ? savedDocumentId : undefined
+    savedDocumentId=undefined
     createEntrySession.value=false
     form.value=undefined
     clearEditorSelection()
@@ -1512,7 +1524,7 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
       <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" allow-clear placeholder="单号、订单号、PO 或客户" @press-enter="query" /></label>
       <label class="zy-filter-field"><span>{{ work?'来源状态':'状态' }}</span><a-select v-model:value="status" :options="statusOptions" allow-clear placeholder="全部状态" style="width:132px" /></label>
     </template>
-    <FoundationTable page-toolbar :storage-key="work?'production_work_'+work:outputOnly?'production_output_plan':'production_plan'" :columns="columns" :rows="tableRows" :loading="loading || busy" :server-total="total"
+    <FoundationTable ref="listTable" page-toolbar :storage-key="work?'production_work_'+work:outputOnly?'production_output_plan':'production_plan'" :columns="columns" :rows="tableRows" :loading="loading || busy" :server-total="total"
       :server-page="page" :server-page-size="size" :server-sort="{key:'dueDate',order:sortOrder}" :action-width="126" @page-change="changePage" @sort-change="changeSort">
       <template #actions>
         <a-button v-if="!work && permission('add')" type="primary" @click="newPlan"><template #icon><PlusOutlined /></template>新增</a-button>

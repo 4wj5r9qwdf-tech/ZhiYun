@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
@@ -194,7 +196,7 @@ async function save(continueAdding = false) {
 /** 停用保留历史引用；启用后资料可以用于后续款式组成。 */
 function toggleStatus(row: CatalogRow) {
   const next = row.status === '0' ? '1' : '0'
-  Modal.confirm({
+  return confirmStatusChange({
     title: next === '0' ? `启用${title.value}` : `停用${title.value}`,
     content: next === '0' ? `确认启用“${row.name}”吗？` : `确认停用“${row.name}”吗？已有款式组成会保留，但不能在新组成中选择。`,
     okText: '确认', cancelText: '取消',
@@ -247,7 +249,7 @@ watch(() => props.kind, (kind) => {
       <FoundationTable :storage-key="`style_cut_catalog_${kind}`" :columns="columns" :rows="rows" :loading="loading" :action-width="160">
         <template #actions><PermissionGate :permissions="[labels[props.kind].listPermission, labels[props.kind].addPermission]"><a-button type="primary" @click="add"><template #icon><PlusOutlined /></template>新增{{ title }}</a-button></PermissionGate></template>
         <template #cell="{column,row}">
-          <template v-if="column.key==='status'"><a-switch :checked="row.status==='0'" :disabled="!canEdit" checked-children="启用" un-checked-children="停用" @change="toggleStatus(row)" /></template>
+          <template v-if="column.key==='status'"><StandardStatusAction :checked="row.status==='0'" :disabled="!canEdit" :change-status="() => toggleStatus(row)" /></template>
           <template v-else>{{ row[String(column.key)] ?? '—' }}</template>
         </template>
         <template #action="{row}"><a-space><PermissionGate :permissions="[labels[props.kind].listPermission, labels[props.kind].editPermission]"><a-button type="primary" size="small" @click="edit(row)">编辑</a-button></PermissionGate><PermissionGate :permissions="[labels[props.kind].listPermission, labels[props.kind].removePermission]"><a-button danger size="small" @click="remove(row)">删除</a-button></PermissionGate></a-space></template>

@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /**
@@ -115,7 +117,7 @@ async function save(again=false) {
 /** 删除前明确展示目标，服务端保护已有业务引用。 / Confirm identity before protected deletion. */
 function remove(row: Unit) {Modal.confirm({title:`删除单位「${row.name}」？`,content:`编码：${row.code}。被引用的单位不能删除。`,okText:'删除',okButtonProps:{danger:true},cancelText:'取消',onOk:async()=>{try{await request('delete',`/system/unit/${row.id}`);await load();selected.value=selected.value.filter(id=>id!==row.id)}catch(e){message.error(foundationError(e));throw e}}})}
 /** 启停复用完整保存契约和后端引用约束。 / Update lifecycle through the same validated mutation contract. */
-function toggle(row: Unit) {Modal.confirm({title:`${row.status==='0'?'停用':'启用'}单位「${row.name}」？`,content:'停用保留历史显示，并阻止新增业务引用。',okText:'确认',cancelText:'取消',onOk:async()=>{try{await request('put',`/system/unit/${row.id}`,{...row,status:row.status==='0'?'1':'0'});await load()}catch(e){message.error(foundationError(e));throw e}}})}
+function toggle(row: Unit) {return confirmStatusChange({title:`${row.status==='0'?'停用':'启用'}单位「${row.name}」？`,content:'停用保留历史显示，并阻止新增业务引用。',okText:'确认',cancelText:'取消',onOk:async()=>{try{await request('put',`/system/unit/${row.id}`,{...row,status:row.status==='0'?'1':'0'});await load()}catch(e){message.error(foundationError(e));throw e}}})}
 const batchRows=computed(()=>rows.value.filter(r=>selected.value.includes(r.id)).map(r=>({...r,depth:r.baseUnitId?2:1})))
 /** 批量写入复用同一后端契约。 / Delegate batch mutations to the existing validated API. */
 async function batchUpdate(row:Unit,status:string){await request('put',`/system/unit/${row.id}`,{...row,status})}
@@ -162,7 +164,7 @@ onMounted(load)
     <template #filters><label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" placeholder="搜索单位编码 / 名称 / 符号" allow-clear style="width:260px"><template #prefix><SearchOutlined /></template></a-input></label><label class="zy-filter-field"><span>计量维度</span><a-select v-model:value="dimension" :options="dimensions" placeholder="计量维度" allow-clear style="width:140px" /></label><label class="zy-filter-field"><span>状态</span><a-select v-model:value="status" placeholder="状态" allow-clear :options="[{value:'0',label:'启用'},{value:'1',label:'停用'}]" style="width:110px" /></label></template>
     <FoundationTable storage-key="unit-list-v2" :action-width="120" :columns="columns" :rows="filtered" :loading="loading" v-model:selected-keys="selected">
       <template #actions><a-button v-if="can('system:unit:add')" type="primary" @click="openAdd"><PlusOutlined />新增</a-button><a-button type="primary" @click="load">查询</a-button><a-button @click="reset">重置</a-button><a-button v-if="can('system:unit:add') && can('system:unit:import')" @click="importOpen=true">导入</a-button><a-button v-if="can('system:unit:export')" @click="exportRows">导出</a-button><FoundationBatchActions :rows="batchRows" :can-edit="can('system:unit:edit')" :can-remove="can('system:unit:remove')" :update="batchUpdate" :remove="batchRemove" @done="batchDone" /><a-button v-if="can('system:unit:edit')" @click="openConversionSetup">批量设置换算系数</a-button><a-button type="link" @click="helpOpen=true">使用指引</a-button></template>
-      <template #cell="{column,row}"><a-switch v-if="column.key==='status'" :checked="row.status==='0'" :disabled="!can('system:unit:edit')" checked-children="启用" un-checked-children="停用" @change="toggle(row)" /><span v-else>{{ row[column.key] ?? '—' }}</span></template>
+      <template #cell="{column,row}"><StandardStatusAction v-if="column.key==='status'" :checked="row.status==='0'" :disabled="!can('system:unit:edit')" :change-status="() => toggle(row)" /><span v-else>{{ row[column.key] ?? '—' }}</span></template>
       <template #action="{row}"><div class="unit-ops"><a-button v-if="!can('system:unit:edit')" size="small" @click="openEdit(row)">查看</a-button><a-button v-if="can('system:unit:edit')" type="primary" size="small" @click="openEdit(row)">编辑</a-button><a-button v-if="can('system:unit:remove')" danger size="small" @click="remove(row)">删除</a-button></div></template>
     </FoundationTable>
   </StandardListLayout>

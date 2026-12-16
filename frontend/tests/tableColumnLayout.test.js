@@ -63,3 +63,14 @@ test('自动列宽参考内容并限制长文本，不处理复杂对象', () =>
   assert.equal(estimateTableColumnWidth('名称', [{ name: '不直接展示' }], 100), 100)
   assert.equal(estimateTableColumnWidth('名称', ['很'.repeat(100)], 320), 320)
 })
+
+test('明确手调的列不参与压缩或扩宽，其他列让出空间', () => {
+  const columns = [
+    { key: 'name', min: 90, preferred: 240, grow: true, keepPreferred: true },
+    { key: 'code', min: 90, preferred: 150, grow: true },
+    { key: 'action', min: 100, preferred: 120, keepPreferred: true },
+  ]
+  assert.deepEqual(fitTableColumns(columns, 415, false), { name: 240, code: 90, action: 120 })
+  assert.deepEqual(fitTableColumns(columns, 482, false), { name: 240, code: 122, action: 120 })
+  assert.deepEqual(fitTableColumns(columns, 600, true), { name: 240, code: 240, action: 120 })
+})

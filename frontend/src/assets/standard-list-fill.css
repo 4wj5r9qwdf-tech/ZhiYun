@@ -35,3 +35,26 @@
 :is(.zy-fill-table, .zy-bounded-table) .ant-table-tbody > tr:not(.ant-table-placeholder) > td:not(:last-child) {
   border-right: 1px solid #edf0f5;
 }
+
+/* 保存反馈沿用 App.vue 的品牌主蓝。整行加深底色，左侧实色标记区分普通悬停。 */
+.ant-table-wrapper .ant-table-tbody > tr.ant-table-row.zy-saved-row > td {
+  --zy-saved-row-shadow: inset var(--zy-saved-row-left, 0px) 0 #1e5eff,
+    inset 0 0 0 100vmax rgb(30 94 255 / 22%);
+  box-shadow: var(--zy-saved-row-shadow);
+  animation: zy-saved-row-fade 1350ms ease-in both;
+}
+.ant-table-tbody > tr.zy-saved-row > td:first-child {
+  --zy-saved-row-left: 4px;
+}
+@keyframes zy-saved-row-fade {
+  0%, 74% { box-shadow: var(--zy-saved-row-shadow); }
+  100% {
+    box-shadow: inset var(--zy-saved-row-left, 0px) 0 transparent,
+      inset 0 0 0 100vmax transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ant-table-wrapper .ant-table-tbody > tr.ant-table-row.zy-saved-row > td {
+    animation: none;
+  }
+}

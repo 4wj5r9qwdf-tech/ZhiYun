@@ -10,6 +10,8 @@
 测试范围及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 import { computed, nextTick, onActivated, ref, watch } from 'vue'
 import { DownloadOutlined,PlusOutlined,SearchOutlined,UploadOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
@@ -340,7 +342,7 @@ function toggleStatus(row:CatalogRow) {
   const status=row.status==='0'?'1':'0'
   const action=status==='0'?'启用':'停用'
   const url=endpoint.value+'/'+row.id+'/status'
-  Modal.confirm({
+  return confirmStatusChange({
     title:action+label.value,
     content:'确认'+action+'「'+row.name+'」吗？',
     okText:'确认',cancelText:'取消',
@@ -420,8 +422,8 @@ onActivated(()=>{
         <a-button v-if="canExport" :disabled="loading" :loading="exporting" @click="exportOperations"><template #icon><DownloadOutlined /></template>导出</a-button>
       </template>
       <template #cell="{column,row}">
-        <a-switch v-if="column.key==='status'" :checked="row.status==='0'" :disabled="!allowed('edit')"
-          :aria-label="row.name+'状态'" checked-children="启用" un-checked-children="停用" @change="toggleStatus(row)" />
+        <StandardStatusAction v-if="column.key==='status'" :checked="row.status==='0'" :disabled="!allowed('edit')"
+          :aria-label="row.name+'状态'" :change-status="() => toggleStatus(row)" />
         <span v-else-if="column.key==='defaultSchedule'">{{ row.defaultSchedule?'是':'否' }}</span>
         <a-space v-else-if="column.key==='businessName'" :size="4">
           {{ row.businessName || '—' }}<a-tag v-if="row.businessDefault" color="blue">默认</a-tag>

@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 全局颜色基础资料：供物料、款式等业务复用；停用项保留供历史显示。 / Shared color master for material and style workflows. */
@@ -142,7 +144,7 @@ function saveColor(andAdd: boolean) {
 /** 状态列启停先确认，再由后端校验权限并写业务审计。 / Confirm status changes before the authorized audited update. */
 function toggleStatus(row: ColorRow) {
   const next = row.status === '0' ? '1' : '0'
-  Modal.confirm({
+  return confirmStatusChange({
     title: next === '0' ? '启用颜色' : '停用颜色',
     content: next === '0' ? `确认启用“${row.name}（${row.code}）”吗？` : `确认停用“${row.name}（${row.code}）”吗？停用后不可用于新的物料选择，历史引用仍会保留。`,
     okText: '确认', cancelText: '取消',
@@ -215,7 +217,7 @@ onMounted(load)
         </template>
         <template #cell="{ column, row }">
           <template v-if="column.key==='color_value'"><span v-if="row.color_value" class="color-swatch" :style="{ backgroundColor: row.color_value }" /><span>{{ row.color_value || '未设置色值' }}</span></template>
-          <template v-else-if="column.key==='status'"><a-switch :checked="row.status==='0'" :disabled="!canEdit" checked-children="启用" un-checked-children="停用" @change="toggleStatus(row)" /></template>
+          <template v-else-if="column.key==='status'"><StandardStatusAction :checked="row.status==='0'" :disabled="!canEdit" :change-status="() => toggleStatus(row)" /></template>
           <template v-else>{{ row[String(column.key)] ?? '—' }}</template>
         </template>
         <template #action="{ row }">

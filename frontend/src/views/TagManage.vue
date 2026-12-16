@@ -20,6 +20,8 @@ AI辅助工具：Codex（智能体）
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
@@ -403,13 +405,21 @@ function onTableChange(_pagination: unknown, _filters: unknown, sorter: any) {
   if (sorter?.order) rows.value = [...rows.value].sort((a, b) => a.tagName.localeCompare(b.tagName, 'zh-CN') * (sorter.order === 'ascend' ? 1 : -1))
 }
 /** 状态开关沿用编辑接口，确保状态变更受服务端权限与业务校验约束。 */
-async function toggleStatus(row: TagRow, enabled: unknown) {
-  const isEnabled = enabled === true
-  try {
-    await editTag({ ...row, status: isEnabled ? '0' : '1' })
-    message.success(isEnabled ? '标签已启用' : '标签已停用')
-    await loadRows()
-  } catch (error: any) { message.error(error?.response?.data?.msg || '状态更新失败') }
+function toggleStatus(row: TagRow, enabled: boolean) {
+  const action = enabled ? '启用' : '停用'
+  return confirmStatusChange({
+    title: action + '标签',
+    content: `确认${action}「${row.tagName}」吗？`,
+    okText: '确认',
+    cancelText: '取消',
+    async onOk() {
+      try {
+        await editTag({ ...row, status: enabled ? '0' : '1' })
+        message.success('已' + action)
+        await loadRows()
+      } catch (error: any) { message.error(error?.response?.data?.msg || '状态更新失败') }
+    },
+  })
 }
 function showTotalText(count: number) { return `共 ${count} 条` }
 
@@ -701,7 +711,7 @@ onBeforeUnmount(() => widthObserver?.disconnect())
             <template v-if="column.key === 'index'">{{ (pageNum - 1) * pageSize + index + 1 }}</template>
             <template v-else-if="column.dataIndex === 'isCommon'">{{ record.isCommon === '1' ? '是' : '否' }}</template>
             <template v-else-if="column.dataIndex === 'status'">
-              <a-switch :checked="record.status === '0'" :disabled="!can('system:tag:edit')" checked-children="启用" un-checked-children="停用" @change="(value: any) => toggleStatus(asTagRow(record), value)" />
+              <StandardStatusAction :checked="record.status === '0'" :disabled="!can('system:tag:edit')" :change-status="value => toggleStatus(asTagRow(record), value)" />
             </template>
             <template v-else-if="column.key === 'action'">
               <div class="ops-btns"><a-button v-if="!can('system:tag:edit')" size="small" @click="openEdit(asTagRow(record))">查看</a-button><a-button v-if="can('system:tag:edit')" type="primary" size="small" @click="openEdit(asTagRow(record))">编辑</a-button>

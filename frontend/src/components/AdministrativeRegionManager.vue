@@ -1,6 +1,8 @@
 <!-- 国家下级地区维护；层级通过稳定父级 ID 构建，服务端执行权限与循环校验。 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from './StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 // 新增模式下提供可发现的键盘录入提示。
 import StandardFormKeyboardHint from './StandardFormKeyboardHint.vue'
 import { computed, ref, watch } from 'vue'
@@ -64,7 +66,7 @@ watch(()=>[props.open,props.countryCode],()=>{
 function expandAll(){const parents=new Set(rows.value.map(row=>row.parentId).filter(Boolean));expandedKeys.value=rows.value.filter(row=>parents.has(row.id)).map(row=>row.id)}
 function openForm(row?:Region,parent?:string){editing.value=row?.id;name.value=row?.name||'';code.value=row?.code||'';parentId.value=row?.parentId||parent||undefined;formOpen.value=true}
 async function save(){if(saving.value)return;if(!name.value.trim()){message.warning('请填写地区名称');return}saving.value=true;try{const body={countryCode:props.countryCode,parentId:parentId.value||null,name:name.value.trim(),code:code.value.trim()||null};const r:any=editing.value?await api.put('/system/administrative-regions/'+editing.value,body):await api.post('/system/administrative-regions',body);if(r.code!==200)throw Error(r.msg);formOpen.value=false;message.success('保存成功');if(parentId.value && !expandedKeys.value.includes(parentId.value))expandedKeys.value=[...expandedKeys.value,parentId.value];await load()}catch(e:any){message.error(e?.response?.data?.msg||e.message||'保存失败')}finally{saving.value=false}}
-function changeStatus(row:Region){Modal.confirm({title:`${row.status==='0'?'停用':'启用'}「${row.name}」？`,async onOk(){const r:any=await api.put('/system/administrative-regions/'+row.id+'/status',{status:row.status==='0'?'1':'0'});if(r.code!==200)throw Error(r.msg);await load()}})}
+function changeStatus(row:Region){return confirmStatusChange({title:`${row.status==='0'?'停用':'启用'}「${row.name}」？`,async onOk(){const r:any=await api.put('/system/administrative-regions/'+row.id+'/status',{status:row.status==='0'?'1':'0'});if(r.code!==200)throw Error(r.msg);await load()}})}
 function remove(row:Region){Modal.confirm({title:`删除「${row.name}」？`,content:'存在下级或业务引用时不能删除。',okButtonProps:{danger:true},async onOk(){const r:any=await api.delete('/system/administrative-regions/'+row.id);if(r.code!==200)throw Error(r.msg);if(selectedId.value===row.id)selectedId.value=null;await load()}})}
 </script>
 <template>
@@ -87,7 +89,7 @@ function remove(row:Region){Modal.confirm({title:`删除「${row.name}」？`,co
       <a-table-column title="地区名称" key="name"><template #default="{record}"><div class="region-name" :style="{paddingLeft: `${Math.min(record.depth * 12, 36)}px`}"><span class="region-ellipsis" :title="record.name">{{ record.name }}</span></div></template></a-table-column>
       <a-table-column title="行政区编码" key="code"><template #default="{record}"><span class="region-ellipsis" :title="record.code || undefined">{{ record.code || '—' }}</span></template></a-table-column>
       <a-table-column title="上级地区" key="parent"><template #default="{record}"><span class="region-ellipsis" :title="parentName(record)">{{ parentName(record) }}</span></template></a-table-column>
-      <a-table-column title="状态" key="status" :width="100"><template #default="{record}"><a-switch :checked="record.status==='0'" checked-children="启用" un-checked-children="停用" :disabled="!can('system:country:edit')" @change="changeStatus(record)" /></template></a-table-column>
+      <a-table-column title="状态" key="status" :width="100"><template #default="{record}"><StandardStatusAction :checked="record.status==='0'" :disabled="!can('system:country:edit')" :change-status="() => changeStatus(record)" /></template></a-table-column>
       <a-table-column title="操作" key="action" :width="240"><template #default="{record}"><a-space><a-button v-if="can('system:country:edit')" type="primary" size="small" @click="openForm(record)">编辑</a-button><a-button v-if="can('system:country:add')" size="small" :disabled="record.status!=='0'" @click="openForm(undefined,record.id)">新增下级</a-button><a-button v-if="can('system:country:remove')" danger size="small" @click="remove(record)">删除</a-button></a-space></template></a-table-column>
     </a-table>
       </div>
