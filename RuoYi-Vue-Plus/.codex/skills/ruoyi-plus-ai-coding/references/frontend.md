@@ -1,5 +1,7 @@
 # 前端约定
 
+> 以下仅供修改上游生成模板使用。织云业务页面位于根目录 frontend/，遵循 Docs/规范/前端规范.md，不直接套用上游组件或 proxy。
+
 ## 优先参考的代码来源
 
 - `ruoyi-modules/ruoyi-gen/src/main/resources/fm/<frontendType>/*.ftl`

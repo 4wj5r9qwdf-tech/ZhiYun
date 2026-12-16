@@ -1,0 +1,4 @@
+interface:
+  display_name: "织云代码审查"
+  short_description: "审查织云变更中的业务回归、权限、并发、数据迁移与测试缺口"
+  default_prompt: "用 $zhiyun-review 审查当前工作区的订单相关改动，按严重程度给出可复现的问题。"

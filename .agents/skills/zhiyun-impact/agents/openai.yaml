@@ -1,0 +1,4 @@
+interface:
+  display_name: "织云业务流程影响分析"
+  short_description: "追踪订单、物料、投产与审批之间的数据来源、影响范围和验收条件"
+  default_prompt: "用 $zhiyun-impact 分析修改订单数量会影响哪些已生成的物料需求和投产计划。"
