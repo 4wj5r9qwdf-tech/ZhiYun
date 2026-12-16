@@ -1,6 +1,6 @@
 <!--
-文件用途：逐条录入普通提示与松布控制。
-功能目的：普通提示无需 BOM，松布控制按需多选同款面料，应用前不改变主单。
+文件用途：逐条录入普通提示、松布控制及首件确认。
+功能目的：维护同款面料松布条件和生产组试做要求，应用前隔离本次编辑。
 设计与实现：共用侧边表单和多选器，隔离编辑副本，按请求序号丢弃过期的面料查询，防止重复关联。
 依赖：StyleRequirementController、StandardFormDrawer、StandardPicker、styleRequirements。
 维护责任 JY，Codex 辅助，2026-12-15。测试见款式工艺要求功能任务。
@@ -12,12 +12,32 @@ import StandardFormDrawer from './StandardFormDrawer.vue'
 import StandardPicker from './StandardPicker.vue'
 import RequirementFiles from './RequirementFiles.vue'
 import { foundationError,foundationRequest } from '../utils/foundation'
-import { controlLabel,entryProblem,fabricLabel,fabricStates,materialOwners,promptOptions,
+import { controlLabel,entryProblem,fabricLabel,fabricStates,materialOwners,promptOptions,sewingInspectionTargets,trialDimensionOptions,trialGroupModes,
   type EntryEdit,type Material,type RequirementEntry,type RequirementBom,type RequirementStage } from '../utils/styleRequirements'
 
 const props=defineProps<{edit:EntryEdit;entries:RequirementEntry[];styleId:string;stages:RequirementStage[];bomId?:string}>()
 const emit=defineEmits<{close:[];apply:[entry:RequirementEntry,bomId:string|undefined,again:boolean,materials:Material[]]}>()
 const row=computed(()=>props.edit.row)
+// 默认两类对象均可上报。把配置写在条目中，使侧栏的自动备份和连续录入也覆盖巡检。
+watch(()=>row.value.type,type=>{
+  if (type==='sewing_inspection') row.value.sewingInspection ??= {targets:['operation','garment']}
+},{immediate:true})
+function setInspectionTargets(values:(string|number|boolean)[]) {
+  const inspection=row.value.sewingInspection
+  if (inspection) inspection.targets=sewingInspectionTargets.filter(option=>values.includes(option.value)).map(option=>option.value)
+}
+
+const trialScopeOptions=[{value:'whole_order',label:'整单'},...trialDimensionOptions]
+// 整单沿用已保存的空维度数组，旧数据和恢复中的草稿会自动显示为选中整单。
+const trialScopeValues=computed(()=>row.value.trialDimensions?.length ? row.value.trialDimensions : ['whole_order'])
+function setTrialScope(values:(string|number|boolean)[]) {
+  if (row.value.trialDimensions?.length && values.includes('whole_order')) {
+    row.value.trialDimensions=[]
+    return
+  }
+  // 点击细分项时自动取消整单，取消最后一个细分项时回到整单。
+  row.value.trialDimensions=trialDimensionOptions.filter(option=>values.includes(option.value)).map(option=>option.value)
+}
 const adding=computed(()=>!props.entries.some(item=>item.key===row.value.key))
 const dirty=computed(()=>JSON.stringify(row.value)!==props.edit.original || !!props.edit.bomId && props.edit.bomId!==props.bomId)
 const sources=ref<RequirementBom[]>([])
@@ -121,7 +141,13 @@ function submit(again:boolean) {
   const stage=props.stages.find(item=>item.id===current.stageId)
   if (current.stageId && !stage) { message.warning('原工段已不可用，请重新选择');return }
   // 切换到普通提示时不提交隐藏的松布参数。放弃抽屉则保留整张单原值。
+  const firstPiece=current.type==='first_piece'
+  const isInspection=current.type==='sewing_inspection'
   emit('apply',{...current,title:current.title.trim(),stageName:stage?.name || '',materials:control?materials.value.filter(item=>selectedKeys.value.includes(item.key)):[],
+    trialQuantity:firstPiece?current.trialQuantity:undefined,
+    trialDimensions:firstPiece?current.trialDimensions ?? []:undefined,
+    trialGroupMode:firstPiece?current.trialGroupMode ?? 'per_group':undefined,
+    sewingInspection:isInspection?current.sewingInspection:undefined,prompt:firstPiece || isInspection?'view':current.prompt,
     state:control?current.state || 'pending':undefined,hours:control && current.state==='required'?current.hours:undefined},
     props.edit.bomId,again,materials.value)
 }
@@ -138,6 +164,8 @@ function submit(again:boolean) {
       <a-form-item label="要求类型" required>
         <a-radio-group v-model:value="row.type" button-style="solid">
           <a-radio-button value="hint">普通提示</a-radio-button><a-radio-button value="fabric">松布控制</a-radio-button>
+          <a-radio-button value="first_piece">首件确认</a-radio-button>
+          <a-radio-button value="sewing_inspection">缝制巡检</a-radio-button>
         </a-radio-group>
       </a-form-item>
       <a-form-item label="所属工段">
@@ -170,8 +198,36 @@ function submit(again:boolean) {
         </a-form-item>
         <div v-if="row.state==='required'" class="wide duration">{{ controlLabel(row) }} · 从该卷松布作业完成确认时开始计算，不计入人员工时。</div>
       </template>
-      <a-form-item class="wide" label="操作要点"><a-textarea v-model:value="row.message" :maxlength="2000" :auto-size="{minRows:3,maxRows:7}" placeholder="说明员工做这道工序时应怎样操作" /></a-form-item>
-      <a-form-item class="wide" label="质量标准"><a-textarea v-model:value="row.quality" :maxlength="1000" :auto-size="{minRows:2,maxRows:5}" placeholder="怎样才算合格" /></a-form-item>
+      <template v-if="row.type==='first_piece'">
+        <a-form-item class="wide" label="生产组确认方式">
+          <a-radio-group :value="row.trialGroupMode ?? 'per_group'" :options="trialGroupModes"
+            @update:value="value=>row.trialGroupMode=value" />
+          <small v-if="row.trialGroupMode==='shared'">下发任务时指定一个实际生产组试做，采用同一工艺方案版本的组可共用该范围的确认结果。</small>
+        </a-form-item>
+        <a-form-item class="wide" label="首件确认范围">
+          <a-checkbox-group :value="trialScopeValues" :options="trialScopeOptions"
+            @update:value="setTrialScope" />
+          <small v-if="row.trialDimensions?.length">按任务实际承接的组合分别试做。选择整单可清除细分。</small>
+          <small v-else-if="row.trialGroupMode==='shared'">同一订单的本款，由代表组对相同工艺版本试做确认一次。</small>
+          <small v-else>同一订单的本款，每个生产组各试做确认一次。</small>
+        </a-form-item>
+        <a-form-item class="wide" :label="row.trialDimensions?.length?'每个组合试做件数':row.trialGroupMode==='shared'?'代表组试做件数':'每组试做件数'" required>
+          <a-input-number v-model:value="row.trialQuantity" addon-after="件" placeholder="填写试做件数" />
+          <small>试做件走完适用的缝制工序后确认。</small>
+        </a-form-item>
+      </template>
+      <template v-if="row.type==='sewing_inspection' && row.sewingInspection">
+        <a-form-item class="wide" label="每日最低巡检次数" required>
+          <a-input-number v-model:value="row.sewingInspection.minDaily" addon-after="次" placeholder="填写最低次数" />
+          <small>一次检查多件仍计一次。生产任务接入后，按生产日统计已提交的记录，未达次数时提醒。</small>
+        </a-form-item>
+        <a-form-item class="wide" label="可巡检对象" required>
+          <a-checkbox-group :value="row.sewingInspection.targets" :options="sewingInspectionTargets" @update:value="setInspectionTargets" />
+          <small>工序在制品包含线上和线下缝制。实际工序和操作人员由现场上报时确定。</small>
+        </a-form-item>
+      </template>
+      <a-form-item class="wide" :label="row.type==='sewing_inspection'?'巡检要求':row.type==='first_piece'?'试做要求':'操作要点'"><a-textarea v-model:value="row.message" :maxlength="2000" :auto-size="{minRows:3,maxRows:7}" :placeholder="row.type==='sewing_inspection'?'填写需要重点检查的工序、部位或问题':row.type==='first_piece'?'填写试做时要验证的工艺和工序衔接':'说明员工做这道工序时应怎样操作'" /></a-form-item>
+      <a-form-item class="wide" :label="row.type==='sewing_inspection'?'巡检判定标准':row.type==='first_piece'?'检验与放量要求':'质量标准'"><a-textarea v-model:value="row.quality" :maxlength="1000" :auto-size="{minRows:2,maxRows:5}" placeholder="怎样才算合格" /></a-form-item>
       <a-form-item class="wide" label="注意事项"><a-textarea v-model:value="row.attention" :maxlength="1000" :auto-size="{minRows:2,maxRows:5}" placeholder="容易出错的地方或禁止的做法" /></a-form-item>
       <a-form-item class="wide" label="图片及附件">
         <input ref="fileInput" type="file" style="display:none" multiple accept=".png,.jpg,.jpeg,.pdf" @change="upload($event.target as HTMLInputElement)" />
@@ -179,7 +235,7 @@ function submit(again:boolean) {
         <small>每条最多 10 个，每个不超过 10 MB。</small>
         <RequirementFiles :files="row.attachments" editable @remove="id=>row.attachments=row.attachments.filter(file=>file.ossId!==id)" />
       </a-form-item>
-      <a-form-item class="wide" label="提示方式">
+      <a-form-item v-if="row.type!=='first_piece' && row.type!=='sewing_inspection'" class="wide" label="提示方式">
         <a-radio-group v-model:value="row.prompt" :options="promptOptions" />
         <small>随要求版本保存，供员工端接入任务时使用。</small>
       </a-form-item>

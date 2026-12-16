@@ -1,6 +1,6 @@
 <!--
 文件用途：独立编制、审核发布及查阅款式工艺要求。
-功能目的：逐条编排普通提示、松布控制，按勾选范围批量设置松布，在要求单中反查引用的方案版本与工序。
+功能目的：逐条编排普通提示、松布控制和首件确认，按勾选范围批量设置松布，并反查工序引用。
 设计与实现：复用标准列表、选款、工段导航、有序明细、侧边录入和固定操作栏及本机草稿恢复。审核后只读、修订复制新草稿。
 依赖：StyleRequirementController、useDocumentBackup.ts、OperationGuidance.vue、StandardFormDrawer、styleRequirements.ts。
 维护责任 JY，Codex 辅助，2026-12-15。测试见款式工艺要求功能任务。
@@ -25,7 +25,7 @@ import { processKey } from '../utils/styleProcessGraph'
 import RequirementEntryDrawer from '../components/RequirementEntryDrawer.vue'
 import StandardFormDrawer from '../components/StandardFormDrawer.vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
-import { controlLabel,entryProblem,fabricBatchPreview,fabricLabel,fabricStates,materialOwners,newEntry,promptLabel,readDraft,typeLabel,type FabricBatch,
+import { controlLabel,entryProblem,fabricBatchPreview,fabricLabel,fabricStates,firstPieceTrialLabel,materialOwners,newEntry,promptLabel,readDraft,requirementTypes,sewingInspectionLabel,typeLabel,type FabricBatch,
   type EntryEdit,type RequirementEntry,type RequirementDraft as Draft,type Material,type RequirementStage as Stage } from '../utils/styleRequirements'
 
 type Style = {id:string; styleCode:string; styleName:string; categoryName?:string}
@@ -288,6 +288,7 @@ function openEntry(source?:RequirementEntry,copy=false,continued=false) {
   if (!source) {
     row.stageId=stages.value.find(stage=>stage.id===section.value)?.id
     if (filterType.value==='fabric') { row.type='fabric';row.state='pending' }
+    if (filterType.value==='first_piece' || filterType.value==='sewing_inspection') row.type=filterType.value
   }
   // 复制时沿用说明和参数，但不能让一项用料同时归属两条松布控制。
   if (copy) {row.key=processKey();row.materials=[]}
@@ -519,7 +520,7 @@ watch([()=>route.name,()=>route.query.requirementId,()=>route.query.versionId,ba
                 title="勾选松布控制后，统一设置是否松布和静置时长">批量设置松布{{ checkedControls.length?' ('+checkedControls.length+')':'' }}</a-button>
               <a-button v-if="editMode" danger :disabled="busy || !checked.length" @click="removeEntries(checked)">移除已选{{ checked.length?' ('+checked.length+')':'' }}</a-button>
               <a-select v-model:value="filterType" placeholder="全部类型" allow-clear style="width:125px"
-                :options="[{value:'hint',label:'普通提示'},{value:'fabric',label:'松布控制'}]" />
+                :options="requirementTypes" />
               <a-input v-model:value="lookup" allow-clear placeholder="搜索要求、内容或面料" style="width:210px" />
             </template>
             <template #empty>
@@ -540,6 +541,14 @@ watch([()=>route.name,()=>route.query.requirementId,()=>route.query.versionId,ba
                 <template v-if="row.entry.type==='fabric'">
                   <strong :class="{pending:row.entry.state==='pending' || (row.entry.state==='required' && !row.entry.hours)}">{{ controlLabel(row.entry) }}</strong>
                   <span>{{ row.entry.materials.map(fabricLabel).join('、') }}</span>
+                </template>
+                <template v-else-if="row.entry.type==='first_piece'">
+                  <strong>{{ firstPieceTrialLabel(row.entry) }}</strong>
+                  <span>{{ row.entry.message || row.entry.quality || row.entry.attention }}</span>
+                </template>
+                <template v-else-if="row.entry.type==='sewing_inspection'">
+                  <strong>{{ sewingInspectionLabel(row.entry) }}</strong>
+                  <span>{{ row.entry.message || row.entry.quality || row.entry.attention }}</span>
                 </template>
                 <span v-else>{{ row.entry.message || row.entry.quality || row.entry.attention || '详见附件' }}</span>
               </div>

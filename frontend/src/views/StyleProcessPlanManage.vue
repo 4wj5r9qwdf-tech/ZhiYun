@@ -34,7 +34,7 @@ import StyleProcessCanvas from '../components/StyleProcessCanvas.vue'
 import { foundationError, foundationRequest } from '../utils/foundation'
 import { can } from '../utils/perms'
 import OperationGuidance from '../components/OperationGuidance.vue'
-import { canUseEntry, controlLabel, entryLabel, fabricLabel, readEntry, typeLabel, type RequirementSummary, type RequirementVersion } from '../utils/styleRequirements'
+import { canUseEntry, controlLabel, entryLabel, fabricLabel, firstPieceTrialLabel, readEntry, sewingInspectionLabel, typeLabel, type RequirementEntry, type RequirementSummary, type RequirementVersion } from '../utils/styleRequirements'
 import {
   areaLabel, graphError, processKey, sameRoute, transformNodes,
   type BusinessIdentity, type ProcessNode, type ProcessChange, type Price,
@@ -46,7 +46,7 @@ type CutTypeGroup = {id:string;name:string;enabled:boolean;areas:Area[]}
 type View = 'list' | 'overview' | 'canvas'
 type Operation = BusinessIdentity & { id: string; code: string; name: string; stageId: string; stageName: string; stageOrder: number; supportsTime: boolean; supportsCount: boolean }
 type Options = { style: Style; composition: Composition; areas: Area[]; operations: Operation[] }
-type Document = { name: string; capability: string; remark: string; nodes: ProcessNode[]; changes: ProcessChange[]; composition?: Composition; areas?: Area[]; requirementVersionId?: string; requirementVersion?: RequirementSummary }
+type Document = { name: string; capability: string; remark: string; nodes: ProcessNode[]; changes: ProcessChange[]; composition?: Composition; areas?: Area[]; requirementVersionId?: string; requirementVersion?: RequirementSummary; firstPieceRequirements?: RequirementEntry[]; sewingInspectionRequirements?: RequirementEntry[] }
 type Summary = { id: string; planNo: string; styleId: string; styleCode: string; styleName: string; name: string; versionId: string; versionNo: number; state: string; publishedId?: string; publishedNo?: number; publishedName?: string; updateTime: string }
 type Version = { id: string; versionNo: number; name: string; state: string; publishedTime?: string }
 type Detail = { id: string; planNo: string; versionId: string; versionNo: number; state: string; revision: number; style: Style; document: Document; sourceId?: string; sourcePlanNo?: string; sourceVersionNo?: number }
@@ -313,7 +313,7 @@ async function chooseStyle(id?: string) {
     const available = await foundationRequest<Options>('get',`${endpoint}/options/${id}`)
     if (available.style.id !== style.value?.id) {
       sourceId.value = undefined
-      draft.value = { ...draft.value, nodes:[], changes:[], requirementVersionId:undefined, requirementVersion:undefined }
+      draft.value = { ...draft.value, nodes:[], changes:[], requirementVersionId:undefined, requirementVersion:undefined, firstPieceRequirements:undefined, sewingInspectionRequirements:undefined }
       clearView()
     }
     options.value = available
@@ -469,6 +469,13 @@ const chosenRequirement=ref<string>()
 const currentRequirement=computed(()=> (choicesStyle.value===style.value?.id
   ? requirementChoices.value.find(item=>item.id===draft.value.requirementVersionId) : undefined)
   ?? draft.value.requirementVersion)
+// 任务级要求由所选版本带出，已保存的方案使用服务端版本快照。
+const taskRequirements=computed(()=>{
+  const version=currentRequirement.value
+  return version && 'entries' in version
+    ? (version as RequirementVersion).entries.filter(item=>item.type==='first_piece' || item.type==='sewing_inspection')
+    : [...(draft.value.firstPieceRequirements ?? []),...(draft.value.sewingInspectionRequirements ?? [])]
+})
 const requirementLabel=(item:RequirementSummary)=>`${item.code} · 版本 ${item.versionNo} · ${item.name}`
 async function loadRequirements() {
   const id=style.value?.id
@@ -504,6 +511,8 @@ function chooseRequirement() {
         item.key===key && canUseEntry(item,operationMap.value.get(node.operationId)?.businessAction?.key))) : undefined,
       requirements:undefined}))
     draft.value.requirementVersionId=next?.id
+    draft.value.firstPieceRequirements=next?.entries.filter(item=>item.type==='first_piece') ?? []
+    draft.value.sewingInspectionRequirements=next?.entries.filter(item=>item.type==='sewing_inspection') ?? []
     draft.value.requirementVersion=next && {id:next.id,requirementId:next.requirementId,code:next.code,
       versionNo:next.versionNo,name:next.name}
     requirementPickerOpen.value=false
@@ -859,6 +868,9 @@ watch(()=>[route.name,route.query.planId,route.query.versionId,route.query.nodeK
         <span v-else-if="currentRequirement">{{ requirementLabel(currentRequirement) }}</span>
         <span v-else>未引用</span>
         <a-button v-if="editable" size="small" :disabled="busy" @click="openRequirementPicker">{{ currentRequirement ? '更换版本' : '选择版本' }}</a-button>
+        <a-tag v-for="item in taskRequirements" :key="item.key" color="blue">
+          {{ item.title }} · {{ item.type==='first_piece' ? firstPieceTrialLabel(item) : sewingInspectionLabel(item) }}
+        </a-tag>
       </div>
       <div v-if="(!detail && style && !draft.nodes.length) || detail?.sourcePlanNo" class="document-source">
         <a-button v-if="!detail" size="small" :disabled="busy" @click="openCopy">从已发布方案复制</a-button>

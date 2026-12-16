@@ -1,8 +1,8 @@
 /*
  * 文件用途：款式工艺要求结构化校验与工序引用。
- * 功能目的：松布时长可执行，提示和适用物料随发布版本保存。
+ * 功能目的：校验操作提示、松布控制、首件确认和缝制巡检的版本内容。
  * 设计思路：引用使用版本和条目标识；款式、发布状态及条目内容由服务端重新取值。
- * 实现方法：每条要求独立编号、按录入顺序保存。松布控制可关联多种面料；旧版按原键读取，不改写历史。
+ * 实现方法：要求按录入顺序保存；首件和巡检随方案保存为任务要求；旧版沿用原键。
  * 依赖：款式工艺要求_20261215.sql、款式 BOM 版本。维护责任 JY，Codex 辅助，2026-12-15。
  * 验证见 Docs/功能任务/ZY-ERP-20261215-款式工艺要求.md。
  */
@@ -33,9 +33,11 @@ public class StyleRequirementRules {
     // 旧版两组数组只用于读取存量单据、备份及旧客户端提交，保存统一写入有序 entries。
     public record Content(String name, String remark, List<Entry> entries, List<Fabric> fabrics, List<Hint> hints) {}
     public record Attachment(String ossId,String fileName,String styleId) {}
+    public record SewingInspection(BigDecimal minDaily,List<String> targets) {}
     public record Entry(String key,String type,String title,String stageId,String stageName,
                         String message,String quality,String attention,String prompt,List<Attachment> attachments,
-                        List<Material> materials,String state,BigDecimal hours) {}
+                        List<Material> materials,String state,BigDecimal hours,BigDecimal trialQuantity,
+                        List<String> trialDimensions,String trialGroupMode,SewingInspection sewingInspection) {}
     public record Stage(String id,String name) {}
     public record Version(String id, String requirementId, String code, int versionNo, String name, List<Entry> entries) {}
 
@@ -96,11 +98,11 @@ public class StyleRequirementRules {
 
     private static Entry legacyControl(Material material,String state,BigDecimal hours,String note) {
         return new Entry(material.key(),"fabric",material.materialName()+"松布要求",null,null,note,"","","view",
-            List.of(),List.of(material),state,hours);
+            List.of(),List.of(material),state,hours,null,null,null,null);
     }
 
     private static Entry legacyHint(Hint hint) {
-        return new Entry(hint.key(),"hint",hint.title(),null,null,hint.message(),hint.quality(),"","view",List.of(),List.of(),null,null);
+        return new Entry(hint.key(),"hint",hint.title(),null,null,hint.message(),hint.quality(),"","view",List.of(),List.of(),null,null,null,null,null,null);
     }
 
     // 旧页面传的是物料键而非物料快照；不信任客户端传入的名称、颜色或规格。
@@ -137,7 +139,9 @@ public class StyleRequirementRules {
                 throw new ServiceException("工艺要求标识无效或重复");
             }
             boolean control="fabric".equals(row.type());
-            if (!control && !"hint".equals(row.type())) throw new ServiceException("请选择普通提示或松布控制");
+            boolean firstPiece="first_piece".equals(row.type());
+            boolean inspection="sewing_inspection".equals(row.type());
+            if (!control && !firstPiece && !inspection && !"hint".equals(row.type())) throw new ServiceException("请选择有效的要求类型");
             String title=field(row.title(),120,"要求名称",true);
             String message=field(row.message(),2000,"操作要点",false);
             String quality=field(row.quality(),1000,"质量标准",false);
@@ -159,6 +163,10 @@ public class StyleRequirementRules {
             var targets=new ArrayList<Material>();
             String state=null;
             BigDecimal hours=null;
+            BigDecimal trialQuantity=null;
+            List<String> trialDimensions=null;
+            String trialGroupMode=null;
+            SewingInspection sewingInspection=null;
             if (control) {
                 if (row.materials()==null || row.materials().isEmpty()) throw new ServiceException("请为「"+title+"」选择适用面料");
                 for (var choice:row.materials()) {
@@ -178,11 +186,30 @@ public class StyleRequirementRules {
                     || (publish && "required".equals(state) && hours==null)) {
                     throw new ServiceException("「"+title+"」请填写大于 0、最多 99999 且最多两位小数的静置小时数");
                 }
+            } else if (firstPiece) {
+                // 首件按生产组完整试做。保留正整数件数，不继承松布或工序提示的参数。
+                try {
+                    int quantity=row.trialQuantity()==null?0:row.trialQuantity().intValueExact();
+                    if (quantity<=0) throw new ArithmeticException();
+                    trialQuantity=BigDecimal.valueOf(quantity);
+                } catch (ArithmeticException ex) {
+                    throw new ServiceException("「"+title+"」的试做件数必须为正整数");
+                }
+                trialDimensions=normalizeTrialDimensions(row.trialDimensions(),title);
+                // 旧版本按组办理。代表组的具体人选与覆盖范围由实际任务的生产分配确定。
+                trialGroupMode=Objects.toString(row.trialGroupMode(),"per_group");
+                if (!Set.of("per_group","shared").contains(trialGroupMode)) {
+                    throw new ServiceException("「"+title+"」的生产组确认方式无效");
+                }
+                prompt="view";
+            } else if (inspection) {
+                sewingInspection=normalizeSewingInspection(row.sewingInspection(),title);
+                prompt="view";
             } else if (publish && message.isEmpty() && quality.isEmpty() && attention.isEmpty() && files.isEmpty()) {
                 throw new ServiceException("请补充「"+title+"」的提示内容或附件");
             }
             entries.add(new Entry(row.key(),row.type(),title,stageId,stages.getOrDefault(stageId,""),message,quality,attention,
-                prompt,files,targets,state,hours));
+                prompt,files,targets,state,hours,trialQuantity,trialDimensions,trialGroupMode,sewingInspection));
         }
         // 不生成隐式要求，已选用 BOM 的松布控制仍须逐项核对。普通提示完全独立于 BOM。
         if (publish && !assigned.isEmpty()) for (var item:materials) {
@@ -217,6 +244,37 @@ public class StyleRequirementRules {
             Objects.toString(document.get("name"),""),entries(document));
     }
 
+    // PO、颜色和尺码可独立细分；组别是单独的确认方式。固定保存顺序以便版本对比。
+    private static List<String> normalizeTrialDimensions(List<String> input,String title) {
+        if (input==null || input.isEmpty()) return List.of();
+        var available=List.of("po","color","size");
+        var selected=new HashSet<>(input);
+        if (selected.contains(null) || selected.size()!=input.size() || !available.containsAll(selected)) {
+            throw new ServiceException("「"+title+"」的首件确认范围包含无效或重复的选项");
+        }
+        return available.stream().filter(selected::contains).toList();
+    }
+
+    private static SewingInspection normalizeSewingInspection(SewingInspection input,String title) {
+        int count;
+        // 每日最低次数以有效巡检记录计，独立于记录内的抽查件数。
+        try {
+            count=input==null || input.minDaily()==null?0:input.minDaily().intValueExact();
+        } catch (ArithmeticException ex) {
+            count=0;
+        }
+        if (count<=0) throw new ServiceException("「"+title+"」的每日最低巡检次数必须为正整数");
+        var available=List.of("operation","garment");
+        var targets=input.targets();
+        if (targets==null || targets.isEmpty()) throw new ServiceException("请为「"+title+"」选择巡检对象");
+        var selected=new HashSet<>(targets);
+        if (selected.contains(null) || selected.size()!=targets.size() || !available.containsAll(selected)) {
+            throw new ServiceException("「"+title+"」的巡检对象包含无效或重复的选项");
+        }
+        // 统一快照中的对象顺序，方便比对工艺版本。
+        return new SewingInspection(BigDecimal.valueOf(count),available.stream().filter(selected::contains).toList());
+    }
+
     public static List<Entry> resolve(Version version,List<String> keys,String action) {
         if (keys==null || keys.isEmpty()) return List.of();
         if (version==null || keys.size()>500) throw new ServiceException("请先选择工艺要求版本");
@@ -226,6 +284,10 @@ public class StyleRequirementRules {
         for (var key:keys) {
             var entry=byKey.get(key);
             if (entry==null || !seen.add(key)) throw new ServiceException("工序引用的工艺要求无效或重复");
+            // 首件属于整组的试做要求。即使客户端直接传入条目键，也不能把它挂到工序。
+            if ("first_piece".equals(entry.type())) throw new ServiceException("首件确认适用于生产组，无需挂到单道工序");
+            // 巡检次数属于任务。现场允许选择实际抽查的工序，由执行记录保存该关联。
+            if ("sewing_inspection".equals(entry.type())) throw new ServiceException("缝制巡检按生产任务设置，现场登记时选择巡检工序");
             if ("fabric".equals(entry.type()) && !"relax".equals(action) && !"spread".equals(action)) {
                 throw new ServiceException("面料松布要求只能挂到已关联松布或拉布业务的工序");
             }

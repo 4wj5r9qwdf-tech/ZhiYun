@@ -1,12 +1,12 @@
 <!--
-文件用途：渲染一个工序的操作提示、质量检查和面料松布条件。
+文件用途：渲染工艺要求预览，包括操作提示、质量检查、面料松布条件和整组首件要求。
 设计与实现：内容来自锁定版本或当前编辑的预览输入。共用同一展示，文字自动换行。
 依赖：styleRequirements.ts。维护责任 JY，Codex 辅助，2026-12-15。
 验证见 Docs/功能任务/ZY-ERP-20261215-款式工艺要求.md。
 -->
 <script setup lang="ts">
 import RequirementFiles from './RequirementFiles.vue'
-import { controlLabel, fabricLabel, readEntry, type RequirementEntry } from '../utils/styleRequirements'
+import { controlLabel, fabricLabel, firstPieceTrialLabel, readEntry, sewingInspectionLabel, sewingInspectionTargetLabel, type RequirementEntry } from '../utils/styleRequirements'
 defineProps<{entries:RequirementEntry[]; instruction?:string; quality?:string}>()
 </script>
 
@@ -19,6 +19,8 @@ defineProps<{entries:RequirementEntry[]; instruction?:string; quality?:string}>(
         <p><b>{{ controlLabel(entry) }}</b>　{{ entry.materials.map(fabricLabel).join('、') }}</p>
         <p v-if="entry.state==='required'">从该卷松布作业全部完成并确认时开始计算静置时间。</p>
       </template>
+      <p v-if="entry.type==='first_piece'"><b>{{ firstPieceTrialLabel(entry) }}</b></p>
+      <p v-if="entry.type==='sewing_inspection'"><b>{{ sewingInspectionLabel(entry) }}</b> · {{ sewingInspectionTargetLabel(entry) }}</p>
       <p v-if="entry.message">{{ entry.message }}</p>
       <p v-if="entry.quality"><b>质量标准</b>　{{ entry.quality }}</p>
       <p v-if="entry.attention"><b>注意事项</b>　{{ entry.attention }}</p>

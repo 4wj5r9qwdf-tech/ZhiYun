@@ -2,11 +2,35 @@
 // 实现方法：使用相同物料不同颜色和新旧标识测边界。依赖 styleRequirements.ts。
 // 维护责任 JY，Codex 辅助，2026-12-15。测试见款式工艺要求任务。
 import { describe,it,expect } from 'vitest'
-import { readDraft,readEntry,entryProblem,newEntry,materialOwners,canUseEntry,controlLabel,fabricBatchPreview } from '../src/utils/styleRequirements'
+import { readDraft,readEntry,entryProblem,newEntry,materialOwners,canUseEntry,controlLabel,fabricBatchPreview,firstPieceTrialLabel,sewingInspectionLabel,sewingInspectionTargetLabel } from '../src/utils/styleRequirements'
 const gray={key:'F:1::1',materialName:'面布',color:'灰色'}
 const blue={...gray,key:'F:1::2',color:'蓝色'}
 const control={...newEntry('a'),type:'fabric',title:'面布静置',state:'required',hours:'24',materials:[gray,blue]}
 describe('按条维护款式工艺要求',()=>{
+  it('缝制巡检校验次数和对象，作为任务级要求随版本引用',()=>{
+    const rule={minDaily:2,targets:['operation','garment']}
+    const row={...newEntry('inspection'),type:'sewing_inspection',title:'每日缝制巡检',sewingInspection:rule}
+    expect(entryProblem(row,[],true)).toBe('')
+    expect(sewingInspectionLabel(row)).toBe('每日至少巡检 2 次')
+    expect(sewingInspectionTargetLabel(row)).toBe('工序在制品、成衣')
+    for (const minDaily of [undefined,0,-1,1.5,2147483648]) {
+      expect(entryProblem({...row,sewingInspection:{...rule,minDaily}},[])).toBeTruthy()
+    }
+    expect(entryProblem({...row,sewingInspection:{...rule,targets:[]}},[])).toBe('请选择巡检对象')
+    expect(canUseEntry(row,'sew')).toBe(false)
+  })
+  it('首件确认支持多件、校验正整数，并且不进入任何工序的可选范围',()=>{
+    const row={...newEntry('first'),type:'first_piece',title:'缝制首件确认',trialQuantity:5}
+    expect(entryProblem(row,[],true)).toBe('')
+    expect(firstPieceTrialLabel(row)).toBe('整单 · 每组试做 5 件')
+    expect(firstPieceTrialLabel({...row,trialDimensions:['size','po','color']})).toBe('各组分别确认 · 按PO + 颜色 + 尺码 · 每个组合试做 5 件')
+    expect(firstPieceTrialLabel({...row,trialGroupMode:'shared',trialDimensions:[]})).toBe('整单 · 代表组试做 5 件')
+    expect(firstPieceTrialLabel({...row,trialGroupMode:'shared',trialDimensions:['color']})).toBe('指定一组代表确认 · 按颜色 · 每个组合试做 5 件')
+    for (const trialQuantity of [0,-2,1.5,2147483648,undefined]) {
+      expect(entryProblem({...row,trialQuantity},[])).toBeTruthy()
+    }
+    for (const action of [undefined,'sew','relax','spread']) expect(canUseEntry(row,action)).toBe(false)
+  })
   it('批量设置只预览勾选的松布控制，普通提示、未选行及同值行不改动',()=>{
     const other={...control,key:'b',materials:[{...gray,key:'F:2::1'}],state:'pending',hours:null}
     const hidden={...other,key:'c'}

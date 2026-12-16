@@ -192,6 +192,8 @@ public class StyleProcessPlanController {
             // 工艺要求属于原款，跨款只复制工序结构及本地文字，重新选择目标款正式版本。
             document.remove("requirementVersionId");
             document.remove("requirementVersion");
+            document.remove("firstPieceRequirements");
+            document.remove("sewingInspectionRequirements");
         }
         document.put("nodes",sourceAreas);
         document.put("areas",targets);
@@ -422,6 +424,11 @@ public class StyleProcessPlanController {
             document.put("requirementVersionId",reqVersion.id());
             document.put("requirementVersion",Map.of("id",reqVersion.id(),"requirementId",reqVersion.requirementId(),
                 "code",reqVersion.code(),"versionNo",reqVersion.versionNo(),"name",reqVersion.name()));
+            // 首件与每日巡检由方案冻结要求版本，后续生产任务直接读取对应快照。
+            document.put("firstPieceRequirements",reqVersion.entries().stream()
+                .filter(entry -> "first_piece".equals(entry.type())).toList());
+            document.put("sewingInspectionRequirements",reqVersion.entries().stream()
+                .filter(entry -> "sewing_inspection".equals(entry.type())).toList());
         }
         return document;
     }

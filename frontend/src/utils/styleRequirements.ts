@@ -11,10 +11,17 @@ export type FabricState = 'pending'|'required'|'skip'
 type Fabric = {material:Material; state:FabricState; hours?:string|number|null; note:string}
 type Hint = {key:string; title:string; message:string; quality:string}
 export type Attachment = {ossId:string;fileName:string;styleId:string}
+export type TrialDimension = 'po'|'color'|'size'
+export type TrialGroupMode = 'per_group'|'shared'
+export type SewingInspectionTarget = 'operation'|'garment'
+export type SewingInspection = { minDaily?:number; targets:SewingInspectionTarget[] }
 export type RequirementEntry = {
-  key:string; type:'fabric'|'hint'; title:string; stageId?:string; stageName?:string
+  key:string; type:'fabric'|'hint'|'first_piece'|'sewing_inspection'; title:string; stageId?:string; stageName?:string
   message:string; quality:string; attention:string; prompt:'view'|'first'|'always'|'confirm'
-  attachments:Attachment[]; materials:Material[]; state?:FabricState; hours?:string|number|null
+  attachments:Attachment[]; materials:Material[]; state?:FabricState; hours?:string|number|null; trialQuantity?:number
+  trialDimensions?:TrialDimension[]
+  trialGroupMode?:TrialGroupMode
+  sewingInspection?:SewingInspection
 }
 export type RequirementDraft = {name:string;remark:string;entries:RequirementEntry[]}
 export type RequirementSummary = {id:string; requirementId:string; code:string; versionNo:number; name:string}
@@ -27,8 +34,43 @@ export const fabricStates = [
   {value:'pending',label:'待确认'}, {value:'required',label:'需要松布'}, {value:'skip',label:'无需松布'},
 ]
 export const fabricLabel = (fabric:Material) => [fabric.materialName,fabric.spec,fabric.color].filter(Boolean).join(' · ')
-export const typeLabel = (entry:RequirementEntry)=>entry.type==='fabric'?'松布控制':'普通提示'
-export const promptLabel = (entry:RequirementEntry)=>promptOptions.find(item=>item.value===entry.prompt)?.label ?? '随时查看'
+export const requirementTypes = [
+  {value:'hint',label:'普通提示'},{value:'fabric',label:'松布控制'},{value:'first_piece',label:'首件确认'},
+  {value:'sewing_inspection',label:'缝制巡检'},
+]
+export const typeLabel = (entry:RequirementEntry)=>requirementTypes.find(item=>item.value===entry.type)?.label ?? '普通提示'
+export const trialDimensionOptions: { value:TrialDimension;label:string }[] = [
+  {value:'po',label:'PO'},{value:'color',label:'颜色'},{value:'size',label:'尺码'},
+]
+export const trialGroupModes: {value:TrialGroupMode;label:string}[] = [
+  {value:'per_group',label:'各组分别确认'},{value:'shared',label:'指定一组代表确认'},
+]
+// 空维度表示整单，旧记录同样按此口径展示。缺少组别方式时沿用各组分别确认。
+export function trialScopeLabel(entry:RequirementEntry) {
+  const dimensions=trialDimensionOptions.filter(option=>entry.trialDimensions?.includes(option.value))
+  const group=entry.trialGroupMode==='shared'?'指定一组代表确认':'各组分别确认'
+  return dimensions.length ? `${group} · 按${dimensions.map(option=>option.label).join(' + ')}` : `整单 · ${group}`
+}
+export function firstPieceTrialLabel(entry:RequirementEntry) {
+  const scope=entry.trialDimensions?.length ? `${trialScopeLabel(entry)} · 每个组合试做`
+    : entry.trialGroupMode==='shared' ? '整单 · 代表组试做' : '整单 · 每组试做'
+  return `${scope} ${entry.trialQuantity} 件`
+}
+export const sewingInspectionTargets: {value:SewingInspectionTarget;label:string}[] = [
+  {value:'operation',label:'工序在制品'},{value:'garment',label:'成衣'},
+]
+export function sewingInspectionTargetLabel(entry:RequirementEntry) {
+  return sewingInspectionTargets.filter(option=>entry.sewingInspection?.targets.includes(option.value))
+    .map(option=>option.label).join('、')
+}
+export function sewingInspectionLabel(entry:RequirementEntry) {
+  return `每日至少巡检 ${entry.sewingInspection?.minDaily ?? '—'} 次`
+}
+export function promptLabel(entry:RequirementEntry) {
+  if (entry.type==='first_piece') return trialScopeLabel(entry)
+  if (entry.type==='sewing_inspection') return sewingInspectionTargetLabel(entry)
+  return promptOptions.find(item=>item.value===entry.prompt)?.label ?? '随时查看'
+}
 export const entryLabel = (entry:RequirementEntry) => entry.title
 export const controlLabel = (entry:RequirementEntry) => entry.state==='required'
   ? (entry.hours ? '静置 '+entry.hours+' 小时' : '待填静置时长')
@@ -86,6 +128,18 @@ export function fabricBatchPreview(entries:RequirementEntry[],batch:FabricBatch)
 
 export function entryProblem(row:RequirementEntry,others:RequirementEntry[],publishing=false):string {
   if (!row.title.trim()) return '请填写要求名称'
+  // 试做件数与后端使用相同的整数范围，可以设为一件或一批。
+  if (row.type==='first_piece') {
+    const quantity=row.trialQuantity
+    return quantity!=null && Number.isInteger(quantity) && quantity>0 && quantity<=2147483647 ? '' : '试做件数必须为正整数'
+  }
+  if (row.type==='sewing_inspection') {
+    // 计的是已提交的巡检次数。现场抽查件数在执行记录中另录。
+    const count=row.sewingInspection?.minDaily
+    if (count==null || !Number.isInteger(count) || count<=0 || count>2147483647) return '每日最低巡检次数必须为正整数'
+    if (!row.sewingInspection?.targets.length) return '请选择巡检对象'
+    return ''
+  }
   if (row.type==='hint') return row.message.trim() || row.quality.trim() || row.attention.trim() || row.attachments.length
     ? '' : '请填写操作要点、质量标准、注意事项或添加附件'
   if (!row.materials.length) return '请选择适用面料'
@@ -103,7 +157,7 @@ export function entryProblem(row:RequirementEntry,others:RequirementEntry[],publ
 
 // 操作视图按录入顺序展示，同一张单切换版本时也按条目类型判断业务适用性。
 export function canUseEntry(entry:RequirementEntry,action?:string) {
-  return entry.type==='hint' || action==='relax' || action==='spread'
+  return entry.type==='hint' || entry.type==='fabric' && (action==='relax' || action==='spread')
 }
 
 export type RequirementBom = {id:string;code:string;version:number;styleCode:string}

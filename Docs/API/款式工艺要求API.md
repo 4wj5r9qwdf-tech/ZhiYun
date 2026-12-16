@@ -28,7 +28,11 @@
 | 字段 | 业务含义 |
 |---|---|
 | `key` | 独立稳定键，最长 80 字符。同版本内唯一，复制另分配，移动与编辑不变 |
-| `type / title` | `hint` 普通提示或 `fabric` 松布控制，名称最多 120 字 |
+| `type / title` | `hint` 普通提示、`fabric` 松布控制、`first_piece` 首件确认、`sewing_inspection` 缝制巡检，名称最多 120 字 |
+| `sewingInspection` | 缝制巡检必填。对象包含 `minDaily` 每日最低巡检次数（正整数），以及 `targets` 可巡检对象（`operation` 工序在制品、`garment` 成衣，至少选一项）。其他类型忽略此字段 |
+| `trialQuantity` | 首件确认必填，使用正整数。按组别方式和有效细分组合定义一次试做的件数 |
+| `trialGroupMode` | `per_group` 各组分别确认、`shared` 指定一组代表确认。缺失或空值默认各组分别确认。具体代表组由实际生产任务指定 |
+| `trialDimensions[]` | 界面「整单」使用空数组，旧记录缺失或空值也按整单解释。细分可组合 `po`、`color`、`size`。服务端拒绝无效或重复值，按 PO、颜色、尺码顺序保存 |
 | `stageId / stageName` | 可选工段，留空为通用。名称从工段档案回填 |
 | `message / quality / attention` | 操作要点、质量标准、注意事项，分别最多 2000、1000、1000 字 |
 | `prompt` | `view / first / always / confirm` 对应随时查看、首次提示、每次提示、必须确认。当前只保存设置 |

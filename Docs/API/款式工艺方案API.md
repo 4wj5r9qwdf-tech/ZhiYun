@@ -29,5 +29,7 @@
 
 - `GET /rd/style-process/requirements/{styleId}` 返回同款已发布的工艺要求版本及条目，需方案查询和款式分类权限。
 - 方案 `document` 可提交 `requirementVersionId`，节点可提交 `requirementKeys[]`。版本须属同款并已发布。按要求独立键引用，一条松布控制可含多种面料，仅适用关联松布、拉布业务的工序。服务端保存 `requirementVersion` 摘要及各节点的 `requirements[]` 快照。跨款复制清除来源款引用。
+- 首件确认随方案引用的要求版本生效。服务端从该版本提取 `first_piece` 条目并保存为 `document.firstPieceRequirements[]`，供整组缝制任务读取。每条快照包含试做件数、生产组确认方式和可选的 PO、颜色、尺码细分。条目键不能写入 `requirementKeys[]`。跨款复制时清除旧款首件快照，已发布的历史版本保留原快照。
+- 缝制巡检从方案引用的正式要求版本提取为 `document.sewingInspectionRequirements[]`，含每日最低次数、可巡检对象、判定标准及附件。条目键禁止写入 `requirementKeys[]`，实际抽查工序由现场记录确定。跨款复制清除旧款巡检快照，历史版本保留原口径。
 - `GET /rd/style-process/{id}/versions/{versionId}/operations/{nodeKey}/guidance` 读取指定正式方案的工序提示、工艺及质量补充和要求版本信息，需方案查询和款式分类权限。其中 `requirements` 为手动引用的要求快照。业务动作快照为 `relax/spread` 的节点另返回锁定要求版本的全部 `relaxationControls`，不依赖是否勾选特定提示。空数组不能推断为无需松布。员工任务、实际布卷匹配与扫码入口尚未接入。
 - 要求维护与反查入口见[款式工艺要求 API](款式工艺要求API.md)。

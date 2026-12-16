@@ -40,11 +40,88 @@ class StyleRequirementTest {
     private static final Material LINING=new Material("F:11::","11","","","里布","","","里布",true);
 
     private static Entry control(String key,String state,BigDecimal hours,Material... materials) {
-        return new Entry(key,"fabric","上衣静置",null,null,"分缸静置","","","view",List.of(),List.of(materials),state,hours);
+        return new Entry(key,"fabric","上衣静置",null,null,"分缸静置","","","view",List.of(),List.of(materials),state,hours,null,null,null,null);
     }
 
     private static Entry hint() {
-        return new Entry("sew","hint","领口要求",null,null,"确认缝份","领口不得起皱","勿拉伸","first",List.of(),List.of(),null,null);
+        return new Entry("sew","hint","领口要求",null,null,"确认缝份","领口不得起皱","勿拉伸","first",List.of(),List.of(),null,null,null,null,null,null);
+    }
+
+    private static Entry firstPiece(BigDecimal quantity,List<String> dimensions) {
+        return firstPiece(quantity,dimensions,"per_group");
+    }
+
+    private static Entry firstPiece(BigDecimal quantity,List<String> dimensions,String groupMode) {
+        return new Entry("first-piece","first_piece","缝制首件确认","","","完整试做","检验合格","",
+            "view",List.of(),List.of(),null,null,quantity,dimensions,groupMode,null);
+    }
+
+    private static Entry inspection(SewingInspection rule) {
+        return new Entry("inspection","sewing_inspection","缝制巡检","","","检查领口","不得起皱","",
+            "view",List.of(),List.of(),null,null,null,null,null,rule);
+    }
+
+    @Test
+    void sewingInspectionRequiresPositiveDailyCountAndValidTargets() {
+        var rule=new SewingInspection(BigDecimal.TWO,List.of("operation","garment"));
+        var unordered=inspection(new SewingInspection(rule.minDaily(),List.of("garment","operation")));
+        assertEquals(List.of(inspection(rule)),check(content(unordered),List.of(),true).get("entries"));
+        for (var count:Arrays.asList(null,BigDecimal.ZERO,new BigDecimal("-1"),new BigDecimal("2.5"),new BigDecimal("2147483648"))) {
+            assertThrows(ServiceException.class,()->check(content(inspection(new SewingInspection(count,rule.targets()))),List.of(),false));
+        }
+        for (List<String> targets:Arrays.asList(null,List.<String>of(),List.of("operation","operation"),List.of("fabric"),Arrays.asList("garment",null))) {
+            assertThrows(ServiceException.class,()->check(content(inspection(new SewingInspection(rule.minDaily(),targets))),List.of(),true));
+        }
+        var version=new Version("91","9","测试单",1,"要求",List.of(inspection(rule)));
+        assertThrows(ServiceException.class,()->StyleRequirementRules.resolve(version,List.of("inspection"),"sew"));
+    }
+
+    @Test
+    void processPlanSnapshotsInspectionFromSelectedPublishedVersion() {
+        var rules=mock(StyleRequirementRules.class);
+        var jdbc=mock(JdbcTemplate.class);
+        when(jdbc.queryForList(anyString(),eq(1L))).thenReturn(List.of());
+        var patrol=inspection(new SewingInspection(BigDecimal.TWO,List.of("operation","garment")));
+        var version=new Version("91","9","测试要求",1,"要求",List.of(hint(),patrol));
+        when(rules.requireVersion(1,91)).thenReturn(version);
+        var plan=new StyleProcessPlanController(jdbc,mock(CategoryAccessService.class),rules);
+        var input=new StyleProcessPlanController.Document("测试方案","","",List.of(),List.of(),91L);
+        Map<String,Object> normalized=ReflectionTestUtils.invokeMethod(plan,"normalize",1L,input,false);
+        assertNotNull(normalized);
+        assertEquals(List.of(patrol),normalized.get("sewingInspectionRequirements"));
+        assertEquals(List.of(),normalized.get("firstPieceRequirements"));
+    }
+
+    @Test
+    void firstPieceAcceptsPositiveWholeQuantityAndCannotBeAttachedToAnOperation() {
+        var rule=firstPiece(new BigDecimal("5"),List.of());
+        assertEquals(List.of(rule),check(content(rule),List.of(),true).get("entries"));
+        for (var value:Arrays.asList(null,BigDecimal.ZERO,new BigDecimal("-1"),new BigDecimal("2.5"),new BigDecimal("2147483648"))) {
+            assertThrows(ServiceException.class,()->check(content(firstPiece(value,List.of())),List.of(),false));
+        }
+        var version=new Version("91","9","测试单",1,"要求",List.of(rule));
+        assertThrows(ServiceException.class,()->StyleRequirementRules.resolve(version,List.of(rule.key()),"sew"));
+        assertThrows(ServiceException.class,()->StyleRequirementRules.resolve(version,List.of(rule.key()),"relax"));
+    }
+
+    @Test
+    void firstPieceDimensionsCanBeCombinedAndLegacyQuantityRemainsPerGroup() {
+        var legacy=firstPiece(BigDecimal.TEN,null,null);
+        assertEquals(List.of(firstPiece(BigDecimal.TEN,List.of())),check(content(legacy),List.of(),true).get("entries"));
+        var combined=firstPiece(BigDecimal.TEN,List.of("size","po","color"));
+        assertEquals(List.of(firstPiece(BigDecimal.TEN,List.of("po","color","size"))),
+            check(content(combined),List.of(),true).get("entries"));
+        for (var dimensions:List.of(List.of("operation"),List.of("color","color"),Arrays.asList("size",null))) {
+            assertThrows(ServiceException.class,()->check(content(firstPiece(BigDecimal.TEN,dimensions)),List.of(),true));
+        }
+    }
+
+    @Test
+    void representativeGroupCanBeCombinedWithTrialDimensions() {
+        var shared=firstPiece(BigDecimal.valueOf(2),List.of("po","color"),"shared");
+        assertEquals(List.of(shared),check(content(shared),List.of(),true).get("entries"));
+        var invalid=firstPiece(BigDecimal.valueOf(2),List.of(),"all_groups");
+        assertThrows(ServiceException.class,()->check(content(invalid),List.of(),false));
     }
 
     private static Content content(Entry... rows) { return new Content("测试要求","",List.of(rows),null,null); }
@@ -160,11 +237,12 @@ class StyleRequirementTest {
         var old=Map.<String,Object>of("fabrics",List.of(new FabricSnapshot(CLOTH,"required",BigDecimal.TEN,"原说明")),"hints",List.of(HINT));
         assertEquals(List.of(CLOTH.key(),"sew"),StyleRequirementRules.entries(old).stream().map(Entry::key).toList());
         assertEquals("缝制",controller.stages().getData().getFirst().name());
-        var content=content(control("relax-1","required",new BigDecimal("24"),CLOTH),
+        var content=content(control("relax-1","required",new BigDecimal("24"),CLOTH),firstPiece(new BigDecimal("5"),List.of("po","color","size"),"shared"),
+            inspection(new SewingInspection(BigDecimal.TWO,List.of("operation","garment"))),
             new Entry("sew","hint","操作要点","1","伪造工段","说明","标准","注意","first",
-                List.of(new Attachment("100","伪造图片","2")),List.of(),null,null));
+                List.of(new Attachment("100","伪造图片","2")),List.of(),null,null,null,null,null,null));
         var foreign=content(new Entry("other","hint","外部附件",null,null,"说明","","","view",
-            List.of(new Attachment("101","其他","2")),List.of(),null,null));
+            List.of(new Attachment("101","其他","2")),List.of(),null,null,null,null,null,null));
         assertThrows(ServiceException.class,()->controller.create(new StyleRequirementController.Input(1L,null,null,foreign)));
         var draft=controller.create(new StyleRequirementController.Input(1L,21L,null,content)).getData();
         long id=number(draft,"id"), version=number(draft,"versionId");
@@ -172,6 +250,10 @@ class StyleRequirementTest {
         controller.publish(id,version,new StyleRequirementController.Revision(1));
         assertThrows(ServiceException.class,()->rules.requireVersion(2L,version));
         var published=rules.requireVersion(1L,version);
+        assertEquals(new BigDecimal("5"),published.entries().get(1).trialQuantity());
+        assertEquals(List.of("po","color","size"),published.entries().get(1).trialDimensions());
+        assertEquals("shared",published.entries().get(1).trialGroupMode());
+        assertEquals(new SewingInspection(BigDecimal.TWO,List.of("operation","garment")),published.entries().get(2).sewingInspection());
         assertEquals("工艺图.png",published.entries().getLast().attachments().getFirst().fileName());
         assertEquals("缝制",published.entries().getLast().stageName());
         var entries=StyleRequirementRules.resolve(published,List.of("relax-1","sew"),"relax");
