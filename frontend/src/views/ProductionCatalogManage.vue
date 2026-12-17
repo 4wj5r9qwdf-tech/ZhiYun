@@ -1,10 +1,30 @@
 <!--
+文件版本：1.3.1
+文件用途：研发模块的工段及工序基础资料。
+功能目的：在标准基础资料列表中维护默认排期工段与工序计价能力。
+设计思路：工序页使用标准列表侧栏按工段筛选；直接新增默认选择当前启用工段。
+实现方法：工序页使用标准列表侧栏按工段筛选；直接新增默认选择当前启用工段。
+关键约束：仅保存并新增携带刚保存的业务字段；编辑、启停和删除使用资料修订号。
+依赖与引用：frontend/src/components/StandardListLayout.vue；frontend/src/components/FoundationTable.vue；frontend/src/components/FoundationImport.vue；Docs/功能任务/ZY-ERP-20261207-生产计划.md
+初始开发人员：待追溯
+初始开发时间：2026-12-12
+当前责任人：待确认
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
 文件用途：研发模块的工段及工序基础资料。
 文件版本：1.3.1
 功能目的：在标准基础资料列表中维护默认排期工段与工序计价能力。
 设计与实现：工序页使用标准列表侧栏按工段筛选；直接新增默认选择当前启用工段。
 关键约束：仅保存并新增携带刚保存的业务字段；编辑、启停和删除使用资料修订号。
-依赖与引用：StandardListLayout.vue；FoundationTable.vue；FoundationImport.vue；Docs/功能任务/ZY-ERP-20261207-生产计划.md
+依赖与引用：frontend/src/components/StandardListLayout.vue；frontend/src/components/FoundationTable.vue；frontend/src/components/FoundationImport.vue；Docs/功能任务/ZY-ERP-20261207-生产计划.md
 初始开发时间：2026-12-12；最近修改时间：2026-12-15；AI 辅助：Codex；责任人待确认。
 修改说明：与生产业务关联设置共用工序关联，所属工段由档案提供。
 测试范围及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。

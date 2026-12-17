@@ -1,10 +1,30 @@
 /*
+ * 文件版本：1.1.0
+ * 文件用途：验证单据异常恢复组件的时间、身份、清理和冲突边界。
+ * 功能目的：避免误备份、跨账号恢复、丢失未完成输入、错误显示备份成功。
+ * 设计思路：以虚拟时钟控制连续输入，隔离真实凭据及业务网络。
+ * 实现方法：挂载实际组合函数，模拟存储事务，另以 Chrome 验证 IndexedDB。
+ * 关键约束：用受控测试输入验证预期结果，测试代码和夹具不能操作真实履约单据。
+ * 依赖与引用：frontend/src/composables/useDocumentBackup.ts、frontend/src/utils/documentBackupHot.ts、frontend/src/utils/documentBackup.ts、frontend/vitest.config.ts。
+ * 初始开发人员：待追溯
+ * 初始开发时间：待追溯
+ * 当前责任人：JY。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
+/*
  * 文件用途：验证单据异常恢复组件的时间、身份、清理和冲突边界。
  * 文件版本：1.1.0
  * 功能目的：避免误备份、跨账号恢复、丢失未完成输入、错误显示备份成功。
  * 设计思路：以虚拟时钟控制连续输入，隔离真实凭据及业务网络。
  * 实现方法：挂载实际组合函数，模拟存储事务，另以 Chrome 验证 IndexedDB。
- * 依赖与引用：useDocumentBackup.ts、documentBackupHot.ts、documentBackup.ts、vitest.config.ts。
+ * 依赖与引用：frontend/src/composables/useDocumentBackup.ts、frontend/src/utils/documentBackupHot.ts、frontend/src/utils/documentBackup.ts、frontend/vitest.config.ts。
  * 初始开发及最近修改：Codex，2026-12-15。当前责任人：JY。
  * 测试：2026-12-15，Codex，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
  */

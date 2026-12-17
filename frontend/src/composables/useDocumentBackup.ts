@@ -1,3 +1,23 @@
+/*
+ * 文件版本：1.1.0
+ * 文件用途：公共单据自动备份、异常恢复与生命周期管理。
+ * 功能目的：异常中断后继续录入，不触发业务保存、发号或审核。
+ * 设计思路：业务页面只返回可备份的已应用字段，恢复前重新读取来源与权限，核验后一次性应用。
+ * 实现方法：静置 3 秒、连续 15 秒及页面离开时写入，刷新优先恢复，重新进入询问。
+ * 关键约束：客户端保留现有请求和数据权限边界，界面显隐不代替服务端授权。
+ * 依赖与引用：frontend/src/utils/documentBackup.ts、frontend/src/utils/documentBackupHot.ts、frontend/src/components/DocumentRecovery.vue、前端规范。
+ * 初始开发人员：待追溯
+ * 初始开发时间：待追溯
+ * 当前责任人：JY。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
 // 文件用途：公共单据自动备份、异常恢复与生命周期管理。
 // 文件版本：1.1.0
 // 功能目的：异常中断后继续录入，不触发业务保存、发号或审核。
@@ -6,7 +26,7 @@
 // 2026-12-15，Codex：按浏览器标签、账号、功能与单据记录暂缓时间，重载列表不重复弹出同一份备份。
 // 2026-12-15，Codex：识别开发热更新导致的同页重建。自动恢复在校验通过前不弹窗，冲突保留人工处理。
 // 2026-12-15，Codex：提供只读检查状态，让单据穿透入口等自动恢复结束后再决定是否加载。
-// 依赖与引用：documentBackup.ts、documentBackupHot.ts、DocumentRecovery.vue、前端规范。
+// 依赖与引用：frontend/src/utils/documentBackup.ts、frontend/src/utils/documentBackupHot.ts、frontend/src/components/DocumentRecovery.vue、前端规范。
 // 初始开发及最近修改：Codex，2026-12-15。当前责任人：JY。
 // 测试：2026-12-15，Codex，范围及结果见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
 import { onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, readonly, ref, watch } from 'vue'

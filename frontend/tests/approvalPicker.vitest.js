@@ -1,9 +1,29 @@
 /*
+ * 文件版本：1.0.0
+ * 文件用途：验证审批人员选择不会提前执行办理或改派。
+ * 功能目的：保护人员回填、外层确认及原接口参数。
+ * 设计思路：挂载真实工作台和监控页面，模拟人员和业务接口。
+ * 实现方法：挂载真实工作台和监控页面，模拟人员和业务接口。
+ * 关键约束：不连接真实工作流或修改业务数据。
+ * 依赖与引用：frontend/src/views/ApprovalWorkbench.vue；frontend/src/views/ApprovalTaskMonitor.vue；frontend/src/components/StandardPicker.vue
+ * 初始开发人员：待追溯
+ * 初始开发时间：待追溯
+ * 当前责任人：待确认
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
+/*
  * 文件用途：验证审批人员选择不会提前执行办理或改派。
  * 功能目的：保护人员回填、外层确认及原接口参数。
  * 实现方法：挂载真实工作台和监控页面，模拟人员和业务接口。
  * 关键约束：不连接真实工作流或修改业务数据。
- * 依赖与引用：ApprovalWorkbench.vue；ApprovalTaskMonitor.vue；StandardPicker.vue
+ * 依赖与引用：frontend/src/views/ApprovalWorkbench.vue；frontend/src/views/ApprovalTaskMonitor.vue；frontend/src/components/StandardPicker.vue
  * 编制人员：JY；AI辅助工具：Codex；编制及测试时间：2026-12-11。
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'

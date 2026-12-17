@@ -1,4 +1,24 @@
 <!--
+文件版本：1.0.0
+文件用途：在功能模板中展示新增、筛选和状态图标等公共组件的可操作示例。
+功能目的：帮助设计及开发人员比较不同页面形式，并体验完整的填写、查询和反馈流程。
+设计思路：沿用织云列表及表单风格；示例独立使用内存数据，公共组件不绑定演示数据。
+实现方法：通过侧边新增、分步填写、展开式与抽屉式筛选组合公共组件；保存和查询更新当前示例。
+关键约束：示例不调用业务接口、不保存真实业务数据；实际业务须实现权限、校验和数据持久化。
+依赖与引用：Docs/规范/前端规范.md；frontend/src/components/StandardFormDrawer.vue；frontend/src/components/StandardStepFormModal.vue；frontend/src/components/StandardFilterPanel.vue；frontend/src/components/StandardFilterDrawer.vue；frontend/src/components/StandardIconButton.vue；frontend/src/components/StandardStatusBadge.vue；frontend/src/components/StandardEmptyState.vue
+初始开发人员：JY
+初始开发时间：2026-12-09
+当前责任人：JY
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
 文件用途：在功能模板中展示新增、筛选和状态图标等公共组件的可操作示例。
 文件版本：1.0.0
 功能目的：帮助设计及开发人员比较不同页面形式，并体验完整的填写、查询和反馈流程。

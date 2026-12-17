@@ -82,6 +82,7 @@ public class MaterialDemandPlanService {
             default->null;
         };
         if(target==null)return;
+        // 业务键、流程实例和定义三者都匹配且仍在办理中，事件才属于当前需求。
         var links=jdbc.queryForList("""
             SELECT business_id,business_revision FROM sys_approval_business_instance
             WHERE business_key=? AND instance_id=? AND flow_code=? AND business_type='material_demand_plan' AND state='pending'
@@ -102,6 +103,7 @@ public class MaterialDemandPlanService {
             }
         }
         String opinion=event.getParams()==null?"":Objects.toString(event.getParams().get("message"),"");
+        // 只有提交时的修订可接收结果。更新不恰好命中一行时回滚，避免审批记录先于需求推进。
         int changed=jdbc.update("""
             UPDATE biz_material_demand_plan SET status=?,revision=revision+1,review_note=?,
                 approved_at=CASE WHEN ?='approved' THEN now() ELSE NULL END,updated_at=now()

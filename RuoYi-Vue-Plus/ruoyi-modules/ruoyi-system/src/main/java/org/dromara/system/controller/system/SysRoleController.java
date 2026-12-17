@@ -400,6 +400,8 @@ public class SysRoleController extends BaseController {
         if (!Set.of("1", "2", "3", "4", "5", "6").contains(Objects.toString(change.getDataScope(), ""))) {
             throw new ServiceException("数据范围无效");
         }
+        // 切回自定义范围可能重新启用休眠节点，因此按新授予处理。
+        // 其他范围不接收节点列表，继续保留服务端已有的休眠关联。
         if ("2".equals(change.getDataScope())) {
             validateOrgChanges(currentIds, change.getOrgIds(), "2".equals(currentScope));
         } else if (change.getOrgIds() != null) {
@@ -411,6 +413,7 @@ public class SysRoleController extends BaseController {
     private void validateOrgChanges(Set<Long> currentIds, Long[] submitted, boolean currentCustom) {
         Set<Long> next = validOrgIds(submitted);
         Set<Long> changed = new TreeSet<>(next);
+        // 已是自定义范围时只审新增和移除的节点，原样保留当前操作者不可见的既有授权。
         if (currentCustom) {
             changed.removeAll(currentIds);
             Set<Long> removed = new TreeSet<>(currentIds);

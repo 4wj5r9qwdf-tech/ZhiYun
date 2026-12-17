@@ -1,3 +1,21 @@
+-- 文件版本：1.0.0
+-- 文件用途：建立生产工段、工序档案和权限入口。
+-- 功能目的：维护可复用工段及工序，并为新投产计划提供默认排期工段。
+-- 设计思路：独立目录、工序外键关联工段、初始档案承接旧工段标识。
+-- 实现方法：独立目录、工序外键关联工段、初始档案承接旧工段标识。
+-- 关键约束：旧计划快照不回填；重复执行不覆盖已维护资料；权限通过角色单独授权。
+-- 依赖与引用：sql/生产计划_20261207.sql；Docs/规划/系统与流程/生产流程规划.md
+-- 初始开发人员：待追溯
+-- 初始开发时间：待追溯
+-- 当前责任人：待确认
+-- 最近修改人员：JY（Codex 辅助）
+-- 最近修改时间：2026-12-17
+-- 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+-- 最近测试时间：2026-12-17
+-- 测试人员：待确认（Codex 辅助）
+-- 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+-- 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+-- 既有文件头记录（仅供追溯）
 -- 文件用途：建立生产工段、工序档案和权限入口。
 -- 文件版本：1.0.0
 -- 功能目的：维护可复用工段及工序，并为新投产计划提供默认排期工段。
@@ -46,7 +64,7 @@ CREATE TABLE IF NOT EXISTS biz_production_operation (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_production_operation_stage_name ON biz_production_operation (stage_id, lower(name));
 
 COMMENT ON TABLE biz_production_stage IS '全局工段档案，启用且勾选默认排期的记录按顺序带入新计划';
-COMMENT ON COLUMN biz_production_stage.legacy_key IS '旧工段标识，保留初始档案与原到料工段建议的对应关系';
+COMMENT ON COLUMN biz_production_stage.legacy_key IS '旧工段标识，cut 裁剪、sew 缝制、finish 后整包装，可空，供原到料建议匹配';
 COMMENT ON TABLE biz_production_operation IS '工序基础资料，记录所属工段及计时、计数能力，实际计价由工艺版本配置';
 
 -- 保留原工段标识，使新单的已知物料自动建议继续识别原裁剪、包装工段。
@@ -75,4 +93,34 @@ BEGIN
     EXECUTE format('GRANT SELECT, INSERT, UPDATE ON biz_production_stage, biz_production_operation TO %I', app_role);
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE biz_production_stage_id_seq, biz_production_operation_id_seq TO %I', app_role);
 END $$;
+
+COMMENT ON COLUMN biz_production_stage.id IS '工段内部主键，供工序及排产计划引用';
+COMMENT ON COLUMN biz_production_stage.code IS '在工段档案中唯一的业务编码';
+COMMENT ON COLUMN biz_production_stage.mnemonic_code IS '工段检索使用的助记码';
+COMMENT ON COLUMN biz_production_stage.name IS '工段正式名称';
+COMMENT ON COLUMN biz_production_stage.default_schedule IS 'true=启用时带入新计划，false=新计划不默认带入';
+COMMENT ON COLUMN biz_production_stage.sort_order IS '工段在资料及默认排期中的显示顺序';
+COMMENT ON COLUMN biz_production_stage.status IS '0=启用，1=停用并保留历史引用';
+COMMENT ON COLUMN biz_production_stage.remark IS '工段使用说明或维护备注';
+COMMENT ON COLUMN biz_production_stage.revision IS '工段维护修订号，防止并发覆盖';
+COMMENT ON COLUMN biz_production_stage.created_by IS '创建该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN biz_production_stage.updated_by IS '最后修改该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN biz_production_stage.created_at IS '该记录首次保存的时间';
+COMMENT ON COLUMN biz_production_stage.updated_at IS '该记录最近修改的时间';
+COMMENT ON COLUMN biz_production_operation.id IS '工序内部主键，供工艺方案和生产动作引用';
+COMMENT ON COLUMN biz_production_operation.code IS '工序档案中的唯一业务编码';
+COMMENT ON COLUMN biz_production_operation.mnemonic_code IS '工序检索使用的助记码';
+COMMENT ON COLUMN biz_production_operation.name IS '工序名称，同一工段内区分工序';
+COMMENT ON COLUMN biz_production_operation.stage_id IS '所属生产工段，关联 biz_production_stage.id';
+COMMENT ON COLUMN biz_production_operation.supports_time IS 'true=允许计时计价，false=不允许计时计价';
+COMMENT ON COLUMN biz_production_operation.supports_count IS 'true=允许计数计价，false=不允许计数计价';
+COMMENT ON COLUMN biz_production_operation.sort_order IS '工序在所属工段内的显示顺序';
+COMMENT ON COLUMN biz_production_operation.status IS '0=启用，1=停用并保留历史引用';
+COMMENT ON COLUMN biz_production_operation.remark IS '工序使用条件或维护备注';
+COMMENT ON COLUMN biz_production_operation.revision IS '工序维护修订号，防止并发覆盖';
+COMMENT ON COLUMN biz_production_operation.created_by IS '创建该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN biz_production_operation.updated_by IS '最后修改该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN biz_production_operation.created_at IS '该记录首次保存的时间';
+COMMENT ON COLUMN biz_production_operation.updated_at IS '该记录最近修改的时间';
+
 COMMIT;

@@ -78,6 +78,7 @@ public class FlwTaskController extends BaseController {
             WHERE t.id=? AND t.del_flag='0'
             """,org.dromara.common.satoken.utils.LoginHelper.getUserIdStr(),taskId);
         if (rows.size()>1) throw new org.dromara.common.core.exception.ServiceException("任务关联单据异常，请联系管理员");
+        // 普通工作流没有织云单据关联，继续走框架原办理权限及后续节点检查。
         if (rows.isEmpty()) {
             cn.dev33.satoken.stp.StpUtil.checkPermission("approval:waiting:handle");
             return;
@@ -87,6 +88,7 @@ public class FlwTaskController extends BaseController {
         if (!assigned && !(allowAdminDecision && org.dromara.common.satoken.utils.LoginHelper.isSuperAdmin()))
             throw new org.dromara.common.core.exception.ServiceException("该待办未分配给当前人员");
         if (!"pending".equals(rows.getFirst().get("state"))) throw new org.dromara.common.core.exception.ServiceException("审批实例状态已变化，请刷新待办");
+        // 常规审批与反审核是不同业务授权。超管代审例外也不跳过实例及业务类型检查。
         String permission=switch(java.util.Objects.toString(rows.getFirst().get("business_type"), "")) {
             case "customer_order" -> "order:customer-order:review";
             case "material_demand_plan" -> "order:material-demand-plan:review";
@@ -102,6 +104,7 @@ public class FlwTaskController extends BaseController {
         var task = flwTaskService.selectById(taskId);
         if (task == null) throw new org.dromara.common.core.exception.ServiceException("任务不存在或已处理");
         var rules = task.getButtonList();
+        // 旧节点未保存动作配置时使用框架默认开关。显式配置时必须找到已启用的当前动作。
         boolean enabled = rules == null || rules.isEmpty() ? action.isSelected()
             : rules.stream().anyMatch(rule -> action.getValue().equals(rule.getCode()) && Boolean.TRUE.equals(rule.getShow()));
         if (!enabled) throw new org.dromara.common.core.exception.ServiceException("当前审批节点未启用此操作");

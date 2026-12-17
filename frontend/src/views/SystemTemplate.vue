@@ -1,4 +1,24 @@
 <!--
+文件版本：1.4.0
+文件用途：展示织云 ERP 可复用的列表、表单、选择器和报表交互。
+功能目的：让开发人员和业务人员体验公共页面组件及多种实现方式。
+设计思路：使用虚构的内存数据展示可独立组合的页面标准件；报表示例按需加载。
+实现方法：通过 Vue 响应式状态编排演示列表、筛选、表单、树和示例弹窗。
+关键约束：示例不接入实际业务数据；真实业务仍由服务端执行权限与规则。
+依赖与引用：Docs/规范/前端规范.md；frontend/src/views/SystemTemplateShowcase.vue；frontend/src/components/StandardKeyboardGuide.vue；frontend/src/utils/formKeyboard.ts
+初始开发人员：JY（织云项目自研内容）
+初始开发时间：待追溯（不以补录时间代替原始开发时间）
+当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
 文件用途：展示织云 ERP 可复用的列表、表单、选择器和报表交互。
 文件版本：1.4.0
 功能目的：让开发人员和业务人员体验公共页面组件及多种实现方式。
@@ -20,7 +40,7 @@ AI辅助工具：Codex（智能体）
 测试状态：组件交互及无头浏览器模拟接口检查通过，用户验收待完成
 测试范围与记录位置：见 Docs/功能任务/ZY-ERP-20261209-功能模板新增与选择示例完善.md；Docs/功能任务/ZY-ERP-20261209-功能模板样式扩展.md
 最近修改：2026-12-15，Codex，接入公共本机备份与异常恢复。仅记录单据字段，恢复前核验当前来源。
-依赖及测试：useDocumentBackup.ts、DocumentRecovery.vue、DocumentBackupStatus.vue，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
+依赖及测试：frontend/src/composables/useDocumentBackup.ts、frontend/src/components/DocumentRecovery.vue、frontend/src/components/DocumentBackupStatus.vue，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
 -->
 <!--
   功能模板（系统模块）—— 织云 ERP 列表页标准件全集展览

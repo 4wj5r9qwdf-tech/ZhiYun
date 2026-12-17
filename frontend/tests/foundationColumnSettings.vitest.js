@@ -1,8 +1,28 @@
 /*
+ * 文件版本：1.0.0
+ * 文件用途：验证公共表格紧凑列设置复用显隐列表，以及连续编排的业务顺序。
+ * 功能目的：避免提取公共复选组件时改变列显隐及高级设置入口。
+ * 设计思路：挂载公共表格，操作列设置，切换连续编排与分页模式核对业务序号、勾选和排序。
+ * 实现方法：挂载公共表格，操作列设置，切换连续编排与分页模式核对业务序号、勾选和排序。
+ * 关键约束：用受控测试输入验证预期结果，测试代码和夹具不能操作真实履约单据。
+ * 依赖与引用：frontend/src/components/FoundationTable.vue；frontend/src/components/StandardColumnVisibilityList.vue。
+ * 初始开发人员：待追溯
+ * 初始开发时间：待追溯
+ * 当前责任人：待确认
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
+/*
  * 文件用途：验证公共表格紧凑列设置复用显隐列表，以及连续编排的业务顺序。
  * 功能目的：避免提取公共复选组件时改变列显隐及高级设置入口。
  * 实现方法：挂载公共表格，操作列设置，切换连续编排与分页模式核对业务序号、勾选和排序。
- * 依赖与引用：FoundationTable.vue；StandardColumnVisibilityList.vue。
+ * 依赖与引用：frontend/src/components/FoundationTable.vue；frontend/src/components/StandardColumnVisibilityList.vue。
  * AI辅助工具：Codex；开发时间：2026-12-11；测试状态：见功能任务记录。
  */
 import {afterEach,expect,test,vi} from 'vitest'

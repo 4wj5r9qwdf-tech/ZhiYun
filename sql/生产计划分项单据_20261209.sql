@@ -1,3 +1,21 @@
+-- 文件版本：1.0.0
+-- 文件用途：建立关联投产计划的物料需求、到料、排期和外协单据。
+-- 功能目的：为各环节生成独立主键、单号和修订记录。
+-- 设计思路：已有分项和已填写的历史安排生成对应单据，保留原计划。
+-- 实现方法：通过投产计划外键关联。每个类型保留一张当前单据，单据内可安排多个 PO 和批次。
+-- 关键约束：重复迁移保留已生成的单号和原始审核状态。
+-- 依赖与引用：生产计划删除_20261209.sql；Docs/功能任务/ZY-ERP-20261207-生产计划.md
+-- 初始开发人员：待追溯
+-- 初始开发时间：待追溯
+-- 当前责任人：待确认
+-- 最近修改人员：JY（Codex 辅助）
+-- 最近修改时间：2026-12-17
+-- 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+-- 最近测试时间：2026-12-17
+-- 测试人员：待确认（Codex 辅助）
+-- 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+-- 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+-- 既有文件头记录（仅供追溯）
 -- 文件用途：建立关联投产计划的物料需求、到料、排期和外协单据。
 -- 文件版本：1.0.0
 -- 功能目的：为各环节生成独立主键、单号和修订记录。
@@ -66,4 +84,13 @@ BEGIN
     EXECUTE format('GRANT SELECT, INSERT, UPDATE ON biz_production_work TO %I', app_role);
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE biz_production_work_id_seq TO %I', app_role);
 END $$;
+
+COMMENT ON COLUMN biz_production_work.id IS '独立生产分项主键，供各分项入口及历史关联定位';
+COMMENT ON COLUMN biz_production_work.kind IS '分项类型：arrival 到料、schedule 排期、outsourcing 外协、demand 历史投产需求';
+COMMENT ON COLUMN biz_production_work.created_by IS '创建该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN biz_production_work.updated_by IS '最后修改该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN biz_production_work.created_at IS '该记录首次保存的时间';
+COMMENT ON COLUMN biz_production_work.updated_at IS '该记录最近修改的时间';
+COMMENT ON COLUMN biz_production_work.order_id IS '分项来源客户订单，关联 biz_customer_order.id';
+
 COMMIT;

@@ -1,11 +1,31 @@
 /*
+ * 文件版本：1.0.0
+ * 文件用途：验证其他页面组织树的首次加载、错误恢复和权限边界。
+ * 功能目的：防止组织树依赖其他操作、被无关请求阻塞或将错误视为空范围。
+ * 设计思路：挂载实际页面与选择器，模拟各接口的成功、失败和异步请求。
+ * 实现方法：检查树节点、筛选、重试、缓存激活、角色回显和保存保护。
+ * 关键约束：模拟接口不连接真实业务数据，不替代真实浏览器和权限验收。
+ * 依赖与引用：frontend/src/views/OrgManage.vue；frontend/src/views/CustomerManage.vue；frontend/src/views/RoleManage.vue；frontend/src/views/PostManage.vue
+ * 初始开发人员：JY
+ * 初始开发时间：2026-12-09
+ * 当前责任人：JY
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
+/*
  * 文件用途：验证其他页面组织树的首次加载、错误恢复和权限边界。
  * 文件版本：1.0.0
  * 功能目的：防止组织树依赖其他操作、被无关请求阻塞或将错误视为空范围。
  * 设计思路：挂载实际页面与选择器，模拟各接口的成功、失败和异步请求。
  * 实现方法：检查树节点、筛选、重试、缓存激活、角色回显和保存保护。
  * 关键约束：模拟接口不连接真实业务数据，不替代真实浏览器和权限验收。
- * 依赖与引用：frontend/src/views/OrgManage.vue；CustomerManage.vue；RoleManage.vue；PostManage.vue
+ * 依赖与引用：frontend/src/views/OrgManage.vue；frontend/src/views/CustomerManage.vue；frontend/src/views/RoleManage.vue；frontend/src/views/PostManage.vue
  * 初始开发人员：JY；初始开发时间：2026-12-09；当前责任人：JY
  * 最近修改人员：JY；AI辅助工具：Codex；最近修改时间：2026-12-09
  * 修改标记：ZY-ERP-20261209-组织树加载排查

@@ -1,12 +1,32 @@
 <!--
+文件版本：1.0.0
 文件用途：研发款式工艺方案列表、草稿编排及发布版本查询。
 功能目的：按款式维护可复用的工序路线、执行和计价配置。
 设计思路：工艺编排、整款总览和画布共用工序序列，节点顺序与显式前序分开维护。
 实现方法：复用分区引导、标准列表、有序明细和选款组件，通过版本接口保存，已发布版本只读。
-依赖与引用：Docs/规划/系统与流程/生产流程规划.md；StyleProcessPlanController；StyleProcessCanvas.vue；StyleProcessOverview.vue；styleProcessRoutes.ts。
+关键约束：客户端保留现有请求和数据权限边界，界面显隐不代替服务端授权。
+依赖与引用：Docs/规划/系统与流程/生产流程规划.md；StyleProcessPlanController；frontend/src/components/StyleProcessCanvas.vue；frontend/src/components/StyleProcessOverview.vue；frontend/src/utils/styleProcessRoutes.ts。
+初始开发人员：待追溯
+初始开发时间：待追溯
+当前责任人：JY；AI 辅助：Codex；修改时间：2026-12-15。
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
+文件用途：研发款式工艺方案列表、草稿编排及发布版本查询。
+功能目的：按款式维护可复用的工序路线、执行和计价配置。
+设计思路：工艺编排、整款总览和画布共用工序序列，节点顺序与显式前序分开维护。
+实现方法：复用分区引导、标准列表、有序明细和选款组件，通过版本接口保存，已发布版本只读。
+依赖与引用：Docs/规划/系统与流程/生产流程规划.md；StyleProcessPlanController；frontend/src/components/StyleProcessCanvas.vue；frontend/src/components/StyleProcessOverview.vue；frontend/src/utils/styleProcessRoutes.ts。
 维护责任：JY；AI 辅助：Codex；修改时间：2026-12-15。
 最近修改：2026-12-15，Codex，接入公共本机备份与异常恢复。仅记录单据字段，恢复前核验当前来源。
-依赖及测试：useDocumentBackup.ts、DocumentRecovery.vue、DocumentBackupStatus.vue，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
+依赖及测试：frontend/src/composables/useDocumentBackup.ts、frontend/src/components/DocumentRecovery.vue、frontend/src/components/DocumentBackupStatus.vue，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
 2026-12-15，Codex 辅助：按适用对象提示裁剪类型来源，通过 StyleCutOverview 只读核对构成。测试见款式工艺方案功能任务。
 2026-12-15，Codex 辅助：展示工段与工序业务关联，验证见生产业务关联设置功能任务。
 2026-12-15，Codex 辅助：按版本和条目类型筛选引用，公共选择器展示松布范围、操作说明及现场预览。
