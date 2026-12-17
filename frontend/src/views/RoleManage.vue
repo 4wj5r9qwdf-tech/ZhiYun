@@ -9,14 +9,14 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-01
-修改标记：ZY-ERP-20261201-角色权限树改为节点独立勾选，支持纯查看授权
-最近测试时间：2026-12-01
-测试人员：Codex（开发自测）
-测试状态：前端 TypeScript 检查与 Vite 生产构建通过；角色权限树实际交互待员工会话验收
-测试范围与记录位置：角色分配权限树 checkStrictly 及保存祖先闭包；Docs/项目记录/测试与验收清单.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261201-角色权限树改为节点独立勾选；ZY-ERP-20261209-角色数据范围保存
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端回归、隔离数据库真实保存与无头浏览器回读通过；真实员工会话待验收
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261209-角色数据范围保存.md；组织树及角色权限树原测试记录另见相应任务记录
 -->
 <script setup lang="ts">
 import '../assets/standard-list-fill.css'
@@ -29,11 +29,12 @@ import '../assets/standard-list-fill.css'
  * - 后端：复用 RuoYi /system/role 全套（list/add/edit/permission/delete）+ /system/menu/treeselect
  * - roleId 为雪花 bigint → JSON 字符串，全程 String 处理禁止 Number
  */
-import { ref, onMounted, computed, nextTick, onBeforeUnmount } from 'vue'
+import { ref, onMounted, computed, nextTick, onBeforeUnmount, watch } from 'vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
+import { can } from '../utils/perms'
 
 
 // ===== 列表 =====
@@ -223,6 +224,8 @@ const showDlg = ref(false)
 const isEdit = ref(false)
 const saving = ref(false)
 const formRef = ref()
+const originalRoleScope = ref('')
+const originalRoleOrgIds = ref<string[]>([])
 
 const emptyForm = () => ({
   orgIds: [] as string[],   // 数据范围=自定义部门时勾选
@@ -242,18 +245,25 @@ const rules: any = {
 }
 
 function openAdd() {
+  roleEditVersion++
+  roleOrgRequest = undefined
+  roleOrgLoading.value = false; roleOrgError.value = ''; roleOrgReady.value = true
   isEdit.value = false
   form.value = emptyForm()
   showDlg.value = true
 }
 
 async function openEdit(row: any) {
+  const version = ++roleEditVersion
+  roleOrgRequest = undefined
+  roleOrgLoading.value = false; roleOrgError.value = ''; roleOrgReady.value = false
   isEdit.value = true
   let d: any = null
   try {
     const res: any = await api.get(`/system/role/${row.roleId}`)
     if (res.code === 200) d = res.data
   } catch { d = null }
+  if (version !== roleEditVersion) return
   if (!d) d = row
   form.value = {
     orgIds: [],
@@ -262,19 +272,39 @@ async function openEdit(row: any) {
     dataScope: String(d.dataScope || '1'), roleSort: Number(d.roleSort ?? 0),
     status: String(d.status || '0'), remark: d.remark || '',
   }
+  originalRoleScope.value = form.value.dataScope
+  originalRoleOrgIds.value = []
   showDlg.value = true
-  if (form.value.dataScope === '2') loadRoleOrgs(form.value.roleId)
+  // 不论当前范围类型，都读取关联表完整快照，便于切回自定义及检测并发修改。
+  void loadRoleOrgs(form.value.roleId)
 }
 
 async function save() {
   try { await formRef.value?.validate() } catch { return }
+  // 自定义范围的原始节点未读到时不能将空数组当作用户选择提交。
+  if (form.value.dataScope === '2' && isEdit.value && !roleOrgReady.value) { message.error('已有组织范围尚未加载，请重试后保存'); return }
+  const sameOrgIds = (a: string[], b: string[]) => {
+    const expected = [...b].sort()
+    return a.length === expected.length && [...a].sort().every((id, index) => id === expected[index])
+  }
+  const scopeChanged = isEdit.value && (form.value.dataScope !== originalRoleScope.value ||
+    (form.value.dataScope === '2' && !sameOrgIds(form.value.orgIds, originalRoleOrgIds.value)))
+  if (scopeChanged && !roleOrgReady.value) { message.error('已有组织范围尚未加载，请重试后保存'); return }
   saving.value = true
   try {
     const payload: any = {
       roleId: isEdit.value ? form.value.roleId : undefined,
       roleName: form.value.roleName, roleKey: form.value.roleKey,
-      dataScope: form.value.dataScope, roleSort: form.value.roleSort ?? 0,
-      orgIds: form.value.dataScope === '2' ? form.value.orgIds : undefined,
+      roleSort: form.value.roleSort ?? 0,
+      // 新增沿用原接口；编辑只有范围确实变更时才附带完整快照，基础编辑不碰权限。
+      dataScope: isEdit.value ? undefined : form.value.dataScope,
+      orgIds: !isEdit.value && form.value.dataScope === '2' ? form.value.orgIds : undefined,
+      scopeChange: scopeChanged ? {
+        dataScope: form.value.dataScope,
+        orgIds: form.value.dataScope === '2' ? [...form.value.orgIds] : undefined,
+        expectedDataScope: originalRoleScope.value,
+        expectedOrgIds: [...originalRoleOrgIds.value],
+      } : undefined,
       status: form.value.status, remark: form.value.remark,
     }
     const res: any = isEdit.value ? await api.put('/system/role', payload) : await api.post('/system/role', payload)
@@ -385,12 +415,23 @@ async function savePerm() {
 
 // ===== 自定义组织节点（数据范围=2）勾选弹窗 =====
 const orgDlg = ref({ open: false, saving: false })
-const orgTreeData = ref<any[]>([])      // 全部部门树（排除小组）
+const orgTreeData = ref<any[]>([])      // 当前账号有权查看的组织树
 const orgChecked = ref<string[]>([])
+const canViewOrg = computed(() => can('system:org:list'))
+const orgTreeLoading = ref(false)
+const orgTreeError = ref('')
+const orgTreeLoaded = ref(false)
+const roleOrgLoading = ref(false)
+const roleOrgError = ref('')
+const roleOrgReady = ref(true)
+let roleOrgRequest: Promise<void> | undefined
+let roleEditVersion = 0
+let orgPickVersion = 0
 
 function buildOrgTree(list: any[]): any[] {
   const map: Record<string, any> = {}
-  for (const n of list) map[String(n.orgId)] = { ...n, children: [] }
+  // checkedKeys 与接口 ID 都按字符串处理，数字 ID 也能正确回显。
+  for (const n of list) map[String(n.orgId)] = { ...n, orgId: String(n.orgId), children: [] }
   const roots: any[] = []
   for (const n of list) {
     const node = map[String(n.orgId)]
@@ -402,29 +443,74 @@ function buildOrgTree(list: any[]): any[] {
 }
 
 async function openOrgPick() {
-  orgChecked.value = [...form.value.orgIds]
-  if (!orgTreeData.value.length) {
-    try {
-      const res: any = await api.get('/system/org/list')
-      if (res.code === 200) orgTreeData.value = buildOrgTree(res.data || [])
-    } catch (e: any) { message.error(e?.response?.data?.msg || '加载组织失败') }
-  }
-  // 数据就绪后再开弹窗：antd tree 的 default-expand-all 只在挂载时生效，异步晚到不会补展开
+  const version = ++orgPickVersion
   orgDlg.value.open = true
+  orgTreeData.value = []; orgTreeLoaded.value = false; orgTreeError.value = ''
+  orgTreeLoading.value = true
+  // 等待读回旧的角色节点后才允许操作，不能把未加载视作“未选择”。
+  if (isEdit.value && !roleOrgReady.value) await loadRoleOrgs(form.value.roleId)
+  if (version !== orgPickVersion || !orgDlg.value.open) return
+  if (isEdit.value && !roleOrgReady.value) {
+    orgTreeError.value = '已有组织范围加载失败，无法确认'
+    orgTreeLoading.value = false
+    return
+  }
+  orgChecked.value = [...form.value.orgIds]
+  if (!canViewOrg.value) {
+    orgTreeError.value = '当前账号没有组织架构查看权限'
+    orgTreeLoading.value = false
+    return
+  }
+  try {
+    const res: any = await api.get('/system/org/list')
+    if (res.code !== 200 || !Array.isArray(res.data)) throw new Error('加载组织失败')
+    if (version !== orgPickVersion || !canViewOrg.value) return
+    // 每次成功后挂载新树，default-expand-all 才能展开异步到达的首批节点。
+    orgTreeData.value = buildOrgTree(res.data)
+    orgTreeLoaded.value = true
+  } catch {
+    if (version === orgPickVersion && canViewOrg.value) orgTreeError.value = '组织架构加载失败，请重试'
+  } finally { if (version === orgPickVersion) orgTreeLoading.value = false }
 }
 
-// 编辑回显：角色已选组织节点
-async function loadRoleOrgs(roleId: string) {
-  try {
-    const res: any = await api.get(`/system/role/orgTree/${roleId}`)
-    if (res.code === 200) orgChecked.value = (res.data.checkedKeys || []).map(String)
-  } catch { /* ignore */ }
+// 编辑回显写入主表单；请求去重并阻止旧角色的响应覆盖新打开的角色。
+function loadRoleOrgs(roleId: string): Promise<void> {
+  if (roleOrgRequest) return roleOrgRequest
+  const version = roleEditVersion
+  roleOrgLoading.value = true; roleOrgError.value = ''
+  const task = (async () => {
+    try {
+      const res: any = await api.get(`/system/role/${roleId}/data-scope`)
+      if (res.code !== 200 || !Array.isArray(res.data?.orgIds) || !res.data?.dataScope) throw new Error('已有组织范围加载失败')
+      if (version !== roleEditVersion || form.value.roleId !== roleId) return
+      // 范围下拉框加载期间禁用，采用同一快照的范围类型与节点，避免跨请求混合版本。
+      form.value.dataScope = String(res.data.dataScope)
+      originalRoleScope.value = form.value.dataScope
+      form.value.orgIds = res.data.orgIds.map(String)
+      originalRoleOrgIds.value = [...form.value.orgIds]
+      roleOrgReady.value = true
+    } catch {
+      if (version === roleEditVersion) roleOrgError.value = '已有组织范围加载失败，请重试'
+    } finally { if (version === roleEditVersion) roleOrgLoading.value = false }
+  })()
+  roleOrgRequest = task
+  void task.finally(() => { if (roleOrgRequest === task) roleOrgRequest = undefined })
+  return task
 }
 
 function confirmOrgPick() {
+  if (!canViewOrg.value || orgTreeLoading.value || !orgTreeLoaded.value || orgTreeError.value) return
   form.value.orgIds = [...orgChecked.value]
   orgDlg.value.open = false
 }
+
+// 授权撤销后不展示缓存数据，也不允许使用在途响应确认节点。
+watch(canViewOrg, allowed => {
+  if (!allowed) {
+    orgPickVersion++; orgTreeData.value = []; orgTreeLoaded.value = false; orgTreeLoading.value = false
+    if (orgDlg.value.open) orgTreeError.value = '当前账号没有组织架构查看权限'
+  } else if (orgDlg.value.open) void openOrgPick()
+})
 
 
 // antd tree 的 check 回调可能是数组或 {checkedKeys,...} 对象，统一取数组
@@ -434,7 +520,13 @@ function extractKeys(v: any): string[] {
   if (v && Array.isArray(v.checked)) return v.checked.map(String)
   return []
 }
-function onOrgCheck(keys: any) { orgChecked.value = extractKeys(keys) }
+function onOrgCheck(keys: any) {
+  // 看不到的已有节点不得因树组件只回传可见项而被悄悄删除。
+  const visible = new Set<string>()
+  const collect = (nodes: any[]) => { for (const node of nodes) { visible.add(String(node.orgId)); collect(node.children || []) } }
+  collect(orgTreeData.value)
+  orgChecked.value = [...new Set([...extractKeys(keys), ...orgChecked.value.filter(id => !visible.has(id))])]
+}
 function onPermCheck(_keys: any, e: any) {
   const key = String(e.node.key)
   const granted = new Set(permChecked.value)
@@ -555,7 +647,7 @@ onMounted(() => { loadList(); loadColState() })
           <a-input v-model:value="form.roleKey" placeholder="英文标识，如 production / qc" :maxlength="100" />
         </a-form-item>
         <a-form-item label="数据范围">
-          <a-select v-model:value="form.dataScope" @change="form.dataScope === '2' ? openOrgPick() : undefined">
+          <a-select v-model:value="form.dataScope" :disabled="isEdit && !roleOrgReady" @change="form.dataScope === '2' ? openOrgPick() : undefined">
             <a-select-option value="1">全部数据</a-select-option>
             <a-select-option value="2">自定义节点</a-select-option>
             <a-select-option value="3">本组织及以下</a-select-option>
@@ -563,9 +655,12 @@ onMounted(() => { loadList(); loadColState() })
           </a-select>
           <div v-if="form.dataScope === '2'" class="scope-orgs">
             <a class="pick-btn" @click="openOrgPick">选择节点</a>
-            <span v-if="form.orgIds.length" class="scope-tip">已选 {{ form.orgIds.length }} 个节点（含其下级）</span>
+            <span v-if="roleOrgLoading" class="scope-tip">正在加载已有节点</span>
+            <span v-else-if="roleOrgError" class="scope-tip">{{ roleOrgError }}</span>
+            <span v-else-if="form.orgIds.length" class="scope-tip">已选 {{ form.orgIds.length }} 个节点</span>
             <span v-else class="scope-tip">未选择</span>
           </div>
+          <a-alert v-if="isEdit && roleOrgError" type="warning" show-icon :message="roleOrgError"><template #action><a-button size="small" @click="loadRoleOrgs(form.roleId)">重试</a-button></template></a-alert>
         </a-form-item>
         <a-form-item label="排序">
           <a-input-number v-model:value="form.roleSort" :min="0" style="width:100%" placeholder="数字越小越靠前" />
@@ -584,15 +679,22 @@ onMounted(() => { loadList(); loadColState() })
       v-model:open="orgDlg.open"
       :mask-closable="false"
       :keyboard="false"
-      title="选择数据范围节点（组织节点均可勾，含其全部下级）"
+      title="选择数据范围节点"
       width="460px"
+      :ok-button-props="{ disabled: orgTreeLoading || !orgTreeLoaded || !!orgTreeError || !canViewOrg }"
       ok-text="确定"
       cancel-text="取消"
       @ok="confirmOrgPick"
     >
       <div class="perm-tree">
+        <div class="perm-tip">选择父节点时会联动当前可见下级；不同功能的数据范围仍按现有规则计算。</div>
+        <div v-if="orgTreeLoading" role="status"><a-spin size="small" /> 正在加载组织架构</div>
+        <a-alert v-else-if="orgTreeError" type="warning" show-icon :message="orgTreeError">
+          <template #action><a-button v-if="canViewOrg" size="small" @click="openOrgPick">重试</a-button></template>
+        </a-alert>
+        <a-empty v-else-if="orgTreeLoaded && !orgTreeData.length" description="暂无可查看的组织" />
         <a-tree
-          v-if="orgTreeData.length"
+          v-if="!orgTreeLoading && !orgTreeError && orgTreeData.length"
           checkable
           default-expand-all
           :tree-data="orgTreeData"

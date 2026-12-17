@@ -24,7 +24,7 @@
 
 每行保留来源 PO、PO 交期、款号/套装规格/子款、款式颜色尺码与订单数量、BOM 版本、用料类型、物料分类/编码/名称、物料规格、物料颜色、供料方式、库存单位、原始需求量和计划需求量。套装子款必须按订单快照中的子款 ID、颜色 ID、尺码 ID 唯一定位；无法唯一定位的历史数据标记为需核对，不猜测配套关系。
 
-`originalQuantity` 与 `plannedQuantity` 均使用 `inventoryUnitName` 库存单位。采购单位参考依据订单算料时保存的物料采购单位、换算模式和系数快照计算；固定换算显示建议数，按实际换算显示“待实际换算”，不向上取整成包装数。
+`originalQuantity` 与 `plannedQuantity` 均使用 `inventoryUnitName` 库存单位。采购单位参考按照算料快照中的固定换算系数显示，按实际换算的单位需要核对实测数量。包装取整由备货设置显式开启。
 
 ## 二、接口
 
@@ -43,6 +43,8 @@
 
 `keyword`、`status`、`calculationStatus`、`poNumber` 可省略或传空值；REST 参数缺失及内部调用传入 `null`、空白文本时均按不增加筛选条件处理。
 
+投产计划新增选单使用 `GET /order/material-demand-plans/output-options`，传入 `keyword`、`pageNum`、`pageSize`，返回相同列表结构。接口要求需求单查看、投产列表和新增权限，沿用整单物料分类范围。候选仅包含已审核、算料完成、与当前已审核订单修订一致的订单口径需求单，并排除待反审核的需求单与订单。此接口只读。带出订单范围、试算和保存引用见[生产计划单接口](../功能任务/ZY-ERP-20261207-生产计划.md)。
+
 ### 查询计划详情
 
 | 项目 | 契约 |
@@ -60,10 +62,10 @@
 |---|---|
 | 方法 + 路径 | `GET /order/material-demand-plans/eligible-orders` |
 | 读/写类型 | 只读 |
-| 参数 | `keyword` string 可选，匹配已审核客户订单号或订单快照；最多返回 200 张未有有效计划的已审核订单。 |
+| 参数 | `keyword` 可选，匹配订单号或订单快照。`includeExisting=true` 时包含已有订单口径需求的订单。`requireActiveOutput=true` 时仅返回有未取消、未删除投产计划的订单。最多 200 张。 |
 | 返回 | `orderId`、`orderNo`、`customerId`、`customerName`、`revision`、`orderDate`、`poCount`。 |
-| 权限 | 同时需要 `order:material-demand-plan:list` 与 `order:material-demand-plan:edit`。 |
-| 幂等/副作用/前置/审批 | 幂等只读；无副作用；订单须已审核且无有效计划；不触发审批。 |
+| 权限 | 同时需要 `order:material-demand-plan:list` 与 `order:material-demand-plan:add`。启用投产筛选还需 `production:plan:list`。 |
+| 幂等/副作用/前置/审批 | 幂等只读。订单须已审核且不处于反审核审批中。 |
 
 ### 从已审核订单补生成草稿
 
@@ -79,7 +81,33 @@
 | 前置条件 | 来源订单必须已审核；来源订单由数据库行锁保护，单个订单至多一张未取消计划。 |
 | 是否需审批 | 创建本身不审批；配置流程时使用提审权限提交，未配置时由审核权限直接审核草稿。 |
 
+### 读取订单现行需求单及独立算料
+
+| 方法与路径 | 契约 |
+|---|---|
+| `GET /order/material-demand-plans/by-order/{orderId}` | 按客户订单 ID 读取现行需求单。没有现行单据时响应数据为空。使用计划查看权限及原物料分类范围。 |
+| `POST /order/material-demand-plans/{id}/calculate?revision={revision}` | 以需求单 ID 和当前修订提交，响应为完整详情。需要查看及编辑权限。按已审核订单、有效 BOM 及订单数量重新计算，服务端复核新结果的分类范围。 |
+
+重算与需求明细替换在同一事务。只允许未人工调整的草稿重算。缺少有效 BOM 或用料明细时保留原计划。订单上的预算算料由客户订单功能单独保存。
+
+### 投产来源与调度台引用
+
+| 方法与路径 | 契约 |
+|---|---|
+| `POST /order/material-demand-plans/generate/{orderId}/from-output/{outputPlanId}` | 按同一已审核订单及投产计划幂等打开或建立现行需求。需要需求新增及投产查看权限。按投产来源算料仍用统一的 `/{id}/calculate`。 |
+| `GET /order/material-demand-plans/by-legacy-work/{workId}` | 按迁移前分项编号读取原需求单。继续校验物料分类权限。 |
+| `GET /order/material-demand-plans/for-production/{productionId}` | 返回适用本订单或本次投产、已审核且算料完成并未处于反审核审批的可见需求，以及已选需求和调度修订号。历史已选但当前不满足条件的单据仍返回以便查看、解除，`reverseApprovalPending` 标记待反审核。 |
+| `PUT /order/material-demand-plans/for-production/{productionId}/selection` | 接收 `productionRevision` 和可空的十进制字符串 `demandId`。检查生产编辑和需求查看权限、范围、审核及算料状态，并拒绝反审核审批中的需求；空值解除关联。 |
+
+列表和详情的 `outputPlanId` 为空时按订单，非空时按投产计划。投产口径明细使用 `deliveryIndex` 标明批次，历史 `orderQuantity` 字段展示本行算料数量。调度引用只读取已存需求，订单与投产的重叠用量不自动合计。
+
 ### 保存计划数量调整
+
+`PUT /order/material-demand-plans/{id}/draft` 在同一事务保存已有草稿的数量和需求单备注。请求体包含 `revision`、`items`、`reason`、`remark`；`remark` 必须是字符串（可为空字符串，最多 500 字），`items` 有内容时要求人工填写 `reason`，仅修改备注时无需原因。接口复用数量与分类权限校验，并以修订号控制并发。备注记录在 `document.demandRemark`，记录修改审计；重新按来源算料会保留此备注。旧 `/quantities` 接口维持原契约。
+
+主表手工填写的是物料组计划准备**总量**，不是额外加备量。客户端以当前来源快照中的固定换算系数精确换算为库存单位，按现有来源数量比例生成 `items`；输入单位和换算说明写入 `reason`。接口接收的仍是各来源行的库存单位计划量，服务端逐行校验数值、所属关系、权限和修订号，不将该请求解释为采购单或实际收货。
+
+`prepared` 和 `draft` 可选接收 `manualTotalUnits`，以物料组键映射到人员选定的采购单位 ID 字符串，随单据保存在 `document.manualTotalUnits`，重新打开草稿时恢复。服务端按当前物料组快照校验共同有效的固定换算单位，与数量、备注在同一事务提交；未传时兼容旧客户端。该字段记录单位选择，并不改变接口接收的来源行库存单位数量。
 
 | 项目 | 契约 |
 |---|---|
@@ -95,6 +123,8 @@
 | 是否需审批 | 调整不触发审批；计划提交后审批由共享审批绑定控制。 |
 
 ### 提交、撤回、审核、退回、取消或申请反审核
+
+投产计划取消或删除前，须先取消同一投产作为来源的物料需求。需求草稿可直接取消，审批中先撤回，已审核先反审核至草稿再取消。没有关联需求或仅有关联已取消需求时可继续；订单口径需求不受此约束。投产来源已取消或删除的历史需求仍可查看与清理，重新算料、提交、直接审核和审批通过回调均须校验来源有效。
 
 | 项目 | 契约 |
 |---|---|
@@ -112,25 +142,62 @@
 
 反审核审批通过后，计划从 `approved` 回到可编辑 `draft`，清除原审核人/审核时间并递增修订号；明细、数量调整历史和反审核申请记录保留。退回或终止时计划保持已审核。若后续需要撤销计划，仍需在草稿状态执行“取消计划”。反审核流程可以解除绑定，已发起的实例继续办理。
 
-## 三、订单与审批联动
+### 删除已取消的物料需求计划
 
-- 客户订单审核通过时，同一事务幂等生成物料需求计划草稿；没有已保存算料快照仍生成“待算料”主单。
-- 已审核订单调用 `POST /order/customer-orders/{id}/demand/calculate` 保存完整算料快照后，同一事务同步未调整的计划草稿；有人工调整或已提交/审核的计划不会被静默覆盖。
-- 审批中心 `businessType` 使用 `material_demand_plan`。待办、已办、抄送、我发起的详情和铃铛通知继续使用共享审批服务；业务详情必须同时校验对应计划权限与物料分类范围。
-- 反审核使用独立 `businessType=material_demand_plan_unapprove` 和独立流程绑定。发起后来源计划仍为已审核；审批人可在详情中查看申请原因，审批通过后才返回草稿。审批记录与普通审核实例分开保留。
-- 当前没有物料需求计划 MCP 工具；本 REST 文档不表示智能体已可发现或调用该功能。用户验收后再补 Skill/MCP 收尾。
+| 项目 | 契约 |
+|---|---|
+| 方法 + 路径 | `DELETE /order/material-demand-plans/{id}?revision={revision}` |
+| 权限 | `order:material-demand-plan:list` 与 `order:material-demand-plan:delete`，并通过整单物料分类权限校验。 |
+| 前置条件 | 仅可删除 `cancelled` 状态且修订号一致的需求单。存在未取消、未删除的生产计划引用时，先解除引用。 |
+| 返回 | 成功返回业务码 `200`，无单据数据。重复删除、状态或修订不符时返回业务错误。 |
+| 副作用 | 增加单据修订，记录删除人、时间及操作日志。主单、需求明细及历史关联保留；业务列表、详情与调度选单隐藏该记录。 |
 
-## 四、增量 SQL
+### 选用来源时预览用料
 
-当前开发迁移为 `sql/物料需求计划_20261117.sql`，含计划主单兼容列、需求明细、调整历史、中文表/字段注释及菜单/操作权限种子。已同步到 `sql/主建表.sql`，增量脚本保留供已有环境升级。
+`GET /order/material-demand-plans/source-preview/{orderId}` 接收可选 `outputPlanId`。需要物料需求计划列表和新增权限，投产来源还要求投产计划列表权限。展示原单明细或按同一算料规则返回 `items` 和 `summary`，且校验整单物料分类权限。`calculated` 区分本次试算与原单明细，试算成功返回 `calculationBasis` 和本次明细 `lineNo`。已有需求单时附 `existingPlanId`、`existingPlanNo`、`existingRevision` 和 `existingStatus`。缺 BOM、投产未确认等业务提示通过 `calculationMessage` 返回。接口不生成单号或保存明细。
 
-计划需求量以库存单位填写，必须为零或正数，整数最多 16 位、小数最多 8 位。末尾补零不影响校验。超出范围时整次调整失败，不保存任何行或调整历史。
+客户订单来源按订单范围，投产来源按本次有效投产范围检查已审核 BOM。缺少时 `calculationMessage` 包含对应 PO、订单快照中的款式和建立、审核 BOM 的提示，且不返回已完成算料；多色码相同缺项会合并。历史款式名称缺失时回退为款式 ID。前端提供款式 BOM 入口和重新读取，缺 BOM 的新来源不生成空草稿；已存在的待算料草稿仍可打开。补齐 BOM 后重新读取或重算，保存时仍重新校验来源与 BOM。
 
-明细同时返回十进制字符串 `usageRaw`、`originalRaw`、`plannedRaw` 和库存单位显示位数 `unitPlaces`。编辑使用原值。历史采购快照缺少显示位数时直接展示已有参考值。
+### 设置额外备货量
 
-## 五、写接口请求字段矩阵（契约迁移批次 1）
+`PUT /order/material-demand-plans/{id}/backup` 要求当前 `revision`、`groupKeys`（`summary.key` 数组）、`mode`（`rate`、`fixed` 或 `purchase`）、`value`（非负百分比、库存单位加备量或采购单位加备量）和 `reason`。按 BOM 用量覆盖所选整组的备货量，逐行写入调整历史并返回需求计划。要求列表及编辑权限、完整物料分类访问范围及已算料的草稿状态。
 
-本矩阵针对三个 REST 写接口。路径中的 bigint ID 均按十进制字符串使用；不得由智能体转成 JSON 数字。服务端身份、权限、物料分类范围、版本和状态前置条件仍以对应接口实现为准。本功能目前没有 MCP 工具，以下 REST 字段契约不代表工具已在运行时注册或可由智能体直接调用；MCP/Skill 在业务验收后另行接入。
+`purchase` 为单组手动加备：`value` 是额外加备的采购单位数量，而非计划总数量。使用 `purchaseUnitsByGroup` 选定该组可用的固定换算采购单位（仅有一个时可省略），服务端校验采购单位及库存单位精度，按固定系数精确折回库存单位，不自动对总需求取整。显式开启 `roundToPurchaseUnit` 时，另按原有规则取整。多物料应分别设置，禁止将一个采购单位数量隐式套用到多组。`backupSetting` 增加 `purchaseUnitId`、`purchaseUnitName`、`purchaseFactor`，保存当时输入单位及换算关系。
+
+| 取整字段 | 格式与规则 |
+|---|---|
+| `roundToPurchaseUnit` | 可选布尔值。省略或为 `false` 时仅计算额外备货。为 `true` 时，将每组「BOM 用量＋备货量」除以固定换算系数，向上取为整包装数，再乘回系数计入计划需用量 |
+| `roundingGroupKeys` | 勾选取整时生效，指定本批中参与取整的物料汇总组键。其他组按普通备货。空数组表示本批均按普通备货，省略时兼容显式启用整批取整的旧请求 |
+| `purchaseUnitsByGroup` | 物料汇总组键到采购单位 ID 的对象映射，单位 ID 用十进制字符串。整组只有一个可用单位时可省略，有多个时须选定 |
+| `summary[].roundingUnits` | 整组有效的固定换算采购单位。候选包含 `unitId`、`unitName`、精确的字符串 `inventoryFactor` 和 `unitPlaces`（历史缺失时为空） |
+| `summary[].backupRate` | 按比例设置时保存的百分比字符串，例如 `"3"` 表示 3%。旧单未记录比例及固定加备时省略 |
+| `summary[].backupSetting` | 最近一次整组加备设置的快照：`mode` 为 `rate`、`fixed` 或 `purchase`，`value` 为十进制字符串，`rounded` 表示是否选择采购单位取整，`resultQuantity` 为当次设置后的库存单位总量；取整时含 `unitId`、`unitName`，按采购单位加备时另含该单位及系数。旧单可能无此字段；后续手动调整不改变此快照，需比较当前计划总量和 `resultQuantity` 判断数量是否已调整 |
+| `summary[].backupSetting.baseQuantity`、`preparationQuantity`、`roundingIncrement` | 新设置保存的基础用量、包装取整前加备量、包装取整增加量，均为库存单位十进制字符串。三者之和为当次 `resultQuantity`；后续手工改量的差额由当前计划量减当次结果求得。老单可能没有这些字段，无法从现存快照可靠区分时前端显示未记录，不推测占比 |
+| `summary[].backupRounding` | 当前整组量仍与取整结果相符时返回，包含单位、整包装数 `purchaseQuantity`、折回库存单位的 `roundedQuantity` 和增加量 `increment` |
+
+取整按物料规格、颜色、供料方式及库存单位的原有汇总口径执行，取整后的全部备货量按 BOM 用量分摊到各来源行。只有取整范围内的组校验共同固定换算、采购单位和折回库存单位精度，校验失败时整次设置回滚。已有手工值变更导致整组总量与包装结果不符时，历史取整快照随单保留，汇总表按现行计划需用量显示。
+
+`PUT /order/material-demand-plans/{id}/backup/batch` 接收同一个 `revision` 和非空的 `backups` 数组，设置字段沿用单组接口，各条设置必须使用同一调整原因。用于一次提交多组不同的加备比例或同一批加备设置。仍按草稿状态、编辑权限和整单分类范围校验，数量与比例以一个修订号原子提交。各组手工改量可改变实际加备量，比例字段继续展示最后设定值。
+
+### 新增预编制与首次保存
+
+`POST /order/material-demand-plans/source-preview/{orderId}/backup` 接收可选查询参数 `outputPlanId`，请求体包含 `backups` 数组和本次试算的 `calculationBasis`。每条备货设置沿用 `PUT` 接口的业务字段。接口只返回应用备货调整后的试算结果。
+
+首次编制的备货设置 `reason` 可为空，直接调整预览明细时的 `reason` 也可为空；保存时系统分别以“首次编制：设置加备”和“首次编制：调整需求数量”作为审计说明，不把系统文案当成人工填写的原因。已有草稿的备货接口和数量调整接口继续要求原因。
+
+`POST /order/material-demand-plans/generate/{orderId}/prepared` 接收可选 `outputPlanId`。来源若已有待算料的空白需求草稿，需一并传回查询参数 `existingPlanId` 和 `existingRevision`。在同一事务中建立或复用空白草稿、核对算料依据、写入正式明细、应用整组备货，再用手工值覆盖指定行并保存调整历史。来源、计划版本或算料结果发生变化时拒绝并回滚，客户端应重新选用来源并核对调整。已有算料明细的单据继续走正式草稿的数量调整接口。两条预编制写入相关接口均要求列表、新增及编辑权限，投产来源还要求投产计划列表权限。原 `/with-backup` 路径继续兼容仅批量备货的请求。
+
+无算料预览时，原 `POST /generate/{orderId}` 和 `POST /generate/{orderId}/from-output/{outputPlanId}` 可选接收 `{"remark":"需求备注"}`；非空备注需编辑权限，且锁定来源后已有需求计划时拒绝覆盖。未传或为空时维持原幂等生成行为。
+
+| 请求字段 | 格式与规则 |
+|---|---|
+| `calculationBasis` | 字符串，从试算响应原样传回。直接保存算料或逐行改量必填 |
+| `backups` | 可选整组备货设置。空数组或省略时跳过 |
+| `items` | 可选手工改量数组。空数组或省略时跳过 |
+| `items[].lineNo` | 本次试算的正整数行号，整单保留唯一。首次保存经算料依据校验后映射到正式明细主键 |
+| `items[].plannedQuantity` | 库存单位非负数量。建议传十进制字符串，整数最多 16 位，小数最多 8 位 |
+| `reason` | 首次编制可选，最多 500 字；为空时以系统首次编制说明记入调整历史 |
+| `remark` | 可选需求单备注，最多 500 字；空字符串清空。独立于来源客户订单备注，作为 `document.demandRemark` 回读；不传时兼容原调用并保持原值 |
 
 ### 从已审核订单补生成草稿
 

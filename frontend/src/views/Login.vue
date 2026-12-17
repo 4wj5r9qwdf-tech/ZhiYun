@@ -1,36 +1,37 @@
 <!--
 文件用途：展示公司品牌信息，采集账号密码并提交登录。
 文件版本：1.0.2
-功能目的：提供织云 ERP 登录界面，支持点击登录及在页面任意位置按回车登录。
-设计思路：A/B 品牌背景模式共用同一表单；页面级回车转交表单原生提交，使自动填入的账号密码也能提交并复用表单校验。
-实现方法：表单校验成功后调用登录 API，保存会话信息、加载权限并跳转工作台；校验失败时保留字段与页面错误提示。
+功能目的：支持首次登录及原账号恢复编辑现场。
+设计思路：复用加密登录表单，核验账号和权限后才发布新令牌。
+实现方法：首次登录进入工作台，原账号恢复时保留单据与标签页。
 关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
 依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY（Codex 协助）
+既有修改人员：JY（Codex 协助）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-26
+既有修改时间：2026-11-26
 修改标记：ZY-ERP-20261126-登录加密请求；发送后端要求的 AES/RSA 请求密文
-最近测试时间：2026-11-26
+既有测试时间：2026-11-26
 测试人员：JY（Codex 辅助执行）
 测试状态：TypeScript 检查和 Vite 生产构建通过；加密请求已通过本地后端 AES/RSA 解密并到达账号校验，真实账号登录待用户复验
 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261126-登录请求加密修复.md；`pnpm build`；虚构测试账号验证本地 `/auth/login` 已进入账号校验
+最近修改人员：JY（Codex 辅助）；最近修改时间：2026-12-15
+修改标记：ZY-ERP-20261215-登录失效恢复；最近测试时间、人员及结果见 Docs/功能任务/ZY-ERP-20261215-登录失效恢复.md
+本次提示更新：2026-12-15，Codex，说明未完成本机备份时的刷新风险，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
 -->
 <script setup lang="ts">
-import { ensurePerms, resetPerms } from '../utils/perms'
+import { perms, resetPerms } from '../utils/perms'
 import { encryptApiRequest } from '../utils/apiCrypto'
-/**
- * 登录页：左侧品牌区（背景图 A/B 模式、logo、公司名、宣传语）不变
- * 右侧表单改用 ant-design-vue（a-form + a-input + a-button + a-alert）
- * handleLogin 业务逻辑（/auth/login、存 token、1s 后跳 Workbench）完全不变
- */
+import { message } from 'ant-design-vue'
+import { discardPage, lockedPage, resumePage } from '../utils/sessionRecovery'
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import api, { CLIENT_ID } from '../api'
+import { loginApi, CLIENT_ID } from '../api'
 import { useTabsStore } from '../store/tabs'
 
+const props = defineProps<{ recovery?: boolean }>()
 const router = useRouter()
 
 // 公司信息（从后端 /public/company 读，不写死代码）
@@ -60,7 +61,7 @@ onMounted(async () => {
   // A/B 只改变品牌背景布局，页面级快捷键挂在同一个 Login 视图上，确保两种模式一致。
   document.addEventListener('keydown', handleLoginKeydown, true)
   try {
-    const res: any = await api.get('/public/company')
+    const { data: res } = await loginApi.get('/public/company')
     if (res.code === 200 && res.data) {
       companyName.value = res.data.company_name || ''
       logoUrl.value = res.data.logo_url || ''
@@ -93,7 +94,7 @@ function handleLoginKeydown(event: KeyboardEvent) {
   // 仅处理无修饰键的回车，并跳过输入法选字确认，避免打断中文输入。
   if (event.key !== 'Enter' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   const formElement = formRef.value?.$el as HTMLFormElement | undefined
-  if (!formElement) return
+  if (!formElement || (event.target instanceof Element && event.target.closest('.switch-login'))) return
 
   // 阻止浏览器再隐式提交一次；requestSubmit 会沿用 a-form 的校验与 finish 事件。
   event.preventDefault()
@@ -103,7 +104,7 @@ function handleLoginKeydown(event: KeyboardEvent) {
 
 async function handleLogin() {
   // 连续按回车时忽略重复提交，避免登录请求并发。
-  if (loading.value) return
+  if (loading.value || successMsg.value) return
   // 手动校验（不依赖 a-form validate，避免静默 reject 无提示）
   if (!loginForm.value.username.trim() || !loginForm.value.password) {
     errorMsg.value = '请输入工号/手机号和密码'
@@ -114,6 +115,7 @@ async function handleLogin() {
   errorMsg.value = ''
   loading.value = true
   successMsg.value = ''
+  let candidate = ''
   try {
     // 服务端 AuthController.login 标记了 @ApiEncrypt；将 JSON 按 api-decrypt 的 AES/RSA 协议加密，
     // 否则 CryptoFilter 会在校验账号密码前返回 403“没有访问权限”。
@@ -123,39 +125,69 @@ async function handleLogin() {
       username: loginForm.value.username.trim(),
       password: loginForm.value.password,
     })
-    const res: any = await api.post('/auth/login', encrypted.encryptedBody, {
+    const { data: res } = await loginApi.post('/auth/login', encrypted.encryptedBody, {
       headers: {
         'Content-Type': 'text/plain;charset=UTF-8',
         'encrypt-key': encrypted.encryptedKey,
       },
     })
-    if (res.code === 200 && res.data?.access_token) {
-      sessionStorage.setItem('token', res.data.access_token)
-      localStorage.removeItem('token')
-      localStorage.removeItem('userId')
-      const profile: any = await api.get('/system/profile/info')
-      if (profile.code !== 200 || profile.data?.user_id == null) throw new Error('无法获取登录用户')
-      sessionStorage.setItem('userId', String(profile.data.user_id))
-      localStorage.setItem('userId', String(profile.data.user_id))
-      useTabsStore().reload()
-    resetPerms()   // 换账号双保险：登录一律重拉权限
-    await ensurePerms()
-      successMsg.value = '登录成功，正在跳转...'
-      // 登录成功提示：绿色提示条（延迟 1s 跳转，让用户看到提示）
-      // 首页=工作台
-      setTimeout(() => {
-        router.push({ name: 'Workbench' })
-      }, 1000)
-    } else {
+    if (res.code !== 200 || !res.data?.access_token) {
       errorMsg.value = res.msg || '登录失败'
+      return
     }
+
+    // 新令牌先只用于读取本人身份和权限。核验失败时原单据继续被遮挡，业务请求拿不到新令牌。
+    candidate = res.data.access_token
+    const headers = { Authorization: `Bearer ${candidate}` }
+    const { data: profile } = await loginApi.get('/system/profile/info', { headers })
+    if (profile.code !== 200 || profile.data?.user_id == null) {
+      errorMsg.value = '无法核实账号，请重新登录'
+      return
+    }
+    const userId = String(profile.data.user_id)
+    if (props.recovery && lockedPage.value?.owner !== userId) {
+      errorMsg.value = '账号与原单据不一致，请使用原账号登录，或选择下方的切换账号。'
+      return
+    }
+    const { data: grants } = await loginApi.get('/system/profile/permissions', { headers })
+    if (grants.code !== 200 || !Array.isArray(grants.data)) {
+      errorMsg.value = '无法核实权限，请重新登录'
+      return
+    }
+    const allowed = new Set<string>(grants.data)
+    // 原页面可能包含已撤权的数据。权限减少时保持锁定，不能沿用旧页面或旧按钮授权。
+    const lostAccess = !allowed.has('*') && [...perms.set].some(key => !allowed.has(key))
+    if (props.recovery && (!perms.loaded || lostAccess)) {
+      errorMsg.value = '账号权限已变更，无法恢复原页面。请切换账号重新进入。'
+      return
+    }
+
+    sessionStorage.setItem('token', candidate)
+    sessionStorage.setItem('userId', userId)
+    localStorage.removeItem('token')
+    localStorage.setItem('userId', userId)
+    candidate = ''
+    if (!props.recovery) {
+      useTabsStore().reload()
+      resetPerms()
+    }
+    perms.set = allowed
+    perms.loaded = true
+    if (props.recovery) {
+      // 不重建标签、不跳工作台，保留原来的输入、弹窗和滚动位置。
+      resumePage()
+      message.info('已回到原页面。未保存的内容请核对后再保存。')
+      return
+    }
+    successMsg.value = '登录成功，正在跳转...'
+    setTimeout(() => router.push({ name: 'Workbench' }), 1000)
   } catch (e: any) {
-    sessionStorage.removeItem('token')
-    sessionStorage.removeItem('userId')
-    localStorage.removeItem('userId')
-    useTabsStore().clearSession()
     errorMsg.value = e?.response?.data?.msg || '登录失败，请检查网络'
   } finally {
+    // 登录成功但身份或权限校验失败，仅注销本次临时会话，避免占用其他会话名额。
+    if (candidate) {
+      await loginApi.post('/auth/logout', null, { headers: { Authorization: `Bearer ${candidate}` } }).catch(() => {})
+    }
     loading.value = false
   }
 }
@@ -189,8 +221,9 @@ function handleLoginValidationFailed() {
     <!-- 右侧：登录表单区（antd 控件） -->
     <div class="form-side">
       <div class="form-card">
-        <h2 class="form-title">欢迎登录</h2>
-        <p class="form-subtitle">请输入工号/手机号和密码</p>
+        <h2 class="form-title">{{ recovery ? '登录已失效' : '欢迎登录' }}</h2>
+        <p v-if="recovery" class="recovery-tip">用原账号重新登录，即可继续填写。为避免丢失尚未备份的内容，请勿刷新或关闭页面。</p>
+        <p v-else class="form-subtitle">请输入工号/手机号和密码</p>
 
         <!-- 成功提示 -->
         <a-alert
@@ -242,6 +275,7 @@ function handleLoginValidationFailed() {
           </a-button>
         </a-form>
 
+        <button v-if="recovery" class="switch-login" type="button" :disabled="loading" @click="discardPage">放弃未保存内容，切换账号</button>
         <div class="footer-tip">织云 ERP · 服装代工厂生产管理系统</div>
       </div>
     </div>
@@ -367,6 +401,13 @@ function handleLoginValidationFailed() {
   font-weight: 700;
   color: #1d2129;
   margin-bottom: 6px;
+}
+.recovery-tip { margin-bottom: 18px; color: #455775; font-size: 14px; line-height: 1.6; }
+.switch-login { display: block; margin: 16px auto 0; background: none; border: none; color: #415b88; cursor: pointer; font-size: 13px; }
+.switch-login:hover { text-decoration: underline; }
+@media (max-height: 680px) {
+  .form-side { overflow: auto; align-items: flex-start; }
+  .form-card { margin: auto 0; padding-block: 20px; }
 }
 .form-subtitle {
   font-size: 14px;

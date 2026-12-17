@@ -9,17 +9,18 @@
 // 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 // 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 // 既有修改记录：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为。
-// 最近修改人员：Codex（智能体）
+// 既有修改人员：Codex（智能体）
 // AI辅助工具：Codex（智能体）
-// 最近修改时间：2026-11-25
-// 修改标记：ZY-ERP-20261125-款式部件裁片基础资料；款式部件与裁剪树合并为单一画布配置路由
+// 既有修改时间：2026-12-14
+// 修改标记：ZY-ERP-20261214-系统日志使用独立操作日志权限
 // 既有测试记录（2026-11-20）：注释整理时未执行功能测试；历史测试记录待追溯。
-// 最近测试时间：2026-11-25
-// 测试人员：Codex（开发自测）
-// 测试状态：前端 TypeScript 检查与 Vite 生产构建通过；登录后的路由和菜单访问待 JY 验收
-// 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
-import { canOpenFunction } from '../config/modules'
-import { ensurePerms } from '../utils/perms'
+// 既有测试时间、测试人员及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
+// 最近修改人员：JY（Codex 辅助）；最近修改时间：2026-12-15
+// 修改标记：ZY-ERP-20261215-登录失效恢复；最近测试时间、人员及结果见 Docs/功能任务/ZY-ERP-20261215-登录失效恢复.md
+import Login from '../views/Login.vue'
+import { PRODUCTION_WORK } from '../config/modules'
+import { lockedPage, rememberPageOwner, requireLogin } from '../utils/sessionRecovery'
+import { canEnter, ensurePerms } from '../utils/perms'
 import { createRouter, createWebHistory } from 'vue-router'
 import { useTabsStore } from '../store/tabs'
 
@@ -27,7 +28,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', redirect: '/home' },
-    { path: '/login', name: 'Login', component: () => import('../views/Login.vue'), meta: { title: '登录' } },
+    { path: '/login', name: 'Login', component: Login, meta: { title: '登录' } },
     // /home = 工作台（登录默认首页）
     { path: '/home', name: 'Workbench', component: () => import('../views/Workbench.vue'), meta: { title: '工作台' } },
     // /system = 系统模块布局（左侧导航+顶栏），子路由在内容区渲染
@@ -37,7 +38,7 @@ const router = createRouter({
       children: [
         { path: 'notice', name: 'NoticeManage', component: () => import('../views/NoticeManage.vue'), meta: { title: '通知公告', tab: true } },
         { path: 'online', name: 'OnlineUsers', component: () => import('../views/SystemMonitor.vue'), props: { kind: 'online' }, meta: { title: '在线用户', tab: true } },
-        { path: 'operlog', name: 'OperationLogs', component: () => import('../views/SystemMonitor.vue'), props: { kind: 'logs' }, meta: { title: '系统日志', tab: true } },
+        { path: 'operlog', name: 'OperationLogs', component: () => import('../views/SystemMonitor.vue'), props: { kind: 'operlog' }, meta: { title: '系统日志', tab: true } },
         { path: 'loginInfo', name: 'LoginLogs', component: () => import('../views/SystemMonitor.vue'), props: { kind: 'loginInfo' }, meta: { title: '登录日志', tab: true } },
         { path: 'menu-directory', name: 'MenuDirectory', component: () => import('../views/SystemMonitor.vue'), props: { kind: 'menu-directory' }, meta: { title: '菜单管理', tab: true } },
         { path: 'cache-overview', name: 'CacheOverview', component: () => import('../views/SystemMonitor.vue'), props: { kind: 'cache-overview' }, meta: { title: '缓存监控', tab: true } },
@@ -62,6 +63,7 @@ const router = createRouter({
         { path: 'size-group', name: 'SizeGroupManage', component: () => import('../views/SizeGroupManage.vue'), meta: { title: '尺码组管理', tab: true } },
         { path: 'unit', name: 'UnitManage', component: () => import('../views/UnitManage.vue'), meta: { title: '计量单位', tab: true } },
         { path: 'category', name: 'CategoryManage', component: () => import('../views/CategoryManage.vue'), meta: { title: '分类管理', tab: true } },
+        { path: 'brands', name: 'BrandManage', component: () => import('../views/BrandManage.vue'), meta: { title: '品牌档案', tab: true } },
         { path: 'country-region', name: 'CountryRegionManage', component: () => import('../views/CountryRegionManage.vue'), meta: { title: '国家/地区', tab: true } },
       ],
     },
@@ -79,7 +81,21 @@ const router = createRouter({
       { path: 'finished', name: 'ApprovalFinished', component: () => import('../views/ApprovalWorkbench.vue'), props: { kind: 'finished' }, meta: { title: '我的已办', tab: true } },
       { path: 'bindings', name: 'ApprovalBindingManage', component: () => import('../views/ApprovalBindingManage.vue'), meta: { title: '审批对象配置', tab: true } },
     ] },
-    { path: '/order', component: () => import('../views/Home.vue'), children: [{ path: '', name: 'OrderIndex', component: () => import('../views/OrderIndex.vue'), meta: { title: '订单' } }, { path: 'manage', name: 'CustomerOrderManage', component: () => import('../views/CustomerOrderManage.vue'), meta: { title: '客户订单', tab: true } }, { path: 'customer', name: 'CustomerManage', component: () => import('../views/CustomerManage.vue'), meta: { title: '客户档案', tab: true } }, { path: 'demand-plans', name: 'MaterialDemandPlanManage', component: () => import('../views/MaterialDemandPlanManage.vue'), meta: { title: '物料需求计划', tab: true } }] },
+    { path: '/order', component: () => import('../views/Home.vue'), children: [{ path: '', name: 'OrderIndex', component: () => import('../views/OrderIndex.vue'), meta: { title: '订单' } }, { path: 'manage', name: 'CustomerOrderManage', component: () => import('../views/CustomerOrderManage.vue'), meta: { title: '客户订单', tab: true } }, { path: 'customer', name: 'CustomerManage', component: () => import('../views/CustomerManage.vue'), meta: { title: '客户档案', tab: true } }, { path: 'brands', redirect: { name: 'BrandManage' } }, { path: 'demand-plans', name: 'MaterialDemandPlanManage', component: () => import('../views/MaterialDemandPlanManage.vue'), meta: { title: '物料需求计划', tab: true } }] },
+    { path: '/production', component: () => import('../views/Home.vue'), children: [
+      { path: '', name: 'ProductionIndex', component: () => import('../views/ProductionIndex.vue'), meta: { title: '生产' } },
+      // 旧书签进入研发的正式入口，沿用目标页的权限校验和模块高亮。
+      { path: 'stages', redirect: { name: 'ProductionStageManage' } },
+      { path: 'operations', redirect: { name: 'ProductionOperationManage' } },
+      { path: 'plans', name: 'ProductionPlanManage', component: () => import('../views/ProductionPlanManage.vue'), meta: { title: '生产计划单', tab: true } },
+      { path: 'output-plans', name: 'OutputPlanManage', component: () => import('../views/ProductionPlanManage.vue'), props: { outputOnly: true }, meta: { title: '投产计划', tab: true } },
+      { path: 'production-material-demand', name: 'ProductionMaterialDemand', redirect: to => ({
+        name:'MaterialDemandPlanManage',query:to.query.workId?{legacyWorkId:to.query.workId}
+          :to.query.planId?{openOutput:to.query.planId}:{orderId:to.query.orderId},
+      }) },
+      ...Object.entries(PRODUCTION_WORK).map(([work,page])=>({ path:page.path, name:page.route,
+        component:() => import('../views/ProductionPlanManage.vue'), props:{work}, meta:{title:page.title,tab:true} })),
+    ] },
     { path: '/stock', component: () => import('../views/Home.vue'), children: [
       { path: '', name: 'StockIndex', component: () => import('../views/StockIndex.vue'), meta: { title: '库存' } },
       { path: 'warehouse', name: 'WarehouseManage', component: () => import('../views/WarehouseManage.vue'), meta: { title: '仓库管理', tab: true } },
@@ -95,6 +111,10 @@ const router = createRouter({
       { path: 'cut-types', name: 'CutTypeCatalogManage', component: () => import('../views/StyleCutCatalogManage.vue'), props: { kind: 'cutType' }, meta: { title: '裁剪类型', tab: true } },
       { path: 'pattern-pieces', name: 'PatternPieceCatalogManage', component: () => import('../views/StyleCutCatalogManage.vue'), props: { kind: 'piece' }, meta: { title: '裁片资料', tab: true } },
       { path: 'style-cut-compositions', name: 'StyleCutCompositionManage', component: () => import('../views/StyleCutStructureManage.vue'), meta: { title: '款式部件裁剪构成', tab: true } },
+      { path: 'style-requirements', name: 'StyleRequirementManage', component: () => import('../views/StyleRequirementManage.vue'), meta: { title: '款式工艺要求', tab: true } },
+      { path: 'style-process-plans', name: 'StyleProcessPlanManage', component: () => import('../views/StyleProcessPlanManage.vue'), meta: { title: '款式工艺方案', tab: true } },
+      { path: 'stages', name: 'ProductionStageManage', component: () => import('../views/ProductionCatalogManage.vue'), props: { kind: 'stage' }, meta: { title: '工段资料', tab: true } },
+      { path: 'operations', name: 'ProductionOperationManage', component: () => import('../views/ProductionCatalogManage.vue'), props: { kind: 'operation' }, meta: { title: '工序资料', tab: true } },
     ] },
     { path: '/welfare', component: () => import('../views/Home.vue'), children: [
       { path: '', name: 'WelfareIndex', component: () => import('../views/WelfareIndex.vue'), meta: { title: '后勤' } },
@@ -145,48 +165,70 @@ const ROUTE_PERMS: Record<string, string> = {
   DictionaryDirectory: 'system:dict:list',
   CacheOverview: 'monitor:cache:list',
   MenuDirectory: 'system:menu:list',
-  OperationLogs: 'system-logs',
+  OperationLogs: 'monitor:operlog:list',
   OnlineUsers: 'monitor:online:list',
   Person: 'system:person:list', OrgManage: 'system:org:list',
   PostManage: 'system:post:list', RoleManage: 'system:role:list', SystemTemplate: 'system:template:list', TagManage: 'system:tag:list', BuildingManage: 'system:building:list',
   StyleManage: 'rd:style:list',
   CustomerOrderManage: 'order:customer-order:list',
   MaterialDemandPlanManage: 'order:material-demand-plan:list',
+  ProductionStageManage: 'production:stage:list',
+  ProductionOperationManage: 'production:operation:list',
+  ProductionPlanManage: 'production:plan:list',
+  OutputPlanManage: 'production:plan:list',
+  ...Object.fromEntries(Object.values(PRODUCTION_WORK).map(page=>[page.route,'production:plan:list'])),
   StyleBomManage: 'rd:bom:list',
   ComponentCatalogManage: 'rd:component:list',
   CutTypeCatalogManage: 'rd:cut-type:list',
   PatternPieceCatalogManage: 'rd:pattern-piece:list',
   StyleCutCompositionManage: 'rd:style-cut-composition:list',
+  StyleRequirementManage: 'rd:style-requirement:list',
+  StyleProcessPlanManage: 'rd:style-process:list',
   WarehouseManage: 'inventory:warehouse:list', WarehouseLayoutManage: 'inventory:location:list', MaterialManage: 'inventory:material:list',
   SizeManage: 'system:size:list', SizeGroupManage: 'system:size-group:list', ColorManage: 'system:color:list',
   UnitManage: 'system:unit:list', CategoryManage: 'system:category:list',
-  Company: 'system:company:list', CustomerManage: 'system:customer:list', CountryRegionManage: 'system:country:list',
+  Company: 'system:company:list', CustomerManage: 'system:customer:list', BrandManage: 'system:brand:list', CountryRegionManage: 'system:country:list',
 }
-const needAuth = ['NoticeManage', 'LoginLogs', 'CodeGeneratorManage', 'FrameworkAdminConsole', 'FrameworkSnailJobConsole', 'FrameworkSnailAiConsole', 'FrameworkApiDocs', 'ApprovalIndex', 'ApprovalCategories', 'ApprovalDefinitions', 'ApprovalInstances', 'ApprovalTaskMonitor', 'WorkflowSpelManage', 'WorkflowLeaveDemo', 'ApprovalWaiting', 'ApprovalCopies', 'ApprovalInitiated', 'ApprovalFinished', 'ApprovalBindingManage', 'UnitManage', 'CategoryManage', 'ClientDirectory', 'StorageDirectory', 'FileDirectory', 'ParameterDirectory', 'DictionaryDirectory', 'CacheOverview', 'MenuDirectory', 'OperationLogs', 'OnlineUsers', 'SizeManage', 'SizeGroupManage', 'ColorManage', 'OrderIndex', 'CustomerOrderManage', 'MaterialDemandPlanManage', 'CustomerManage', 'Workbench', 'SystemIndex', 'Company', 'RoleManage', 'SystemTemplate', 'TagManage', 'CountryRegionManage', 'PersonIndex', 'Person', 'OrgManage', 'PostManage', 'PropertyIndex', 'BuildingManage', 'StockIndex', 'WarehouseManage', 'WarehouseLayoutManage', 'MaterialManage', 'RAndDIndex', 'StyleManage', 'StyleBomManage', 'ComponentCatalogManage', 'CutTypeCatalogManage', 'PatternPieceCatalogManage', 'StyleCutCompositionManage', 'WelfareIndex']
-router.beforeEach(async (to) => {
+const needAuth = ['NoticeManage', 'LoginLogs', 'CodeGeneratorManage', 'FrameworkAdminConsole', 'FrameworkSnailJobConsole', 'FrameworkSnailAiConsole', 'FrameworkApiDocs', 'ApprovalIndex', 'ApprovalCategories', 'ApprovalDefinitions', 'ApprovalInstances', 'ApprovalTaskMonitor', 'WorkflowSpelManage', 'WorkflowLeaveDemo', 'ApprovalWaiting', 'ApprovalCopies', 'ApprovalInitiated', 'ApprovalFinished', 'ApprovalBindingManage', 'UnitManage', 'CategoryManage', 'ClientDirectory', 'StorageDirectory', 'FileDirectory', 'ParameterDirectory', 'DictionaryDirectory', 'CacheOverview', 'MenuDirectory', 'OperationLogs', 'OnlineUsers', 'SizeManage', 'SizeGroupManage', 'ColorManage', 'OrderIndex', 'ProductionIndex', 'ProductionPlanManage', 'OutputPlanManage', 'CustomerOrderManage', 'MaterialDemandPlanManage', 'CustomerManage', 'Workbench', 'SystemIndex', 'Company', 'RoleManage', 'SystemTemplate', 'TagManage', 'CountryRegionManage', 'PersonIndex', 'Person', 'OrgManage', 'PostManage', 'PropertyIndex', 'BuildingManage', 'StockIndex', 'WarehouseManage', 'WarehouseLayoutManage', 'MaterialManage', 'RAndDIndex', 'StyleManage', 'StyleBomManage', 'ComponentCatalogManage', 'CutTypeCatalogManage', 'PatternPieceCatalogManage', 'StyleCutCompositionManage', 'StyleProcessPlanManage', 'WelfareIndex']
+router.beforeEach(async (to, from) => {
+  // 登录期间不允许后台异步跳转替换正在填写的单据。
+  if (lockedPage.value) return false
   const token = sessionStorage.getItem('token')
-  if (to.name === 'SnailAiTraces' && !token) return { name: 'Login' }
-  if (to.name === 'SnailAiTraces' && token) await ensurePerms()
-  if (needAuth.includes(to.name as string) && !token) {
+  const requiresLogin = needAuth.includes(to.name as string) || !!ROUTE_PERMS[to.name as string]
+  if (requiresLogin && !token) {
+    // 已打开业务页面时即使令牌被清除，也应先保护编辑现场。
+    if (from.name && requireLogin(undefined)) return false
     return { name: 'Login' }
   }
   // 所有需登录页面统一预拉权限（首页/工作台等无 perm 映射的入口也要就绪，否则卡片全隐身）
-  if (token && needAuth.includes(to.name as string)) {
+  if (token && requiresLogin) {
     await ensurePerms()
+    // 冷启动令牌已过期时立即进入登录页，避免按空权限清除原有标签。
+    if (lockedPage.value) return false
+    if (!sessionStorage.getItem('token')) return { name: 'Login' }
     const tabs = useTabsStore()
-    // 兼容更名前已保存的功能标签，保留仓库筛选参数。
-    tabs.tabs = tabs.tabs.map(tab => tab.name === 'WarehouseLocationManage'
-      ? { ...tab, name: 'WarehouseLayoutManage', title: '仓库布局', path: tab.path.replace(/^\/stock\/locations(?=[?#]|$)/, '/stock/layout') }
-      : tab)
+    // 更名或移到其他模块的旧标签先换成正式路由，再复核权限。筛选参数保留在链接中。
+    tabs.tabs = tabs.tabs.map(tab => {
+      if (tab.name === 'WarehouseLocationManage') {
+        return { ...tab, name: 'WarehouseLayoutManage', title: '仓库布局', path: tab.path.replace(/^\/stock\/locations(?=[?#]|$)/, '/stock/layout') }
+      }
+      if (tab.name === 'BrandManage') {
+        return { ...tab, path: tab.path.replace(/^\/order\/brands(?=[?#]|$)/, '/system/brands') }
+      }
+      if (tab.name === 'ProductionStageManage' || tab.name === 'ProductionOperationManage') {
+        return { ...tab, path: tab.path.replace(/^\/production\//, '/rd/') }
+      }
+      return tab
+    })
     tabs.tabs = tabs.tabs.filter(tab => {
       const required = ROUTE_PERMS[tab.name]
       const route = router.resolve(tab.path)
-      return route.name === tab.name && (!required || canOpenFunction(required))
+      return route.name === tab.name && canEnter(required)
     })
     tabs.persist()
   }
   const need = ROUTE_PERMS[to.name as string]
-  if (need && token && !canOpenFunction(need)) {
+  if (need && token && !canEnter(need)) {
     return { name: 'Workbench' }
   }
   // 浏览器标签标题：织云 ERP - <页面标题>
@@ -196,7 +238,9 @@ router.beforeEach(async (to) => {
 })
 
 // 多标签页同步：进入带 meta.tab 的功能页 → 开 tab；进入模块首页 → 不开（但保留已开 tab，仅切激活）
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  if (failure || lockedPage.value) return
+  rememberPageOwner(to.name === 'Login' ? null : sessionStorage.getItem('userId'))
   const tabs = useTabsStore()
   if (to.meta?.tab && to.name) {
     tabs.openTab({ name: String(to.name), title: String(to.meta.title || to.name), path: to.fullPath })

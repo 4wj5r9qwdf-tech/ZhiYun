@@ -44,6 +44,8 @@ import java.util.Map;
 @RequestMapping("/system/profile")
 public class ProfileController {
 
+    // 功能卡片的第三档为 3 × 150 + 2 × 14 = 478 像素，宽和高都须允许保存这一档。
+    private static final int MAX_CARD_SIDE = 480;
     private final JdbcTemplate jdbcTemplate;
 
     /**
@@ -189,9 +191,9 @@ public class ProfileController {
                        : (body.get("iconSize") != null ? Integer.valueOf(body.get("iconSize").toString()) : 160);
         Integer cardH = body.get("cardH") != null ? Integer.valueOf(body.get("cardH").toString()) : 110;
         if (cardW < 120) cardW = 120;
-        if (cardW > 480) cardW = 480;
+        if (cardW > MAX_CARD_SIDE) cardW = MAX_CARD_SIDE;
         if (cardH < 100) cardH = 100;
-        if (cardH > 320) cardH = 320;
+        if (cardH > MAX_CARD_SIDE) cardH = MAX_CARD_SIDE;
         Integer iconSize = cardW; // 兼容旧列，保持同步
         String isTop = (String) body.getOrDefault("isTop", "0");
         String inWorkbench = (String) body.getOrDefault("inWorkbench", "0");

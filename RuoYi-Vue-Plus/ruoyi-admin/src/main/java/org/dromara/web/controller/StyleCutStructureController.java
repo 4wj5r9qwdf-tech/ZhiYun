@@ -11,11 +11,11 @@
  * 当前责任人：JY
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-07
- * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
- * 最近测试时间：2026-12-07
+ * 最近修改时间：2026-12-15
+ * 修改标记：ZY-ERP-20261215-构成反审核及引用明细；保留默认分类设置兼容
+ * 最近测试时间：2026-12-15
  * 测试人员：Codex（智能体）
- * 测试状态：后端定向测试及打包通过
+ * 测试状态：后端定向测试、打包及反审核开发环境实测通过
  * 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
  */
 package org.dromara.web.controller;
@@ -529,8 +529,8 @@ public class StyleCutStructureController {
     @PostMapping("/cut-composition/{styleId}/review")
     @SaCheckPermission({"rd:style-cut-composition:list", "rd:style-cut-composition:review"})
     @Transactional(rollbackFor = Exception.class)
-    @Log(title = "审核款式部件裁剪构成", businessType = BusinessType.UPDATE)
-    public R<Void> reviewStructure(@PathVariable Long styleId, @RequestParam Long revision, @RequestParam String documentCode) {
+    @Log(title = "审核款式部件裁剪构成", businessType = BusinessType.UPDATE, isSaveResponseData = false)
+    public R<Map<String,Object>> reviewStructure(@PathVariable Long styleId, @RequestParam Long revision, @RequestParam String documentCode) {
         Map<String, Object> style = authorizedStyle(styleId, true);
         jdbc.query("SELECT style_id FROM rd_style WHERE style_id=? FOR UPDATE", rs -> {}, styleId);
         var rows = jdbc.queryForList("SELECT document_code,document_status,revision FROM rd_style_cut_structure WHERE style_id=? FOR UPDATE", styleId);
@@ -553,10 +553,87 @@ public class StyleCutStructureController {
         var before = structureAuditSnapshot(styleId);
         jdbc.update("UPDATE rd_style_cut_structure SET document_status='approved',review_by=?,review_time=now(),revision=revision+1,update_by=?,update_time=now() WHERE style_id=?", LoginHelper.getUserId(), LoginHelper.getUserId(), styleId);
         BusinessAudit.record("审核款式部件裁剪构成", styleId, Objects.toString(style.get("styleName"), "款式"), before, Map.of("单号", documentCode, "状态", "已审核"));
-        return R.ok();
+        return R.ok(readStructure(styleId, style));
     }
 
-    /** 删除草稿时锁定单据并核对修订；存在外部外键时拒绝，等待业务引用检查接入。 */
+    public record CutReference(String type, String documentCode, Integer version) {}
+    public record ReverseReviewResult(Map<String, Object> structure, List<CutReference> references) {}
+
+    /** 工艺引用按部件或裁剪类型节点识别，生产引用按登记的实际来源查单号，不按相同款号猜测。 */
+    private List<CutReference> cutReferences(Long styleId, String documentCode) {
+        return jdbc.query("""
+            SELECT '款式工艺方案' AS type, p.plan_no AS code, v.version_no AS version
+            FROM rd_style_process_plan p JOIN rd_style_process_version v ON v.plan_id=p.id
+            WHERE p.style_id=? AND EXISTS (
+                SELECT 1 FROM jsonb_path_query(v.document,'$.nodes[*]') AS n(node)
+                WHERE ((n.node->>'scope'='component' AND NULLIF(n.node->>'relationId','') IS NOT NULL)
+                    OR (n.node->>'scope'='cut' AND NULLIF(n.node->>'cutTypeId','') IS NOT NULL))
+                AND (v.document #>> '{composition,code}'=? OR EXISTS (
+                    SELECT 1 FROM rd_style_cut_part_type t JOIN rd_style_cut_part part ON part.id=t.style_part_id
+                    WHERE part.style_id=p.style_id AND (
+                        (n.node->>'scope'='component' AND t.id::text=n.node->>'relationId')
+                        OR (n.node->>'scope'='cut' AND t.cut_type_id::text=n.node->>'cutTypeId'))))
+            )
+            UNION ALL
+            SELECT CASE WHEN work.id IS NULL THEN '投产计划'
+                        WHEN work.kind='arrival' THEN '到料计划'
+                        WHEN work.kind='schedule' THEN '生产排期'
+                        WHEN work.kind='outsourcing' THEN '外协安排'
+                        ELSE '生产分项单据' END,
+                   COALESCE(plan.plan_no,work.work_no),NULL::integer
+            FROM rd_style_cut_production_ref ref
+            LEFT JOIN biz_production_plan plan ON plan.id=ref.plan_id
+            LEFT JOIN biz_production_work work ON work.id=ref.work_id
+            WHERE ref.style_id=?
+            ORDER BY type,code,version
+            """, (rs, index) -> new CutReference(rs.getString("type"), rs.getString("code"),
+                rs.getObject("version", Integer.class)), styleId, documentCode, styleId);
+    }
+
+    /** 审核后纠错先退回草稿，单号和关系保留，已用的工艺方案或生产单据阻止退回。 */
+    @PostMapping("/cut-composition/{styleId}/reverse-review")
+    @SaCheckPermission({"rd:style-cut-composition:list","rd:style-cut-composition:reverse-review"})
+    @Transactional(rollbackFor = Exception.class)
+    @RepeatSubmit
+    @Log(title = "反审核款式部件裁剪构成", businessType = BusinessType.UPDATE, isSaveResponseData = false)
+    public R<ReverseReviewResult> reverseReview(@PathVariable Long styleId, @RequestParam Long revision, @RequestParam String documentCode) {
+        var style = authorizedStyle(styleId, true);
+        // 款式行与工艺方案写入互斥，构成行与生产引用登记互斥。先拿锁再判断占用。
+        jdbc.query("SELECT style_id FROM rd_style WHERE style_id=? FOR UPDATE", rs -> {}, styleId);
+        var rows = jdbc.queryForList("""
+            SELECT document_code,document_status,revision,review_by,review_time
+            FROM rd_style_cut_structure WHERE style_id=? FOR UPDATE
+            """, styleId);
+        if (rows.isEmpty()) throw new ServiceException("构成单不存在，请刷新列表");
+        var row = rows.getFirst();
+        if (!"approved".equals(row.get("document_status"))) throw new ServiceException("只有已审核构成单可以反审核");
+        if (((Number) row.get("revision")).longValue() != revision || !Objects.equals(row.get("document_code"), documentCode)) {
+            throw new ServiceException("构成单已发生变化，请刷新后重试");
+        }
+        // 构成单目前采用直接审核，保留流程绑定保护，避免绕过单据审批。
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, "approval-binding:style_cut_composition");
+        var bound = jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM sys_approval_binding WHERE business_type=?)",
+            Boolean.class, "style_cut_composition");
+        if (Boolean.TRUE.equals(bound)) throw new ServiceException("已配置审批流程，暂不支持直接反审核");
+        var references = cutReferences(styleId, documentCode);
+        if (!references.isEmpty()) return R.fail("构成单已被引用，无法反审核", new ReverseReviewResult(null,references));
+        // 清除当前审核标记，保留原审核人、审核时间与修订于审计。关系明细直接沿用。
+        jdbc.update("""
+            UPDATE rd_style_cut_structure SET document_status='draft',review_by=NULL,review_time=NULL,
+              revision=revision+1,update_by=?,update_time=now() WHERE style_id=?
+            """, LoginHelper.getUserId(), styleId);
+        var before = new LinkedHashMap<String, Object>();
+        before.put("单号", documentCode);
+        before.put("状态", "已审核");
+        before.put("修订", revision);
+        before.put("审核人ID", row.get("review_by"));
+        before.put("审核时间", row.get("review_time"));
+        BusinessAudit.record("反审核款式部件裁剪构成", styleId, "单号", before,
+            Map.of("单号", documentCode, "状态", "草稿", "修订", revision+1));
+        return R.ok(new ReverseReviewResult(readStructure(styleId, style),List.of()));
+    }
+
+    /** 删除草稿时锁定单据并核对修订，同时检查工艺和生产的实际引用。 */
     @DeleteMapping("/cut-composition/{styleId}")
     @SaCheckPermission({"rd:style-cut-composition:list", "rd:style-cut-composition:remove"})
     @Transactional(rollbackFor = Exception.class)
@@ -569,10 +646,16 @@ public class StyleCutStructureController {
         var row = rows.getFirst();
         if (!"draft".equals(row.get("document_status"))) throw new ServiceException("只有未审核草稿可以删除");
         if (((Number) row.get("revision")).longValue() != revision || !Objects.equals(row.get("document_code"), documentCode)) throw new ServiceException("构成单已发生变化，请刷新后重试");
+        var references = cutReferences(styleId, documentCode);
+        if (!references.isEmpty()) {
+            var codes = references.stream().map(CutReference::documentCode).distinct().limit(8).toList();
+            throw new ServiceException("构成单已被以下单据引用：" + String.join("、", codes));
+        }
+        // 已按单据查询过生产登记；其他将来直接连接的外键仍使用原删除保护。
         Integer external = jdbc.queryForObject("""
             SELECT count(*) FROM pg_constraint WHERE contype='f'
             AND confrelid IN ('rd_style_cut_structure'::regclass,'rd_style_cut_part'::regclass,'rd_style_cut_part_type'::regclass,'rd_style_cut_bundle'::regclass,'rd_style_cut_piece'::regclass)
-            AND conrelid NOT IN ('rd_style_cut_structure'::regclass,'rd_style_cut_part'::regclass,'rd_style_cut_part_type'::regclass,'rd_style_cut_bundle'::regclass,'rd_style_cut_piece'::regclass)
+            AND conrelid NOT IN ('rd_style_cut_structure'::regclass,'rd_style_cut_part'::regclass,'rd_style_cut_part_type'::regclass,'rd_style_cut_bundle'::regclass,'rd_style_cut_piece'::regclass,'rd_style_cut_production_ref'::regclass)
             """, Integer.class);
         if (external != null && external > 0) throw new ServiceException("存在外部引用关系，请先核对业务引用后删除");
         Map<String, Object> before = new LinkedHashMap<>(structureAuditSnapshot(styleId)); before.put("单号", row.get("document_code"));

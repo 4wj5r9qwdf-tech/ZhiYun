@@ -8,7 +8,7 @@
 | 能力 | 权限码 | 服务端约束 |
 |---|---|---|
 | 我的待办列表、详情与来源单据 | `approval:waiting:list` | 普通员工只查当前办理人的待办；超管按框架逻辑可查看待办。详情还校验来源单据权限和数据范围 |
-| 业务待办审批、退回 | `approval:waiting:list` + 对应单据审核或反审核权限 | 必须分配给当前员工；同时校验实例状态及节点操作配置。非关联业务流程仍使用 `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
+| 业务待办审批、退回 | `approval:waiting:list` + 对应单据审核或反审核权限 | 普通员工必须是办理人；超级管理员可直接通过或退回他人的待办，记录真实登录人，同时校验实例状态及节点操作配置。转办、委派、加减签和终止仍须分配给当前人。非关联业务流程使用 `approval:waiting:handle` |
 | 我的已办列表、详情及来源单据 | `approval:finished:list` | 普通员工只能查看本人实际办理的历史任务；业务详情再次检查业务权限和分类范围 |
 | 我发起的列表、进度及来源单据 | `approval:initiated:list` | 只能查询当前登录员工发起的审批；来源业务详情再次检查对应业务权限和分类范围 |
 | 审批对象配置读取 | `approval:binding:list` | 仅返回已接入业务类型、现有绑定和已发布的匹配流程 |
@@ -66,8 +66,8 @@
 | `approval_my_done_document` | 已办关联来源单据 | `approval:finished:list` 及业务权限 |
 | `approval_my_initiated_document` | 我发起的审批关联来源单据 | `approval:initiated:list` 及业务权限 |
 | `approval_task_back_nodes` | 当前待办可退回节点 | `approval:waiting:list` |
-| `approval_task_approve` | 通过本人当前待办 | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
-| `approval_task_return` | 将本人当前待办退回到有效节点 | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
+| `approval_task_approve` | 通过当前待办；超管可处理他人待办 | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
+| `approval_task_return` | 将当前待办退回到有效节点；超管可处理他人待办 | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
 | `approval_binding_list` | 查询审批对象与已发布流程 | `approval:binding:list` |
 | `approval_binding_set` | 设置业务流程绑定 | `approval:binding:edit` |
 | `approval_binding_remove` | 解除支持的常规流程绑定 | `approval:binding:edit` |
@@ -184,3 +184,5 @@
 
 
 2026-12-02：客户订单及物料需求计划的待办办理按关联单据类型分别检查审核或反审核权限；通过、退回、终止和转办等操作均要求本人为待办办理人。权限不足时不可办理，查看单据及价格仍受各自权限约束。此改动待员工角色与 MCP 运行时验证。
+
+2026-12-11：JY 确认超级管理员可直接通过或退回未分配给自己的审批待办，历史须记录实际登录的超管；普通员工的办理人校验及业务权限保持不变。终止、转办、委派和加减签的分配校验不因此放宽；权限和实例状态、节点规则仍需校验。

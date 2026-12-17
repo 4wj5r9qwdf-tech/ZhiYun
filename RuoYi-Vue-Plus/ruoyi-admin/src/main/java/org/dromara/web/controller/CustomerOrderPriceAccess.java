@@ -49,7 +49,7 @@ final class CustomerOrderPriceAccess {
                 if(line.unitPrice()!=null && (price==null || line.unitPrice().compareTo(price)!=0)) throw new ServiceException("无权修改客户订单价格");
                 if(price!=null && (!Objects.equals(Objects.toString(prior.get("styleId"),""),Objects.toString(line.styleId(),"")) || !Objects.equals(Objects.toString(prior.get("colorId"),""),Objects.toString(line.colorId(),"")) || !Objects.equals(Objects.toString(prior.get("sizeId"),""),Objects.toString(line.sizeId(),"")) || !Objects.equals(Objects.toString(prior.get("setSpecId"),""),Objects.toString(line.setSpecId(),"")))) throw new ServiceException("已定价规格不能在无价格编辑权限时更换");
                 if (!retained.add(key)) throw new ServiceException("订单明细标识重复，请重新选择规格");
-                lines.add(new CustomerOrderController.Line(line.key(),line.styleId(),line.colorId(),line.sizeId(),line.setSpecId(),line.quantity(),line.supply(),price));
+                lines.add(new CustomerOrderController.Line(line.key(),line.styleId(),line.colorId(),line.sizeId(),line.setSpecId(),line.quantity(),line.supply(),price,line.brandId()));
             }
             result.add(new CustomerOrderController.Po(po.number(),po.date(),po.due(),po.offlineDate(),po.destination(),po.remark(),po.supply(),lines,po.deliveries(),po.destinationRegion()));
         }

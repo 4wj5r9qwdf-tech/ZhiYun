@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP MaterialManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP MaterialManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -9,20 +9,27 @@
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-07
-修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
-最近测试时间：2026-12-07
-测试人员：Codex（智能体）
-测试状态：前端生产构建通过
-测试范围与记录位置：Docs/项目记录/测试与验收清单.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261207-统一档案列表颜色展示；ZY-ERP-20261209-业务新增表单键盘录入
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 物料主档维护：分类、库存单位与颜色均引用共享基础资料；不在此页维护库存批次。 / Maintain reusable material master data without mixing in stock transactions. */
 import '../assets/standard-list-fill.css'
 import { computed, onMounted, ref } from 'vue'
 import DefaultCategorySetup from '../components/DefaultCategorySetup.vue'
+import AvailableColorSummary from '../components/AvailableColorSummary.vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import { DownloadOutlined, PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons-vue'
@@ -181,6 +188,7 @@ const colorPickerItems = computed(() => colors.value
     ...color,
     orgId: '',
     name: color.selectable ? color.name : `${color.name}（已停用）`,
+    selectedLabel: [color.code, color.name, color.selectable ? '' : '已停用'].filter(Boolean).join(' · '),
     searchText: [color.name, color.code, color.value].join(' '),
     disabled: !color.selectable,
   })),
@@ -470,7 +478,7 @@ function validateVariants() {
 /** 保存物料主档及其颜色、单位、共用属性和规格明细。 / Persist material data with colors, units, shared attributes and variants. */
 async function save(again=false){if(saving.value)return;if(!validateVariants())return;if(!form.value.code.trim()||!form.value.name.trim()||!form.value.schemeId||!form.value.categoryId||!form.value.inventoryUnitId){message.warning('请填写物料编码、名称，并选择分类类型、所属分类和库存单位');return}saving.value=true;try{const payload={...form.value,code:form.value.code.trim(),name:form.value.name.trim(),colorIds:form.value.colorIds||[],specValues:activeSpecValues(),variantFields:variantAttributeFields.value.map(field => field.key),variants:form.value.multiSpec ? form.value.variants : []};const res:any=editMode.value?await api.put(`/inventory/material/${form.value.id}`,payload):await api.post('/inventory/material',payload);if(res.code!==200)throw new Error(res.msg||'保存失败');message.success(editMode.value?'物料已保存':'物料已新增');if(!editMode.value)savedDefaults.save(payload);await load();if(again&&!editMode.value){dialog.value=false;await openAdd(true)}else dialog.value=false}catch(e:any){message.error(e?.response?.data?.msg||e?.message||'保存失败')}finally{saving.value=false}}
 /** 启停物料并保留已存在的 BOM 和库存历史引用。 / Change material availability while preserving BOM and inventory history. */
-function toggleStatus(row:Material){const next=row.status==='0'?'1':'0';Modal.confirm({title:`${next==='0'?'启用':'停用'}物料`,content:`确认${next==='0'?'启用':'停用'}“${row.name}（${row.code}）”吗？停用后不能用于新的业务选择，历史引用仍保留。`,okText:'确认',cancelText:'取消',onOk:async()=>{const res:any=await api.put(`/inventory/material/${row.id}/status`,{status:next});if(res.code!==200)throw new Error(res.msg||'状态更新失败');await load()}})}
+function toggleStatus(row:Material){const next=row.status==='0'?'1':'0';return confirmStatusChange({title:`${next==='0'?'启用':'停用'}物料`,content:`确认${next==='0'?'启用':'停用'}“${row.name}（${row.code}）”吗？停用后不能用于新的业务选择，历史引用仍保留。`,okText:'确认',cancelText:'取消',onOk:async()=>{const res:any=await api.put(`/inventory/material/${row.id}/status`,{status:next});if(res.code!==200)throw new Error(res.msg||'状态更新失败');await load()}})}
 /** 删除未被其他业务引用的物料，存在引用时提示改为停用。 / Delete only unreferenced materials and direct referenced records to deactivation. */
 function remove(row:Material){Modal.confirm({title:'删除物料',content:`确认删除“${row.name}（${row.code}）”吗？已被业务引用的物料不能删除，可停用。`,okText:'确认删除',cancelText:'取消',okButtonProps:{danger:true},onOk:async()=>{const res:any=await api.delete(`/inventory/material/${row.id}`);if(res.code!==200)throw new Error(res.msg||'删除失败');message.success('物料已删除');await load()}})}
 const headers = ['物料编码','物料名称','分类类型编码','分类编码','规格尺寸','型号','品牌','材质说明',
@@ -605,7 +613,7 @@ onMounted(load)
           <a-button v-if="can('inventory:material:export')" @click="exportCsv"><template #icon><DownloadOutlined /></template>导出</a-button>
         </template>
         <template #cell="{column,row}">
-          <a-switch v-if="column.key === 'status'" :checked="row.status==='0'" :disabled="!canEdit" checked-children="启用" un-checked-children="停用" @change="toggleStatus(row)" />
+          <StandardStatusAction v-if="column.key === 'status'" :checked="row.status==='0'" :disabled="!canEdit" :change-status="() => toggleStatus(row)" />
           <a-popover v-else-if="column.key === 'variantSummary' && row.multiSpec" title="物料规格" :trigger="['hover', 'focus', 'click']">
             <template #content>
               <div class="material-list-detail">
@@ -617,20 +625,7 @@ onMounted(load)
             </template>
             <button type="button" class="material-detail-trigger">{{ row.variantSummary }}</button>
           </a-popover>
-          <a-popover v-else-if="column.key === 'colorsText' && parseColors(row).length" title="可用颜色" :trigger="['hover', 'focus', 'click']">
-            <template #content>
-              <div class="material-list-detail">
-                <div v-for="color in parseColors(row)" :key="color.id" class="material-list-detail-row">
-                  <strong><i class="material-color-dot" :style="{ backgroundColor: color.value }" />{{ color.name }}</strong>
-                  <span>{{ color.code }}{{ color.status === '1' ? ' · 停用' : '' }}</span>
-                </div>
-              </div>
-            </template>
-            <button type="button" class="material-detail-trigger">
-              <i v-for="color in parseColors(row).slice(0, 3)" :key="color.id" class="material-color-dot" :style="{ backgroundColor: color.value }" />
-              {{ parseColors(row).length }} 色
-            </button>
-          </a-popover>
+          <AvailableColorSummary v-else-if="column.key === 'colorsText'" :colors="parseColors(row)" />
           <a-popover v-else-if="column.key === 'inventoryUnitName'" title="单位配置" :trigger="['hover', 'focus', 'click']">
             <template #content>
               <div class="material-list-detail">
@@ -663,7 +658,7 @@ onMounted(load)
         </nav>
         <div class="navigation-note">带 <span>*</span> 的项目为必填项</div>
       </aside>
-      <a-form layout="vertical" :disabled="viewOnly" class="material-form">
+      <a-form layout="vertical" :disabled="viewOnly" class="material-form" v-business-form-keyboard="{ enabled: dialog && !editMode && !viewOnly && !saving && canAdd, submit: () => save(false) }"><StandardFormKeyboardHint v-if="dialog && !editMode && !viewOnly && !saving && canAdd" action="保存" />
         <section id="material-form-basic" class="editor-section"><div class="section-title"><div><span class="section-index">01</span><h3>基础资料</h3></div><p>建立物料身份，便于后续查询与归类</p></div><div class="form-grid">
       <a-form-item label="物料编码" required><a-input v-model:value="form.code" :disabled="editMode" :maxlength="50" placeholder="自动生成建议值，可自行修改" /><div class="field-help">编码为物料稳定标识，创建后不可修改；自动生成值仅为建议。</div></a-form-item>
       <a-form-item label="物料名称" required><a-input v-model:value="form.name" :maxlength="120" placeholder="例如：棉针织布" /></a-form-item>
@@ -696,7 +691,7 @@ onMounted(load)
             <a-tag v-for="color in selectedColors" :key="color.id" :closable="!viewOnly" @close="form.colorIds=form.colorIds.filter(id=>id!==color.id)"><span class="color-swatch" :style="{ backgroundColor: color.value || 'transparent' }" />{{ color.name }}</a-tag>
           </div>
           <span v-else class="color-placeholder">请选择可用颜色，可多选</span>
-          <a-button v-if="!viewOnly" type="link" class="color-picker-action" @click="colorPickerOpen=true">{{ selectedColors.length ? `选择颜色（${selectedColors.length}）` : '选择颜色' }}</a-button>
+          <a-button v-if="!viewOnly" data-form-entry type="link" class="color-picker-action" @click="colorPickerOpen=true">{{ selectedColors.length ? `选择颜色（${selectedColors.length}）` : '选择颜色' }}</a-button>
         </div>
       </a-form-item>
       <div class="wide unit-config">
@@ -817,9 +812,14 @@ onMounted(load)
     :items="colorPickerItems"
     :columns="colorPickerColumns"
     search-placeholder="搜索颜色名称、编码或色值"
+    :width="'min(760px, calc(100vw - 32px))'"
+    :table-scroll-x="430"
     hide-tree
     multiple
     allow-empty
+    row-select
+    show-selected-filter
+    dim-disabled-rows
   />
   <FoundationImport v-model:open="importOpen" title="物料档案导入" :headers="headers" :legacy-headers="legacyHeaders" help="按物料编码、分类类型编码、分类编码、库存单位编码和颜色编码导入；分类受当前人员分类权限限制。颜色和辅助单位编码可用逗号分隔多个。模板字段可参考已导出的物料。逐行保存，失败行可下载修正后重试。" :parse="parseImport" :submit="importMaterial" :duplicate-key="(p:any)=>String(p.code||'').trim().toLowerCase()" @done="load" />
 </template>
@@ -849,7 +849,6 @@ onMounted(load)
 .section-title{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:20px}
 .section-title>div{display:flex;align-items:center;gap:10px}
 .material-detail-trigger { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 0; border-radius: 4px; color: #245ab0; background: #eef4ff; cursor: pointer; white-space: nowrap; }
-.material-color-dot { display: inline-block; width: 10px; height: 10px; margin-inline-end: 3px; border: 1px solid #ccd4df; border-radius: 50%; vertical-align: middle; }
 .material-list-detail { min-width: 150px; max-width: min(360px, 80vw); max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
 .material-list-detail-row { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; padding: 5px 0; border-bottom: 1px solid #edf0f5; }
 .material-list-detail-row small { grid-column: 1 / -1; color: #566477; }

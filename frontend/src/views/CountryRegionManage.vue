@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP CountryRegionManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP CountryRegionManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,19 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
 /**
  * 系统基础资料：国家/地区。
@@ -157,7 +162,7 @@ function deleteCountry(row: Country) {
 function changeStatus(row: Country, checked: unknown) {
   const next = checked === true ? '0' : '1'
   if (next === row.status) return
-  Modal.confirm({ title: `${next === '0' ? '启用' : '停用'}「${row.name_zh}」？`, content: next === '1' ? '停用后不能新增引用，已有客户和地址保留原记录。' : '启用后可供新业务选择。', okText: '确认', cancelText: '取消', onOk: async () => { const res: any = await api.put(`/system/country-region/${encodeURIComponent(row.country_code)}/status`, { status: next }); if (res.code !== 200) throw new Error(res.msg || '状态修改失败'); await loadRows(); message.success('状态已更新') } })
+  return confirmStatusChange({ title: `${next === '0' ? '启用' : '停用'}「${row.name_zh}」？`, content: next === '1' ? '停用后不能新增引用，已有客户和地址保留原记录。' : '启用后可供新业务选择。', okText: '确认', cancelText: '取消', onOk: async () => { const res: any = await api.put(`/system/country-region/${encodeURIComponent(row.country_code)}/status`, { status: next }); if (res.code !== 200) throw new Error(res.msg || '状态修改失败'); await loadRows(); message.success('状态已更新') } })
 }
 onMounted(async () => { loadColumns(); await loadRows(); if (!manualWidths.value) await autoFit(); widthObserver = new ResizeObserver(() => { if (!manualWidths.value) void autoFit() }); const area = document.querySelector<HTMLElement>('.country-table .ant-table-container'); if (area) widthObserver.observe(area) })
 onBeforeUnmount(() => widthObserver?.disconnect())
@@ -176,14 +181,14 @@ onBeforeUnmount(() => widthObserver?.disconnect())
     <a-table :columns="columns" :data-source="filteredRows" :loading="loading" row-key="country_code" size="middle" class="country-table zy-fill-table" table-layout="fixed" :scroll="{ x: scrollWidth, y: 'calc(100vh - 390px)' }" :pagination="{ current: pageNum, pageSize, total: filteredRows.length, showSizeChanger: true, showQuickJumper: true, showTotal: (n: number) => `共 ${n} 条`, onChange: (p: number, ps: number) => { pageNum=p; pageSize=ps } }">
       <template #bodyCell="{column,record,index}">
         <template v-if="column.key === 'index'">{{ (pageNum-1)*pageSize+index+1 }}</template>
-        <template v-else-if="column.key === 'status'"><a-switch :checked="record.status === '0'" :disabled="!can('system:country:edit')" checked-children="启用" un-checked-children="停用" @change="v => changeStatus(record as Country, v)" /></template>
+        <template v-else-if="column.key === 'status'"><StandardStatusAction :checked="record.status === '0'" :disabled="!can('system:country:edit')" :change-status="v => changeStatus(record as Country, v)" /></template>
         <template v-else-if="column.key === 'action'"><a-space><a-button size="small" @click="regionsCountry=record as Country;regionsOpen=true">行政区</a-button><a-button v-if="can('system:country:edit')" type="primary" size="small" @click="openEdit(record as Country)">编辑</a-button><a-button v-if="can('system:country:remove')" danger size="small" @click="deleteCountry(record as Country)">删除</a-button></a-space></template>
       </template>
       <template #summary><a-table-summary fixed><a-table-summary-row><a-table-summary-cell :index="0" :col-span="columns.length" class="summary-cell">合计（筛选结果）　{{ filteredRows.length }} 条</a-table-summary-cell></a-table-summary-row></a-table-summary></template>
     </a-table>
     <AdministrativeRegionManager v-if="regionsCountry" v-model:open="regionsOpen" :country-code="regionsCountry.country_code" :country-name="regionsCountry.name_zh" />
     <a-modal :open="showDlg" :title="isEdit ? '编辑国家/地区' : '新增国家/地区'" width="640px" :mask-closable="false" :keyboard="false" :confirm-loading="saving" ok-text="保存" cancel-text="取消" @ok="save" @cancel="closeForm">
-      <a-form layout="vertical"><a-row :gutter="12"><a-col :span="12"><a-form-item label="编码" required><a-input v-model:value="form.country_code" :disabled="isEdit" :maxlength="12" placeholder="如 CN，创建后不可修改" /></a-form-item></a-col><a-col :span="12"><a-form-item label="中文名称" required><a-input v-model:value="form.name_zh" :maxlength="100" /></a-form-item></a-col><a-col :span="24"><a-form-item label="英文名称"><a-input v-model:value="form.name_en" :maxlength="200" /></a-form-item></a-col></a-row></a-form>
+      <a-form layout="vertical" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !saving && can('system:country:add'), submit: save }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !saving && can('system:country:add')" action="保存" /><a-row :gutter="12"><a-col :span="12"><a-form-item label="编码" required><a-input v-model:value="form.country_code" :disabled="isEdit" :maxlength="12" placeholder="如 CN，创建后不可修改" /></a-form-item></a-col><a-col :span="12"><a-form-item label="中文名称" required><a-input v-model:value="form.name_zh" :maxlength="100" /></a-form-item></a-col><a-col :span="24"><a-form-item label="英文名称"><a-input v-model:value="form.name_en" :maxlength="200" /></a-form-item></a-col></a-row></a-form>
     </a-modal>
   </StandardListLayout>
 </template>

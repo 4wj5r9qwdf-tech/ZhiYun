@@ -1,5 +1,9 @@
 # 款式档案 API
 
+- 版本：1.2
+- 更新日期：2026-12-16
+- 说明：补充单款档案的尺寸规格读取和保存契约。
+
 款式档案一期于 2026-11-11 用户验收通过。研发、样衣及订单共用款式档案；后续单据、技术资料和吊挂对接需分别建设。接口根路径为 `/rd/style`，ID 使用十进制字符串传输，服务端依据当前人员的分类范围过滤与校验。
 
 ## 接口与权限
@@ -13,7 +17,7 @@
 | GET /default-category | 返回默认 `schemeId`、不可用标记 `invalid` 和首次引导状态 `configured` | — |
 | GET /customer-options | 可选客户 | — |
 | GET /spec-options | 颜色、尺码和尺码组 | — |
-| GET /{id}/configuration | 单款规格、套装组成与套装规格；`restricted` 指示子款不可见 | — |
+| GET /{id}/configuration | 单款可用规格及尺寸规格、套装组成与套装规格；`restricted` 指示子款不可见 | — |
 | GET /{id}/tags | 已关联标签及分组 | — |
 | POST / | 新增款式及最终关联 | `rd:style:add` |
 | PUT /{id} | 修改款式及最终关联 | `rd:style:edit` |
@@ -37,6 +41,19 @@
 
 现有 MCP 工具 `style_configuration` 返回上述字段，`style_create` 和 `style_update` 通过同一请求对象接收该字段。
 
+### 单款尺寸规格
+
+配置接口返回 `measurements`，由款式新增、修改 HTTP 请求提交。仅单款可提交该对象。缺省或 null 保留仍有效的尺寸资料。移除可用尺码时清除对应尺码的数值，移除附件时解除对应的示意图关联。显式提交 `points: []` 清空测量部位。套装读取为空，切换为套装时随单款规格清除。
+
+| 字段 | 类型与校验 |
+|---|---|
+| `measurements.unit` | `cm`、`mm` 或 `in`，省略时为 `cm` |
+| `measurements.points[]` | 按显示顺序保存，最多 100 个部位。每项提供稳定的 `id`、本款唯一的 `name`、`method`、可空的 `minusTolerance` 和 `plusTolerance`、可空的 `illustrationOssId` 及尺码 `values` |
+| `measurements.points[].illustrationOssId` | 本款保存后仍关联的私有 PNG/JPG 附件 ID，使用十进制字符串 |
+| `measurements.points[].values[]` | `sizeId` 必须是本款当前有效关联的尺码 ID，同一部位内唯一。 `standard` 为正数，缺省或 null 表示待补齐。尺码的 `minusTolerance` 和 `plusTolerance` 可覆盖部位默认值，缺省或 null 表示继承，0 为有效覆盖 |
+
+标准尺寸及公差最多四位小数且不超过 99999，公差允许 0。服务端在款式档案的同一事务中校验、保存及审计。`style_configuration` 返回 `measurements`，`style_create`、`style_update` 支持提交该对象，嵌套尺码及附件 ID 均为字符串。
+
 `attachments` 为文件 ID 和类型的集合，类型为 `style_image`、`main_label`、`size_label`、`wash_label`、`hang_tag`、`tag_sticker` 或 `document`；`coverOssId` 是当前款式图片中的主图。先上传再保存关联，私有附件受归属和分类权限保护。历史数据库中停用的 `customer_code` 列保留原数据，不再作为款式业务字段读写。
 
 页面设置的款式默认分类类型限制页面展示范围，人员分类权限由服务端独立执行；留空时页面可展示授权范围内的分类。不可用配置应提示管理员核对配置或权限。
@@ -55,6 +72,7 @@
 | arguments.body.styleCode | string；"ST001" | 创建、更新必填 | null、空白拒绝 | 唯一款号，最长 60 字；允许修改，全局不区分大小写唯一 |
 | arguments.body.name | string；"示例衬衣" | 创建和更新均必填 | null、空白拒绝 | 款式名称，最长 120 字；更新提交最终名称 |
 | arguments.body.customerId | string 或 null；"50001" | 创建可省略（不关联客户）；更新必填 | null 清除客户关联；空白字符串、数字拒绝 | 客户 ID 从有效客户选项复制；服务端拒绝不存在或停用的客户 |
+| arguments.body.brandId | string 或 null；"80001" | 可选；省略保留 | null 保留，空字符串清除，数字拒绝 | 读取品牌选项后传入十进制 ID；新关联必须启用，已有停用品牌可保留。款式列表同时返回品牌 ID 和名称。 |
 | arguments.body.categoryId | string；"10001" | 创建和更新均必填 | null、空白、数字拒绝 | 款式分类 ID；必须属于当前人员可维护范围，新增/改分类还须有效 |
 | arguments.body.season | string 或 null；"春夏" | 创建可省略；更新必填 | null 或空白清除季节；空格会 trim | 允许春、夏、秋、冬、春夏、秋冬、四季；最长 40 字。历史已有值可原样保留 |
 | arguments.body.description | string 或 null；"棉质长袖衬衣" | 创建可省略；更新必填 | null 或空白清空说明 | 款式说明，最长 1000 字；空格会 trim |
@@ -91,6 +109,18 @@
 | arguments.body.setSpecs[].items[].childId | string；"70001" | 每个配套项必填 | null、空白、数字拒绝 | 必须是当前套装成员，且一条规格内不能重复 |
 | arguments.body.setSpecs[].items[].colorId | string；"20001" | 每个配套项必填 | null、空白、数字拒绝 | 子款已选的有效颜色 ID；排除组合不可选 |
 | arguments.body.setSpecs[].items[].sizeId | string；"30001" | 每个配套项必填 | null、空白、数字拒绝 | 子款已选的有效尺码 ID；排除组合不可选 |
+| arguments.body.measurements | object；{"unit":"cm","points":[]} | 可选；单款尺寸规格的完整最终对象 | 省略/null 保留现有值；points 为 [] 清空；套装传非 null 拒绝 | 更新前先查询配置并保留其余测量部位。字段校验见上方单款尺寸规格；修改可用尺码或附件时核对关联影响 |
+| arguments.body.measurements.unit | string；"cm" | 可省略，默认 cm | null 默认 cm；其他值拒绝 | 允许 cm、mm、in，传入前自行换算尺寸及公差 |
+| arguments.body.measurements.points | object 数组 | 提交 measurements 时必填 | null 拒绝；[] 清空全部测量部位 | 最多 100 行，提交完整最终顺序 |
+| arguments.body.measurements.points[].id | string；"length" | 每个部位必填 | 空白、重复或格式错误拒绝 | 1–64 位字母、数字、下划线、连字符；修改既有部位沿用原 ID |
+| arguments.body.measurements.points[].name | string；"衣长" | 每个部位必填 | 空白、同名拒绝 | 最多 80 字，同款内不区分大小写唯一 |
+| arguments.body.measurements.points[].method | string；"肩高点至下摆" | 可选 | 省略/null/空白表示未填 | 最多 500 字，描述量法 |
+| arguments.body.measurements.points[].minusTolerance / plusTolerance | JSON 数字；0.5 | 可选 | 省略/null 表示未填，0 有效 | 分别是默认允许偏小、偏大的非负值，最多四位小数且不超过 99999 |
+| arguments.body.measurements.points[].illustrationOssId | string；"40001" | 可选 | 省略/null 表示无图；数值 ID 拒绝 | 本款最终附件集合中的私有 PNG/JPG 图片 ID |
+| arguments.body.measurements.points[].values | object 数组 | 可选 | 省略/null 或 [] 表示没有尺码数值 | 每个尺码最多一项，最多 100 项，完整替换本部位的数值 |
+| arguments.body.measurements.points[].values[].sizeId | string；"30001" | 每个尺码项必填 | 数值、空白或重复 ID 拒绝 | 须属于本款最终可用尺码 |
+| arguments.body.measurements.points[].values[].standard | JSON 数字；68.5 | 可选 | 省略/null 表示待补齐；0 拒绝 | 正数，最多四位小数且不超过 99999 |
+| arguments.body.measurements.points[].values[].minusTolerance / plusTolerance | JSON 数字；0 | 可选 | 省略/null 继承该部位默认值，0 为单码覆盖 | 非负数，最多四位小数且不超过 99999 |
 
 ### style_set_status 与 style_delete
 

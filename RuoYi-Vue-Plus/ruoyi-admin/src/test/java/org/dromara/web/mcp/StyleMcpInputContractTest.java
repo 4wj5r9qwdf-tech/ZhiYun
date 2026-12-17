@@ -102,4 +102,22 @@ class StyleMcpInputContractTest {
         body.put("excludedPairs", List.of());
         assertThrows(ServiceException.class, () -> tools.styleBody(body, true));
     }
+
+    @Test
+    void acceptsMeasurementsAndRejectsInvalidNestedInput() {
+        Map<String,Object> body = new LinkedHashMap<>(Map.of("styleCode","ST001","name","测试","categoryId","10001","productionMode","single"));
+        var cell = Map.of("sizeId","30001","standard",68.5,"minusTolerance",0);
+        var point = Map.of("id","length","name","衣长","method","肩点到下摆","values",List.of(cell));
+        body.put("measurements",Map.of("unit","cm","points",List.of(point)));
+        assertDoesNotThrow(() -> tools.styleBody(body,true));
+        body.put("measurements",Map.of("unit","cm","points",List.of(Map.of("id","length","name","衣长","values",List.of(Map.of("sizeId",30001,"standard",68))))));
+        assertThrows(ServiceException.class,()->tools.styleBody(body,true));
+        body.put("measurements",Map.of("unit","cm","points",List.of(Map.of("id","length","name","衣长","values",List.of(Map.of("sizeId","30001","standard","68"))))));
+        assertThrows(ServiceException.class,()->tools.styleBody(body,true));
+        body.put("measurements",Map.of("unit","cm","points",List.of(Map.of("id","length","name","衣长","bad",true))));
+        assertThrows(ServiceException.class,()->tools.styleBody(body,true));
+        body.put("measurements",Map.of("unit","cm","points",List.of(point)));
+        body.put("productionMode","combined");
+        assertThrows(ServiceException.class,()->tools.styleBody(body,true));
+    }
 }

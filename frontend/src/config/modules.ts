@@ -1,5 +1,5 @@
 // 文件用途：支撑织云 ERP 前端的modules启动、路由、布局或样式。
-// 文件版本：1.0.0
+// 文件版本：1.0.1
 // 功能目的：支撑织云 ERP 前端的modules启动、路由、布局或样式。
 // 设计思路：集中管理全局基础行为；业务页面遵循统一模板，权限由服务端复核。
 // 实现方法：由 Vite/Vue 入口加载并向业务页面提供公共依赖或行为。
@@ -11,13 +11,10 @@
 // 既有修改记录：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为。
 // 最近修改人员：Codex（智能体）
 // AI辅助工具：Codex（智能体）
-// 最近修改时间：2026-11-25
-// 修改标记：ZY-ERP-20261125-款式部件裁片基础资料；增加两个独立款式关系功能导航
+// 最近修改时间：2026-12-14
+// 修改标记：ZY-ERP-20261214-系统日志按操作日志权限显示
 // 既有测试记录（2026-11-20）：注释整理时未执行功能测试；历史测试记录待追溯。
-// 最近测试时间：2026-11-25
-// 测试人员：Codex（开发自测）
-// 测试状态：前端 TypeScript 检查与 Vite 生产构建通过；实际登录菜单权限待 JY 验收
-// 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261125-款式部件裁片基础资料.md 第六节
+// 最近测试时间、测试人员及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
 import { canEnter } from '../utils/perms'
 /**
  * 全站目录配置（系统级，集中维护）：
@@ -26,28 +23,40 @@ import { canEnter } from '../utils/perms'
  * 图标统一用 ant-design 图标组件名（字符串），渲染时动态解析（见 renderIcon 助手）。
  */
 
-// antd 图标组件名（字符串），渲染处用 @ant-design/icons-vue 的动态解析
-export interface ModuleDef { key: string; icon: string; label: string }
+// 模块首页路由供工作台和业务页共用。未配置路由时，该模块显示开发中提示。
+export interface ModuleDef { key: string; icon: string; label: string; homeRoute?: string }
 
 export const MODULES: ModuleDef[] = [
-  { key: 'workbench', icon: 'DashboardOutlined', label: '工作台' },
-  { key: 'order', icon: 'ShoppingOutlined', label: '订单' },
-  { key: 'prod', icon: 'ApartmentOutlined', label: '生产' },
-  { key: 'stock', icon: 'DatabaseOutlined', label: '库存' },
-  { key: 'rd', icon: 'ExperimentOutlined', label: '研发' },
-  { key: 'person', icon: 'TeamOutlined', label: '人员' },
-  { key: 'welfare', icon: 'SmileOutlined', label: '后勤' },
-  { key: 'property', icon: 'BankOutlined', label: '物业资产' },
+  { key: 'workbench', icon: 'DashboardOutlined', label: '工作台', homeRoute: 'Workbench' },
+  { key: 'order', icon: 'ShoppingOutlined', label: '订单', homeRoute: 'OrderIndex' },
+  { key: 'prod', icon: 'ApartmentOutlined', label: '生产', homeRoute: 'ProductionIndex' },
+  { key: 'stock', icon: 'DatabaseOutlined', label: '库存', homeRoute: 'StockIndex' },
+  { key: 'rd', icon: 'ExperimentOutlined', label: '研发', homeRoute: 'RAndDIndex' },
+  { key: 'person', icon: 'TeamOutlined', label: '人员', homeRoute: 'PersonIndex' },
+  { key: 'welfare', icon: 'SmileOutlined', label: '后勤', homeRoute: 'WelfareIndex' },
+  { key: 'property', icon: 'BankOutlined', label: '物业资产', homeRoute: 'PropertyIndex' },
   { key: 'finance', icon: 'AccountBookOutlined', label: '财务' },
-  { key: 'approve', icon: 'AuditOutlined', label: '审批' },
+  { key: 'approve', icon: 'AuditOutlined', label: '审批', homeRoute: 'ApprovalIndex' },
   { key: 'alert', icon: 'AlertOutlined', label: '预警' },
-  { key: 'system', icon: 'SettingOutlined', label: '系统管理' },
+  { key: 'system', icon: 'SettingOutlined', label: '系统管理', homeRoute: 'SystemIndex' },
 ]
 
 // 功能卡片目录：moduleKey → 功能列表（key 唯一，route=路由 name，module=所属模块）
 export interface FunctionDef { key: string; title: string; desc: string; icon: string; route: string; module: string; perm?: string }
 
+// 各环节复用同一计划来源和权限。此目录同时用于功能卡片、路由和调度台穿透。
+export const PRODUCTION_WORK = {
+  arrival: { title:'到料计划', path:'arrival-plans', route:'ProductionArrivalPlans', icon:'InboxOutlined', desc:'按物料、供料方式及 PO 安排预计到料' },
+  schedule: { title:'生产排期', path:'schedules', route:'ProductionSchedules', icon:'CalendarOutlined', desc:'按 PO 或交付批次安排工段日期，同交期可一起排期' },
+  outsourcing: { title:'外协安排', path:'outsourcing', route:'ProductionOutsourcing', icon:'ExportOutlined', desc:'按工段、工序和规格维护外协范围与数量' },
+} as const
+export type ProductionWork = keyof typeof PRODUCTION_WORK
+
 export const MODULE_FUNCTIONS: FunctionDef[] = [
+  { key: 'production_plan', title: '生产计划单', desc: '查看各计划的投产、用料、到料、排期和外协进度', icon: 'ScheduleOutlined', route: 'ProductionPlanManage', module: 'prod', perm: 'production:plan:list' },
+  { key: 'production_output_plan', title: '投产计划', desc: '按订单和交付批次编制承接量、加裁和投产量', icon: 'ProfileOutlined', route: 'OutputPlanManage', module: 'prod', perm: 'production:plan:list' },
+  ...Object.entries(PRODUCTION_WORK).map(([key,work])=>({key:`production_${key}`,title:work.title,
+    desc:work.desc,icon:work.icon,route:work.route,module:'prod',perm:'production:plan:list'})),
   { key: 'approval_categories', title: '流程类别', desc: '维护审批流程分类', icon: 'FolderOutlined', route: 'ApprovalCategories', module: 'approve', perm: 'workflow:category:list' },
   { key: 'approval_definitions', title: '流程定义', desc: '查看审批流程', icon: 'ApartmentOutlined', route: 'ApprovalDefinitions', module: 'approve', perm: 'workflow:definition:list' },
   { key: 'approval_instances', title: '流程实例', desc: '查看运行中与已结束的流程实例', icon: 'ClusterOutlined', route: 'ApprovalInstances', module: 'approve', perm: 'workflow:instance:list' },
@@ -68,7 +77,7 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'snailai_traces', title: '智能体对话记录', desc: '查看员工对话及工具执行情况', icon: 'FileSearchOutlined', route: 'SnailAiTraces', module: 'system', perm: 'system:snailai:trace:list' },
   { key: 'framework_api_docs', title: '接口文档', desc: '查看框架开放的 API 契约', icon: 'ApiOutlined', route: 'FrameworkApiDocs', module: 'system', perm: 'system:api-docs:list' },
   { key: 'monitor_online', title: '在线用户', desc: '系统维护查询', icon: 'TeamOutlined', route: 'OnlineUsers', module: 'system', perm: 'monitor:online:list' },
-  { key: 'monitor_operlog', title: '系统日志', desc: '系统维护查询', icon: 'AuditOutlined', route: 'OperationLogs', module: 'system', perm: 'system-logs' },
+  { key: 'monitor_operlog', title: '系统日志', desc: '查询系统操作记录和业务变更', icon: 'AuditOutlined', route: 'OperationLogs', module: 'system', perm: 'monitor:operlog:list' },
   { key: 'menu-directory', title: '菜单管理', desc: '查看系统维护资料', icon: 'MenuOutlined', route: 'MenuDirectory', module: 'system', perm: 'system:menu:list' },
   { key: 'cache-overview', title: '缓存监控', desc: '查看系统维护资料', icon: 'DashboardOutlined', route: 'CacheOverview', module: 'system', perm: 'monitor:cache:list' },
   { key: 'dictionary', title: '字典管理', desc: '查看系统维护资料', icon: 'BookOutlined', route: 'DictionaryDirectory', module: 'system', perm: 'system:dict:list' },
@@ -87,8 +96,9 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'system_unit', title: '计量单位', desc: '全局单位档案与固定换算', icon: 'ColumnWidthOutlined', route: 'UnitManage', module: 'system', perm: 'system:unit:list' },
   { key: 'system_category', title: '分类管理', desc: '按业务体系维护多级分类', icon: 'ApartmentOutlined', route: 'CategoryManage', module: 'system', perm: 'system:category:list' },
   { key: 'system_country_region', title: '国家/地区', desc: '维护国家和地区基础资料', icon: 'GlobalOutlined', route: 'CountryRegionManage', module: 'system', perm: 'system:country:list' },
+  { key: 'brands', title: '品牌档案', desc: '品牌及客户经营关系', icon: 'TagsOutlined', route: 'BrandManage', module: 'system', perm: 'system:brand:list' },
   { key: 'customer_orders', title: '客户订单', desc: '客户 PO、配码、交期和物料需求', icon: 'FileTextOutlined', route: 'CustomerOrderManage', module: 'order', perm: 'order:customer-order:list' },
-  { key: 'material_demand_plans', title: '物料需求计划', desc: '核对订单算料、调整需求并提交计划审批', icon: 'FileSearchOutlined', route: 'MaterialDemandPlanManage', module: 'order', perm: 'order:material-demand-plan:list' },
+  { key: 'material_demand_plans', title: '物料需求计划', desc: '按客户订单或投产计划算料，调整需求并提交审批', icon: 'FileSearchOutlined', route: 'MaterialDemandPlanManage', module: 'order', perm: 'order:material-demand-plan:list' },
   { key: 'customer_master', title: '客户档案', desc: '客户主档/联系人/地址', icon: 'TeamOutlined', route: 'CustomerManage', module: 'order', perm: 'system:customer:list' },
   // 人员模块
   { key: 'person_info', title: '人员信息', desc: '员工档案/建登录账号', icon: 'TeamOutlined', route: 'Person', module: 'person' , perm: 'system:person:list' },
@@ -102,6 +112,11 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'rd_cut_types', title: '裁剪类型', desc: '维护面布、里布等企业裁剪类型', icon: 'TagsOutlined', route: 'CutTypeCatalogManage', module: 'rd', perm: 'rd:cut-type:list' },
   { key: 'rd_pattern_pieces', title: '裁片资料', desc: '维护可复用裁片名称与编码', icon: 'BuildOutlined', route: 'PatternPieceCatalogManage', module: 'rd', perm: 'rd:pattern-piece:list' },
   { key: 'rd_style_cut_compositions', title: '款式部件裁剪构成', desc: '用同一画布维护款式部件、裁剪类型、裁片用量与分包组合', icon: 'ScissorOutlined', route: 'StyleCutCompositionManage', module: 'rd', perm: 'rd:style-cut-composition:list' },
+  { key: 'rd_style_requirements', title: '款式工艺要求', desc: '维护面料松布、工序操作提示及引用记录', icon: 'ProfileOutlined', route: 'StyleRequirementManage', module: 'rd', perm: 'rd:style-requirement:list' },
+  { key: 'rd_style_process_plans', title: '款式工艺方案', desc: '编排款式工序、维护执行及计价配置，审核发布版本', icon: 'ApartmentOutlined', route: 'StyleProcessPlanManage', module: 'rd', perm: 'rd:style-process:list' },
+  // 工段和工序是款式工艺共用的资料。保留卡片标识和查看权限，已有工作台收藏仍能打开。
+  { key: 'production_stages', title: '工段资料', desc: '维护生产工段、排期顺序和默认带入范围', icon: 'ApartmentOutlined', route: 'ProductionStageManage', module: 'rd', perm: 'production:stage:list' },
+  { key: 'production_operations', title: '工序资料', desc: '维护工序、所属工段及支持的计价方式', icon: 'ProfileOutlined', route: 'ProductionOperationManage', module: 'rd', perm: 'production:operation:list' },
   // 库存模块
   { key: 'inventory_warehouse', title: '仓库管理', desc: '维护仓库档案、类型标签与负责人', icon: 'DatabaseOutlined', route: 'WarehouseManage', module: 'stock', perm: 'inventory:warehouse:list' },
   { key: 'inventory_location', title: '仓库布局', desc: '维护库区、货架、货位及所属关系', icon: 'EnvironmentOutlined', route: 'WarehouseLayoutManage', module: 'stock', perm: 'inventory:location:list' },
@@ -111,7 +126,7 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
 // 取某模块的功能卡片
 export function functionsOf(moduleKey: string): FunctionDef[] {
   // 按当前用户权限过滤（无 perm 标注人人可见；admin 通配）
-  return MODULE_FUNCTIONS.filter(f => f.module === moduleKey && canOpenFunction(f.perm))
+  return MODULE_FUNCTIONS.filter(f => f.module === moduleKey && canEnter(f.perm))
 }
 
 /** 左侧模块图标可见性：模块下有卡片但全部无权限 → 隐藏；未实装模块（无卡片）维持显示 */
@@ -119,17 +134,13 @@ export function visibleModules(): ModuleDef[] {
   return MODULES.filter(m => {
     const fs = MODULE_FUNCTIONS.filter(f => f.module === m.key)
     if (fs.length === 0) return true
-    return fs.some(f => canOpenFunction(f.perm))
+    return fs.some(f => canEnter(f.perm))
   })
 }
 
 // 取全部功能目录（工作台展示已加入的功能用）
 export function functionMap(): Record<string, FunctionDef> {
   const m: Record<string, FunctionDef> = {}
-  for (const f of MODULE_FUNCTIONS.filter(f => canOpenFunction(f.perm))) m[f.key] = f
+  for (const f of MODULE_FUNCTIONS.filter(f => canEnter(f.perm))) m[f.key] = f
   return m
-}
-
-export function canOpenFunction(perm?: string) {
-  return perm === 'system-logs' ? ['monitor:operlog:list', 'monitor:logininfo:list'].some(canEnter) : canEnter(perm)
 }

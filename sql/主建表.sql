@@ -11,8 +11,9 @@
 -- 最近修改人员：JY（Codex 协助）
 -- AI辅助工具：Codex（智能体）
 -- 既有修改记录（2026-11-21）：ZY-ERP-20261121-注释审查；补齐 sys_building.plant_name 字段数据库注释。
--- 最近修改时间：2026-12-07
--- 修改标记：ZY-ERP-20261207-数据库初始化；补齐新库依赖的模块表、基础菜单及操作权限
+-- 最近修改时间：2026-12-15
+-- 修改标记：ZY-ERP-20261215-生产业务关联设置，验证见同名功能任务。
+-- 修改标记：ZY-ERP-20261207-生产计划列表删除；新库加载生产计划删除字段及权限
 -- 既有测试记录（2026-11-20）：
 --   测试时间：本次整理未执行功能测试
 --   测试人员：本次整理未执行
@@ -187,8 +188,8 @@ CREATE TABLE IF NOT EXISTS sys_user_menu_config (
     user_id     bigint       NOT NULL,                 -- 用户ID（→ sys_user.user_id）
     menu_key    varchar(50)  NOT NULL,                 -- 功能标识（前端 modules/systemCards 的 key）
     sort        int          NOT NULL DEFAULT 0,       -- 排序（拖拽后记录）
-    card_w      int          NOT NULL DEFAULT 160,     -- 卡片宽度（自由拉伸，min 80 max 480）
-    card_h      int          NOT NULL DEFAULT 110,     -- 卡片高度（自由拉伸，min 60 max 320，与宽度独立非等比）
+    card_w      int          NOT NULL DEFAULT 160,     -- 卡片宽度（120–480，支持网格第三档）
+    card_h      int          NOT NULL DEFAULT 110,     -- 卡片高度（100–480，与宽度独立，支持网格第三档）
     icon_size   int          NOT NULL DEFAULT 160,     -- 兼容旧列（=card_w），勿直接使用
     is_top      char(1)      NOT NULL DEFAULT '0',     -- 是否置顶 0否 1是
     in_workbench char(1)     NOT NULL DEFAULT '0',     -- 是否加入工作台 0否 1是
@@ -202,8 +203,8 @@ COMMENT ON TABLE  sys_user_menu_config          IS '用户功能菜单配置（�
 COMMENT ON COLUMN sys_user_menu_config.user_id    IS '用户ID（→ sys_user.user_id）';
 COMMENT ON COLUMN sys_user_menu_config.menu_key IS '功能标识（前端功能卡key）';
 COMMENT ON COLUMN sys_user_menu_config.sort     IS '排序（拖拽后记录）';
-COMMENT ON COLUMN sys_user_menu_config.card_w   IS '卡片宽度（自由拉伸，80-480）';
-COMMENT ON COLUMN sys_user_menu_config.card_h   IS '卡片高度（自由拉伸，60-320，与宽度独立）';
+COMMENT ON COLUMN sys_user_menu_config.card_w   IS '卡片宽度（120–480，支持网格第三档）';
+COMMENT ON COLUMN sys_user_menu_config.card_h   IS '卡片高度（100–480，与宽度独立，支持网格第三档）';
 COMMENT ON COLUMN sys_user_menu_config.icon_size IS '兼容旧列（=card_w）';
 COMMENT ON COLUMN sys_user_menu_config.is_top   IS '置顶 0否1是';
 COMMENT ON COLUMN sys_user_menu_config.in_workbench IS '加入工作台 0否1是';
@@ -1913,6 +1914,8 @@ CREATE INDEX IF NOT EXISTS idx_rd_style_customer ON rd_style(customer_id);
 CREATE INDEX IF NOT EXISTS idx_rd_style_category ON rd_style(category_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_rd_style_cover ON rd_style(cover_oss_id) WHERE cover_oss_id IS NOT NULL;
 COMMENT ON TABLE rd_style IS '款式主档，研发、样衣任务和生产订单共用';
+ALTER TABLE rd_style ADD COLUMN IF NOT EXISTS measurements jsonb NOT NULL DEFAULT '{"unit":"cm","points":[]}'::jsonb;
+COMMENT ON COLUMN rd_style.measurements IS '单款当前尺寸规格，按测量部位记录量法、默认公差及各可用尺码标准值';
 COMMENT ON COLUMN rd_style.style_id IS '款式档案主键，订单、样衣和 BOM 通过此稳定 ID 引用';
 COMMENT ON COLUMN rd_style.internal_code IS '客户款号，款式对外识别编码；有效档案中忽略大小写唯一';
 COMMENT ON COLUMN rd_style.style_name IS '款式名称，用于档案、订单和生产任务展示';
@@ -2665,6 +2668,15 @@ ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS approved_by bigint
 ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS approved_at timestamptz;
 ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS cancel_reason varchar(500);
 ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS review_note varchar(500);
+ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE biz_material_demand_plan ADD COLUMN IF NOT EXISTS deleted_by bigint;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='biz_material_demand_plan'::regclass
+                    AND conname='ck_material_demand_plan_delete_cancelled') THEN
+        ALTER TABLE biz_material_demand_plan ADD CONSTRAINT ck_material_demand_plan_delete_cancelled
+            CHECK (deleted_at IS NULL OR status='cancelled');
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_material_demand_plan_active_order
     ON biz_material_demand_plan(order_id) WHERE status <> 'cancelled';
 CREATE INDEX IF NOT EXISTS ix_material_demand_plan_status_updated
@@ -2692,6 +2704,8 @@ COMMENT ON COLUMN biz_material_demand_plan.approved_by IS '未绑定流程时直
 COMMENT ON COLUMN biz_material_demand_plan.approved_at IS '计划最近一次审核通过时间；流程办理时间以 Warm-Flow 审批记录为准';
 COMMENT ON COLUMN biz_material_demand_plan.cancel_reason IS '取消草稿计划的业务原因，最长500字';
 COMMENT ON COLUMN biz_material_demand_plan.review_note IS '最近一次直接审核或退回说明；绑定流程后的节点意见保存在 Warm-Flow';
+COMMENT ON COLUMN biz_material_demand_plan.deleted_at IS '逻辑删除时间，删除后保留快照及审计';
+COMMENT ON COLUMN biz_material_demand_plan.deleted_by IS '执行逻辑删除的员工账号，关联 sys_user.user_id';
 COMMENT ON COLUMN biz_material_demand_plan.created_at IS '需求计划首次创建时间';
 COMMENT ON COLUMN biz_material_demand_plan.updated_at IS '需求计划最近一次保存或状态更新的时间';
 
@@ -2830,6 +2844,7 @@ FROM sys_menu m CROSS JOIN (VALUES
     (1765000000000000101,'新增计划',4,'order:material-demand-plan:add'),
     (1765000000000000102,'计划提审',5,'order:material-demand-plan:submit'),
     (1765000000000000103,'计划反审核',6,'order:material-demand-plan:unapprove'),
+    (1765000000000000104,'删除计划',7,'order:material-demand-plan:delete'),
     (1763100000000000302,'计划审核',2,'order:material-demand-plan:review'),
     (1763100000000000303,'取消计划',3,'order:material-demand-plan:cancel')
 ) v(id,name,n,perm)
@@ -3452,6 +3467,23 @@ END $$;
 \ir 计量单位导入导出权限_20261201.sql
 \ir 颜色导入导出权限_20261201.sql
 \ir 物料需求计划操作权限拆分_20261202.sql
+\ir 生产计划_20261207.sql
+\ir 生产计划多PO_20261207.sql
+\ir 生产计划删除_20261209.sql
+\ir 生产计划分项单据_20261209.sql
+\ir 投产分批排期外协_20261209.sql
+\ir 生产分项订单来源_20261209.sql
+\ir 物料需求来源与调度_20261209.sql
+\ir 生产工段与工序资料_20261212.sql
+\ir 工段工序资料归入研发_20261212.sql
+\ir 工段工序资料维护及编码参数_20261212.sql
+\ir 工序导入导出权限_20261212.sql
+\ir 款式工艺方案_20261214.sql
+\ir 款式裁剪构成反审核_20261215.sql
+-- 2026-12-15，Codex：建立可由企业自行维护的生产业务关联，不预设档案。
+\ir 生产业务关联设置_20261215.sql
+\ir 工段关联归档_20261215.sql
+\ir 款式工艺要求_20261215.sql
 
 -- 建筑用途在公共分类和编码历史均初始化后挂载。
 \ir 建筑用途分类_20261207.sql
@@ -3463,3 +3495,5 @@ WHERE perms IN (
     'system:role:list','system:role:query','system:role:add','system:role:edit','system:role:remove','system:role:export',
     'system:template:list'
 );
+
+\ir 品牌档案_20261216.sql

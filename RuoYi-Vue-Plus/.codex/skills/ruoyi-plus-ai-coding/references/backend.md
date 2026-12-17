@@ -1,5 +1,7 @@
 # 后端约定
 
+> 以下路径以 RuoYi-Vue-Plus 为起点。织云业务规则及注释要求见根目录 Docs/规范/开发规范.md。
+
 ## 优先参考的代码来源
 
 - `ruoyi-modules/ruoyi-gen/src/main/resources/fm/java/*.ftl`
@@ -193,7 +195,7 @@
 - 已有 service 使用 `@Cacheable`、`@CachePut`、`@CacheEvict`、`@Caching` 或 `CacheUtils.evict/clear` 时，新增写操作要同步考虑缓存失效。
 - 部门、字典、OSS 配置等模块已有缓存初始化或失效逻辑，不要只改数据库不处理缓存；字典这类模块常同时维护 `CacheNames.SYS_DICT` 与 `CacheNames.SYS_DICT_TYPE`。
 - Excel 导入监听器实现 `ExcelListener` 时，保留 `getExcelResult()` 的回执语义和错误聚合方式。
-- 定时任务、MQTT、SSE、异步回调等框架方法一般按接口覆写语义实现，除非业务不直观，不要添加冗长注释。
+- 定时任务、MQTT、SSE、异步回调等框架方法一般按接口覆写语义实现，就近说明业务条件和副作用。
 
 ## 工作流模块规则
 
@@ -206,7 +208,7 @@
 - 公共 API、接口、VO/BO/Entity 字段、Mapper 默认方法、Service/Controller 方法应有简洁 JavaDoc。
 - 注释描述“做什么”和关键参数语义，不复述显而易见的实现细节。
 - `void` 方法不要写 `@return`；返回布尔值时说明 `true/false` 含义。
-- 私有方法只有在业务规则、算法、映射关系不直观时补注释。
+- 私有方法中的业务逻辑、算法和映射关系也须就近说明。
 - 框架覆写方法如果只是标准回调，可不重复注释；但当前文件已有统一注释风格时保持一致。
 - 只改注释时，不重排 import、不格式化全文件、不修改代码行为。
 

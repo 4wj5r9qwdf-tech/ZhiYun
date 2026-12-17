@@ -52,8 +52,9 @@ AI辅助工具：Codex（智能体）
 | `GET /rd/style-cut/catalog-options/{kind}`（`part`/`cutType`/`piece`） | 统一款式配置读取部件、裁剪类型或裁片选项 | `rd:style-cut-composition:list` | 返回所有状态；已有停用关系可回显，不可新建引用 |
 | `GET /rd/style-cut/cut-composition/style-categories` | 查询选款分类树 | `rd:style-cut-composition:list` + 款式分类范围 | 返回授权分类与默认分类类型状态 |
 | `GET /rd/style-cut/cut-composition/styles` | 查询可维护的款式/子款选择项 | `rd:style-cut-composition:list` + 款式分类范围 | 只返回启用单款；套装通过其子款分别维护；返回 creatorName、createTime、reviewerName、reviewTime，历史未知或未审核为空 |
-| `POST /rd/style-cut/cut-composition/{styleId}/review?revision=...&documentCode=...` | 直接审核草稿构成 | `rd:style-cut-composition:list/review` + 款式分类范围 | 锁定校验草稿、单号、修订和裁片；审核后不可直接修改或删除；已绑定流程时拒绝直接审核 |
-| `DELETE /rd/style-cut/cut-composition/{styleId}?revision=...&documentCode=...` | 删除草稿构成 | `rd:style-cut-composition:list/remove` + 款式分类范围 | 持锁核对单号、修订和草稿状态；外部外键出现时拒绝；完整业务引用校验待接入 |
+| `POST /rd/style-cut/cut-composition/{styleId}/review?revision=...&documentCode=...` | 直接审核草稿构成 | `rd:style-cut-composition:list/review` + 款式分类范围 | 锁定校验草稿、单号、修订和裁片；返回已审核构成与新修订；已绑定流程时拒绝直接审核 |
+| `POST /rd/style-cut/cut-composition/{styleId}/reverse-review?revision=...&documentCode=...` | 反审核已审核构成 | `rd:style-cut-composition:list` + `rd:style-cut-composition:reverse-review` + 款式分类范围 | 成功返回 `data.structure`，状态为草稿；存在引用时失败并返回 `data.references` |
+| `DELETE /rd/style-cut/cut-composition/{styleId}?revision=...&documentCode=...` | 删除草稿构成 | `rd:style-cut-composition:list/remove` + 款式分类范围 | 持锁核对单号、修订和草稿状态；存在工艺方案或生产单据实际引用时返回占用单号；未知外键继续保护删除 |
 | `GET /rd/style-cut/cut-composition/{styleId}` | 读取款式部件裁剪构成完整关系树 | `rd:style-cut-composition:list` + 款式分类范围 | 返回款式、部件、裁剪类型、分包组和裁片关系；无配置时返回空部件数组 |
 | `PUT /rd/style-cut/cut-composition/{styleId}` | 保存完整款式部件裁剪构成 | `rd:style-cut-composition:list` + 首次保存 `rd:style-cut-composition:add` / 已保存草稿 `rd:style-cut-composition:edit` + 款式分类范围 | 锁定款式后依据实际修订号区分新增和编辑，一次事务保存全部层级；允许增删、替换、排序；只推进一个修订号并记录完整前后审计快照 |
 
@@ -119,6 +120,12 @@ AI辅助工具：Codex（智能体）
 ```
 
 目录列表可选查询参数 `keyword`；省略、`null`、空串或纯空格均不筛选，非空字符串首尾去空格后同时匹配数字编码、助记码和名称。列表按排序值、名称和主键稳定排序。
+
+### 构成反审核与生产引用
+
+- 请求须带页面所见构成单号和修订。反审核成功后沿用单号和关系明细，状态回到草稿，修订递增，原审核人在操作审计中可追溯。当前构成存在审批流程绑定时拒绝直接反审核。
+- 占用返回 `data.references[]`，每条包含 `type`、`documentCode` 以及工艺方案的 `version`。工艺方案实际绑定部件或裁剪类型的草稿和发布版本均纳入检查。整衣及通用裁剪节点只保存构成背景信息时不产生占用。
+- 生产单据真正选用构成时，应在下游单据保存事务中向 `rd_style_cut_production_ref` 登记 `style_id`、`composition_revision`，并填写投产计划 `plan_id` 或分项单据 `work_id` 其中一项。数据库锁定并验证构成仍为该已审核修订，反审核时按登记关系显示生产单号。当前生产页面尚未提供选用构成入口，同款关联和试算不自动生成引用。
 
 ## 四、款式部件裁剪构成请求字段
 

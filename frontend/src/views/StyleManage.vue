@@ -1,49 +1,64 @@
 <!--
 文件用途：提供织云 ERP StyleManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
-功能目的：提供织云 ERP StyleManage的查询、编辑、状态展示和用户操作界面。
+文件版本：1.1.0
+功能目的：维护款式档案、可用颜色尺码、单款尺寸规格及附件。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
-实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
+实现方法：品牌引用统一档案，按当前可见款式筛选；尺寸表复用档案选择的尺码及已有私有附件，随档案事务保存并回显。
 关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
 依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：Codex（智能体）
+最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-07
-修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
-最近测试时间：2026-12-07
-测试人员：Codex（智能体）
-测试状态：前端生产构建通过
-测试范围与记录位置：Docs/项目记录/测试与验收清单.md
+最近修改时间：2026-12-16
+修改标记：单款档案尺寸规格
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：Docs/项目记录/测试与验收清单.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import { useSavedRowAfterModalClose } from '../composables/useSavedRowHighlight'
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
+import BrandSelect from '../components/BrandSelect.vue'
+import { useBrandOptions } from '../utils/brands'
+
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 款式主档使用公共列表与分类范围，供订单及样衣后续引用。 / Shared style catalog with employee taxonomy scope. */
 import '../assets/standard-list-fill.css'
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DefaultCategorySetup from '../components/DefaultCategorySetup.vue'
+import AvailableColorSummary from '../components/AvailableColorSummary.vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
+import StyleMeasurementEditor from '../components/StyleMeasurementEditor.vue'
 import TagSelect from '../components/TagSelect.vue'
 import StandardPicker from '../components/StandardPicker.vue'
 import { getTagOptions } from '../api/tag'
 import { foundationError, foundationRequest } from '../utils/foundation'
 import { can } from '../utils/perms'
+import { emptyStyleMeasurements, measurementKey, measurementPayload, measurementProblem, type MeasurementPoint, type StyleMeasurements } from '../utils/styleMeasurements'
 
+const { brandOptions, loadBrandOptions } = useBrandOptions()
+const listTable = ref<InstanceType<typeof FoundationTable>>()
 type Mode = 'single' | 'combined' | 'separate'
 type Member = { childId?: string; roleName: string; quantity?: number }
 type SpecPair = { colorId: string; sizeId: string }
 type SetSpecItem = { childId: string; colorId?: string; sizeId?: string }
 type SetSpec = { id?: string; draftKey?: string; colorName: string; sizeName: string; remark: string; items: SetSpecItem[] }
-type Configuration = { setSpecs: SetSpec[]; members: Member[]; colorIds: string[]; sizeIds: string[]; excludedPairs: SpecPair[] }
+type Configuration = { setSpecs: SetSpec[]; members: Member[]; colorIds: string[]; sizeIds: string[]; excludedPairs: SpecPair[]; measurements?: StyleMeasurements }
 type Reference = { value: string; label: string; disabled?: boolean }
 type SpecOptions = { colors: Reference[]; sizes: Reference[]; sizeGroups: (Reference & { sizeIds: string[] })[] }
-type StyleAttachment = { ossId?: string; category: string; fileName: string; file?: File; thumbnail?: string; isCover?: boolean; legacyCover?: boolean }
+type StyleAttachment = { ossId?: string; localKey?: string; category: string; fileName: string; file?: File; thumbnail?: string; isCover?: boolean; legacyCover?: boolean }
 const attachmentCategories = [
   { value: 'main_label', label: '主标' },
   { value: 'size_label', label: '尺码标' }, { value: 'wash_label', label: '洗标' },
@@ -51,12 +66,14 @@ const attachmentCategories = [
   { value: 'document', label: '文档附件' },
 ]
 type Form = Configuration & {
+  brandId?: string
+  measurements: StyleMeasurements
   attachments: StyleAttachment[]
   productionMode: Mode; sameHanger: boolean
   styleCode: string; name: string; customerId?: string; categoryId?: string
   tagIds: string[]; season: string; description: string; coverOssId?: string; remark: string
 }
-type Row = Form & { id: string; customerName?: string; categoryName: string; status: string; tags: TagOption[]; membersRestricted: boolean; creatorName?: string; updaterName?: string; createTime?: string; updateTime?: string }
+type Row = Form & { id: string; brandName?: string; customerName?: string; categoryName: string; status: string; tags: TagOption[]; membersRestricted: boolean; creatorName?: string; updaterName?: string; createTime?: string; updateTime?: string }
 type Category = { id: string; schemeId: string; schemeName: string; parentId?: string; name: string; selectable: boolean }
 type TreeNode = { value: string; title: string; selectable: boolean; children: TreeNode[] }
 type Customer = { value: string; label: string; disabled?: boolean }
@@ -89,11 +106,22 @@ const groupedTagFilters = computed(() => {
   return [...groups].map(([label, options]) => ({ label, options }))
 })
 const emptyForm = (): Form => ({
-  productionMode: 'single', sameHanger: false, attachments: [], members: [], setSpecs: [], colorIds: [], sizeIds: [], excludedPairs: [], tagIds: [], styleCode: '', name: '', season: '', description: '', remark: '' })
+  productionMode: 'single', sameHanger: false, attachments: [], members: [], setSpecs: [], colorIds: [], sizeIds: [], excludedPairs: [], measurements: emptyStyleMeasurements(), tagIds: [], styleCode: '', name: '', season: '', description: '', remark: '' })
 const rows = ref<Row[]>([])
 const listCovers = ref<Record<string, { ossId: string; url: string }>>({})
 const keyword = ref('')
 const status = ref<string>()
+const unassignedBrand = 'unassigned'
+const brandFilter = ref<string>()
+const brandFilterOptions = computed(() => {
+  // 停用品牌仍能查询历史款式。选项读取失败时，当前有权查看的款式也能提供已关联品牌名称。
+  const options = new Map(brandOptions.value.map(brand => [brand.value,
+    `${brand.code} · ${brand.label}${brand.status === '1' ? '（已停用）' : ''}`]))
+  for (const row of rows.value) {
+    if (row.brandId && row.brandName && !options.has(row.brandId)) options.set(row.brandId, row.brandName)
+  }
+  return [{ value: unassignedBrand, label: '未关联品牌' }, ...Array.from(options, ([value, label]) => ({ value, label }))]
+})
 const sidebarCollapsed = ref(false)
 const schemeFilter = ref<string>()
 const visibleSchemeId = ref<string>()
@@ -109,10 +137,35 @@ const loading = ref(false)
 const detailLoading = ref(false)
 const compositionRestricted = ref(false)
 const specOptions = ref<SpecOptions>({ colors: [], sizes: [], sizeGroups: [] })
+const colorDetails = ref<{ id: string; name: string; code: string; value: string; status: string }[]>([])
+
+/** 关联色值按 ID 匹配，历史缺失记录仍保留数量及原有标签。 */
+function styleColors(ids: string[]) {
+  return (ids || []).map(id => {
+    const color = colorDetails.value.find(item => item.id === String(id))
+    const reference = specOptions.value.colors.find(item => item.value === String(id))
+    return color || { id: String(id), name: reference?.label || String(id), value: '' }
+  })
+}
 const saving = ref(false)
 const show = ref(false)
+const saveFeedback = useSavedRowAfterModalClose(id => { void listTable.value?.highlightSavedRow?.(id) }, () => show.value)
 const editId = ref<string>()
 const form = ref<Form>(emptyForm())
+const existingBrandLabel = computed(() => {
+  const brandId = form.value.brandId
+  if (!brandId || brandOptions.value.some(option => option.value === brandId)) return undefined
+  return rows.value.find(row => row.id === editId.value && row.brandId === brandId)?.brandName
+})
+const measurementSizes = computed(() => form.value.sizeIds.map(id => ({
+  id, name: specOptions.value.sizes.find(size => size.value === id)?.label || id,
+})))
+const measurementIllustrations = computed(() => form.value.attachments.flatMap(item => {
+  // 只提供本表单即将提交的图片；已有私有文档也可作为示意图来源。
+  const key = item.localKey || item.ossId
+  return key && !item.legacyCover && /\.(png|jpe?g)$/i.test(item.fileName)
+    ? [{ value: key, label: item.fileName, thumbnail: item.thumbnail }] : []
+}))
 /** 界面分两步选择，仍沿用服务端既有生产方式字段。 */
 const styleKind = computed({
   get: () => form.value.productionMode === 'single' ? 'single' : 'set',
@@ -151,7 +204,9 @@ const previewUrls = new Set<string>()
 function imageUrl(blob: Blob) { const url = URL.createObjectURL(blob); previewUrls.add(url); return url }
 /** 为附件列表加载受权限保护的缩略图。 / Load authorized thumbnails for style attachments. */
 async function loadAttachmentThumbnails(styleId: string, items: StyleAttachment[]) {
-  await Promise.all(items.filter(item => item.category !== 'document' && item.ossId && !item.legacyCover).map(async item => {
+  // 款式文档中的图片也可以选择为测量示意图，沿用鉴权接口加载缩略图。
+  await Promise.all(items.filter(item => /\.(png|jpe?g)$/i.test(item.fileName)
+    && item.ossId && !item.legacyCover).map(async item => {
     try {
       const blob = await api.get(endpoint + '/' + styleId + '/attachments/' + item.ossId, { responseType: 'blob' }) as unknown as Blob
       item.thumbnail = imageUrl(blob)
@@ -177,6 +232,7 @@ const columns = [
   { key: 'setProduction', title: '生产方式', width: 120 },
   { key: 'categoryName', title: '款式分类', width: 125 },
   { key: 'customerName', title: '客户', width: 140 },
+  { key: 'brandName', title: '品牌', width: 130 },
   { key: 'season', title: '季节', width: 100 },
   { key: 'tags', title: '款式标签', width: 140 },
   { key: 'colors', title: '颜色', width: 120 },
@@ -241,10 +297,12 @@ async function previewListCover(row: Row) {
 }
 const filtered = computed(() => {
   const search = keyword.value.trim().toLocaleLowerCase()
+  const brand = brandFilter.value
   if (categoryScopeUnavailable.value) return []
   return rows.value.filter(row => (!defaultSchemeId.value || categories.value.some(category => category.id === row.categoryId && category.schemeId === defaultSchemeId.value)) && (!schemeFilter.value || categories.value.some(category => category.id === row.categoryId && category.schemeId === schemeFilter.value)) &&
     (!selectedCategoryIds.value || selectedCategoryIds.value.has(row.categoryId || '')) && (!seasonFilter.value || row.season === seasonFilter.value) && (!tagFilter.value || row.tagIds.includes(tagFilter.value)) && (!status.value || row.status === status.value) &&
-    [row.styleCode, row.name, row.customerName].some(value => value?.toLocaleLowerCase().includes(search)))
+    (!brand || (brand === unassignedBrand ? !row.brandId : row.brandId === brand)) &&
+    [row.styleCode, row.name, row.customerName, row.brandName].some(value => value?.toLocaleLowerCase().includes(search)))
 })
 const formCategoryTree = computed(() => {
   const scheme = defaultSchemeId.value ?? formSchemeId.value
@@ -366,6 +424,17 @@ async function load() {
     rows.value = catalog
     void loadListCovers(catalog)
     specOptions.value = references
+    // 颜色基础资料包含色值和停用状态，读取失败时仍展示已有名称与数量。
+    try {
+      const response: any = await api.get('/system/color/options')
+      if (response.code !== 200) throw new Error(response.msg || '读取颜色失败')
+      colorDetails.value = (response.data || []).map((color: any) => ({
+        id: String(color.id), name: color.name, code: color.code, value: color.color_value, status: String(color.status),
+      }))
+    } catch {
+      colorDetails.value = []
+      message.warning('颜色色值加载失败，请刷新页面重试')
+    }
     catalogTags.value = ((tagResponse as unknown as { data: { tagId: string; tagName: string; groupName: string }[] }).data || [])
       .map(tag => ({ value: tag.tagId, label: tag.tagName, groupName: tag.groupName }))
     categories.value = scope.rows.map(category => ({ ...category, id: String(category.id), schemeId: String(category.schemeId), parentId: category.parentId ? String(category.parentId) : undefined }))
@@ -402,7 +471,7 @@ function openAdd(previous?: Form) {
   editId.value = undefined
   selectedTagOptions.value = []
   compositionRestricted.value = false
-  form.value = previous ? { ...previous, attachments: [], members: [], setSpecs: [], styleCode: '', name: '', coverOssId: undefined } : emptyForm()
+  form.value = previous ? { ...previous, attachments: [], members: [], setSpecs: [], measurements: emptyStyleMeasurements(), styleCode: '', name: '', coverOssId: undefined } : emptyForm()
   // 用户定位到具体且可用的分类时，新建款式带出该分类；子款仍单独选择。
   if (!previous && !setDraft.value && categories.value.some(category => category.id === categoryFilter.value && category.selectable)) {
     form.value.categoryId = categoryFilter.value
@@ -440,8 +509,9 @@ async function openEdit(row: Row) {
   compositionRestricted.value = configuration.restricted
   editId.value = row.id
   form.value = { attachments: loadedAttachments, members: configuration.members, setSpecs: configuration.setSpecs || [], colorIds: configuration.colorIds, sizeIds: configuration.sizeIds,
-    excludedPairs: configuration.excludedPairs, productionMode: row.productionMode, sameHanger: row.sameHanger,
+    excludedPairs: configuration.excludedPairs, measurements: configuration.measurements || emptyStyleMeasurements(), productionMode: row.productionMode, sameHanger: row.sameHanger,
     tagIds: [...row.tagIds], styleCode: row.styleCode, name: row.name,
+    brandId: row.brandId || undefined,
     customerId: row.customerId || undefined, categoryId: row.categoryId, season: row.season,
     description: row.description, coverOssId: row.coverOssId || undefined, remark: row.remark }
   formSchemeId.value = categories.value.find(category => category.id === row.categoryId)?.schemeId ?? defaultSchemeId.value
@@ -638,16 +708,44 @@ function chooseAttachments(event: Event, category: string) {
     }
     if (form.value.attachments.length >= 100) { message.warning('最多添加100个附件'); break }
     const isCover = category === 'style_image' && !form.value.attachments.some(item => item.category === 'style_image' && item.isCover)
-    form.value.attachments.push({ category, fileName: file.name, file, isCover, thumbnail: category === 'document' ? undefined : imageUrl(file) })
+    form.value.attachments.push({ category, localKey: measurementKey(), fileName: file.name, file, isCover,
+      thumbnail: /\.(png|jpe?g)$/i.test(file.name) ? imageUrl(file) : undefined })
   }
+}
+
+function addMeasurementIllustration(point: MeasurementPoint, file: File) {
+  if (!/.(png|jpe?g)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
+    message.warning('请选择 PNG、JPG 图片，单张不超过 10 MB')
+    return
+  }
+  if (form.value.attachments.length >= 100) {
+    message.warning('最多添加100个附件')
+    return
+  }
+  // 与其他款式图片共用上传和关联事务。保存时用服务端文件 ID 替换本地引用。
+  const localKey = measurementKey()
+  form.value.attachments.push({ localKey, category: 'document', fileName: file.name, file, thumbnail: imageUrl(file) })
+  point.illustrationOssId = localKey
+}
+
+function previewMeasurementIllustration(key: string) {
+  const item = form.value.attachments.find(attachment => (attachment.localKey || attachment.ossId) === key)
+  if (item) void previewAttachment({ ...item, category: 'style_image' })
 }
 
 /** 主图属于图片列表；移除主图后选择下一张，避免留下指向已移除文件的引用。 */
 function setCover(selected: StyleAttachment) {
   for (const item of form.value.attachments) if (item.category === 'style_image') item.isCover = item === selected
 }
-function removeGalleryItem(index: number) {
+function removeStyleAttachment(index: number) {
   const [removed] = form.value.attachments.splice(index, 1)
+  // 移除本款附件时，表单内同时解除它作为尺寸示意图的引用。
+  const reference = removed?.localKey || removed?.ossId
+  if (reference) {
+    for (const point of form.value.measurements.points) {
+      if (point.illustrationOssId === reference) point.illustrationOssId = undefined
+    }
+  }
   if (removed?.isCover) {
     const next = form.value.attachments.find(item => item.category === 'style_image')
     if (next) next.isCover = true
@@ -716,6 +814,14 @@ async function save(andAdd = false) {
     return
   }
   const single = form.value.productionMode === 'single'
+  if (single) {
+    const problem = measurementProblem(form.value.measurements, form.value.sizeIds)
+    if (problem) {
+      goToStyleSection('measurements')
+      message.warning(problem)
+      return
+    }
+  }
   if (!single && (!form.value.members.length || form.value.members.some(member =>
     !member.childId || !member.roleName.trim() || !Number.isInteger(member.quantity) || Number(member.quantity) < 1))) {
     message.warning('请为套装选择子款，并填写子款类别和每套件数')
@@ -740,6 +846,7 @@ async function save(andAdd = false) {
     form.value.coverOssId = form.value.attachments.find(item => item.category === 'style_image' && item.isCover)?.ossId
     const payload: Record<string, any> = {
       ...form.value,
+      brandId: form.value.brandId || '',
       attachments: form.value.attachments.map(item => ({ ossId: item.ossId, category: item.category })),
       sameHanger: form.value.productionMode === 'combined' && form.value.sameHanger,
       members: single ? [] : form.value.members,
@@ -748,12 +855,21 @@ async function save(andAdd = false) {
     if (single) {
       payload.excludedPairs = form.value.excludedPairs.filter(pair =>
         form.value.colorIds.includes(pair.colorId) && form.value.sizeIds.includes(pair.sizeId))
+      const images = new Map(form.value.attachments.flatMap(item => {
+        const key = item.localKey || item.ossId
+        return key && item.ossId && /.(png|jpe?g)$/i.test(item.fileName) ? [[key, item.ossId] as const] : []
+      }))
+      const measurements = measurementPayload(form.value.measurements, form.value.sizeIds, new Set(images.keys()))
+      payload.measurements = { ...measurements, points: measurements.points.map(point => ({
+        ...point, illustrationOssId: point.illustrationOssId ? images.get(point.illustrationOssId) : undefined,
+      })) }
     } else {
       // 套装不接收单款颜色/尺码字段；省略它们以匹配服务端严格请求契约。
       // Set styles do not accept single-style specification fields; omit them to match the server contract.
       delete payload.colorIds
       delete payload.sizeIds
       delete payload.excludedPairs
+      delete payload.measurements
     }
     const savedId = await foundationRequest<string>(id ? 'put' : 'post', id ? endpoint + '/' + id : endpoint, payload)
     message.success('款式已保存')
@@ -763,9 +879,16 @@ async function save(andAdd = false) {
       void loadChildSpecs(selectedChildIds.value)
       return
     }
-    if (andAdd && !id) openAdd(form.value)
-    else { show.value = false; clearPreview() }
-    await load()
+    if (andAdd && !id) {
+      openAdd(form.value)
+      await load()
+    } else {
+      const refreshed = load()
+      saveFeedback.queueSavedRow(savedId ?? id, refreshed)
+      show.value = false
+      clearPreview()
+      await refreshed
+    }
   } catch (error) { message.error(foundationError(error)) }
   finally { saving.value = false }
 }
@@ -774,7 +897,7 @@ async function save(andAdd = false) {
 function confirmChange(row: Row, remove = false) {
   const next = row.status === '0' ? '1' : '0'
   const action = remove ? '删除' : next === '0' ? '启用' : '停用'
-  Modal.confirm({
+  const options = {
     title: action + '款式',
     content: '确认' + action + '“' + row.name + '（' + row.styleCode + '）”？',
     okText: '确认' + action, cancelText: '取消', okButtonProps: { danger: remove },
@@ -785,14 +908,21 @@ function confirmChange(row: Row, remove = false) {
         await load()
       } catch (error) { message.error(foundationError(error)); throw error }
     },
-  })
+  }
+  if (remove) {
+    Modal.confirm(options)
+    return
+  }
+  return confirmStatusChange(options)
 }
-onMounted(load)
+function refreshList() {
+  void loadBrandOptions()
+  return load()
+}
+onMounted(refreshList)
 let activatedOnce = false
 onActivated(() => {
-  if (activatedOnce) {
-    void load()
-  }
+  if (activatedOnce) void refreshList()
   activatedOnce = true
 })
 onBeforeUnmount(() => {
@@ -808,11 +938,12 @@ onBeforeUnmount(() => {
   <DefaultCategorySetup feature="style" :configured="categoryConfigured" :categories="categories" @saved="refreshDefaultCategory(true)" />
   <StandardListLayout v-model:collapsed="sidebarCollapsed">
     <template #filters>
-      <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" allow-clear placeholder="款号、款式或客户" style="width:300px" @press-enter="load" /></label>
+      <label class="zy-filter-field"><span>关键词</span><a-input v-model:value="keyword" allow-clear placeholder="款号、款式、客户或品牌" style="width:300px" @press-enter="refreshList" /></label>
       <label class="zy-filter-field"><span>状态</span><a-select v-model:value="status" allow-clear placeholder="全部状态" style="width:132px">
         <a-select-option value="0">启用</a-select-option>
         <a-select-option value="1">停用</a-select-option>
       </a-select></label>
+      <label class="zy-filter-field"><span>品牌</span><a-select v-model:value="brandFilter" :options="brandFilterOptions" allow-clear show-search option-filter-prop="label" placeholder="全部品牌" aria-label="筛选品牌" style="width:170px" /></label>
       <label class="zy-filter-field"><span>季节</span><a-select v-model:value="seasonFilter" :options="seasonFilterOptions" allow-clear show-search option-filter-prop="label" placeholder="全部季节" style="width:150px" /></label>
       <label class="zy-filter-field"><span>款式标签</span><a-select v-model:value="tagFilter" :options="groupedTagFilters" allow-clear show-search option-filter-prop="label" placeholder="全部款式标签" style="width:170px" /></label>
     </template>
@@ -824,18 +955,18 @@ onBeforeUnmount(() => {
       <a-empty v-else :description="categoryScopeUnavailable ? '配置的分类范围不可用，请检查系统参数或分类权限' : restricted ? '暂无可见分类，请联系管理员' : '尚未建立分类'" style="margin-top:36px" />
     </template>
     <a-alert v-if="restricted" type="info" show-icon message="当前仅显示您有权查看的分类和款式；如未找到资料，请联系管理员核对人员分类权限。" style="margin-bottom:12px" />
-    <FoundationTable page-toolbar storage-key="rd_style_list" :columns="columns" :rows="filtered" :loading="loading" :action-width="120">
+    <FoundationTable ref="listTable" page-toolbar storage-key="rd_style_list" :columns="columns" :rows="filtered" :loading="loading" :action-width="120">
       <template #actions>
         <a-tooltip :title="hasCategory ? '' : '请先建立可用分类，或联系管理员核对您的分类权限'">
           <span><a-button v-if="canAdd" type="primary" :disabled="loading || !hasCategory" @click="openAdd()"><template #icon><PlusOutlined /></template>新增</a-button></span>
         </a-tooltip>
-        <a-button type="primary" :loading="loading" @click="load"><template #icon><SearchOutlined /></template>查询</a-button>
-        <a-button @click="keyword=''; status=undefined; tagFilter=undefined; seasonFilter=undefined; resetStyleTree(); load()">重置</a-button>
+        <a-button type="primary" :loading="loading" @click="refreshList"><template #icon><SearchOutlined /></template>查询</a-button>
+        <a-button @click="keyword=''; status=undefined; tagFilter=undefined; seasonFilter=undefined; brandFilter=undefined; resetStyleTree(); refreshList()">重置</a-button>
 
         <a-typography-text v-if="restricted" type="secondary">仅展示您有权查看的款式分类及资料</a-typography-text>
       </template>
       <template #cell="{ column, row }">
-        <a-switch v-if="column.key==='status'" :checked="row.status==='0'" :disabled="!canEdit" checked-children="启用" un-checked-children="停用" @change="confirmChange(row)" />
+        <StandardStatusAction v-if="column.key==='status'" :checked="row.status==='0'" :disabled="!canEdit" :change-status="() => confirmChange(row)" />
         <button v-else-if="column.key==='cover' && listCovers[row.id]" type="button" class="list-cover" title="预览款式主图" @click="previewListCover(row)"><img :src="listCovers[row.id].url" alt="款式主图" /></button>
         <span v-else-if="column.key==='cover'" class="list-cover-empty">暂无图片</span>
         <template v-else-if="column.key==='productionMode'">{{ row.productionMode === 'single' ? '单款' : '套装' }}</template>
@@ -846,11 +977,12 @@ onBeforeUnmount(() => {
           <button type="button" class="style-associated-trigger">{{ row.tags.length }} 个标签</button>
         </a-popover>
         <template v-else-if="column.key==='tags'">—</template>
-        <a-popover v-else-if="(column.key==='colors' || column.key==='sizes') && row.productionMode === 'single'" :title="column.key==='colors' ? '款式颜色' : '款式尺码'" :trigger="['hover', 'focus', 'click']">
-          <template #content><div class="style-associated-detail"><a-tag v-for="label in specLabels(column.key === 'colors' ? row.colorIds : row.sizeIds, column.key === 'colors' ? specOptions.colors : specOptions.sizes)" :key="label">{{ label }}</a-tag></div></template>
-          <button type="button" class="style-associated-trigger">{{ (column.key === 'colors' ? row.colorIds : row.sizeIds)?.length || 0 }} {{ column.key==='colors' ? '个颜色' : '个尺码' }}</button>
+        <AvailableColorSummary v-else-if="column.key==='colors' && row.productionMode === 'single'" :colors="styleColors(row.colorIds)" />
+        <a-popover v-else-if="column.key==='sizes' && row.productionMode === 'single'" title="款式尺码" :trigger="['hover', 'focus', 'click']">
+          <template #content><div class="style-associated-detail"><a-tag v-for="label in specLabels(row.sizeIds, specOptions.sizes)" :key="label">{{ label }}</a-tag></div></template>
+          <button type="button" class="style-associated-trigger">{{ row.sizeIds?.length || 0 }} 个尺码</button>
         </a-popover>
-        <span v-else-if="column.key==='colors' || column.key==='sizes'">{{ row.productionMode === 'single' ? '—' : '见子款' }}</span>
+        <span v-else-if="column.key==='colors' || column.key==='sizes'">见子款</span>
         <a-popover v-else-if="column.key==='composition' && row.productionMode !== 'single'" title="套装组成" :trigger="['hover', 'focus', 'click']">
           <template #content>
             <div v-for="member in row.members" :key="member.childId" class="composition-detail">
@@ -902,7 +1034,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </a-modal>
-  <a-modal wrap-class-name="style-editor-modal" :open="show" :title="setDraft ? (editId ? '编辑子款' : '新建子款') : editId ? (canEdit ? '编辑款式' : '查看款式') : '新增款式'" :width="1120" :mask-closable="false" :closable="!saving" @cancel="close">
+  <a-modal wrap-class-name="style-editor-modal" :open="show" :after-close="saveFeedback.highlightAfterClose" :title="setDraft ? (editId ? '编辑子款' : '新建子款') : editId ? (canEdit ? '编辑款式' : '查看款式') : '新增款式'" :width="1120" :mask-closable="false" :closable="!saving" @cancel="close">
     <div class="style-editor-layout">
       <aside class="style-editor-nav">
         <div class="style-nav-intro"><span>款式档案</span><strong>{{ setDraft ? '维护子款资料' : editId ? '维护款式档案' : '创建款式档案' }}</strong><p>从款式类型开始，按需完善规格和附件。</p></div>
@@ -910,8 +1042,9 @@ onBeforeUnmount(() => {
           <a href="#style-form-kind" @click.prevent="goToStyleSection('kind')"><b>01</b><span>款式类型<small>单款与套装</small></span></a>
           <a href="#style-form-basic" @click.prevent="goToStyleSection('basic')"><b>02</b><span>基础资料<small>款号、分类与标签</small></span></a>
           <a href="#style-form-spec" @click.prevent="goToStyleSection('spec')"><b>03</b><span>{{ styleKind === 'single' ? '可用规格' : '套装组成' }}<small>{{ styleKind === 'single' ? '颜色与尺码' : '子款及生产要求' }}</small></span></a>
+          <a v-if="styleKind === 'single'" href="#style-form-measurements" @click.prevent="goToStyleSection('measurements')"><b>04</b><span>尺寸规格<small>各尺码标准尺寸与公差</small></span></a>
           <a v-if="styleKind === 'set'" href="#style-form-set-spec" @click.prevent="goToStyleSection('set-spec')"><b>04</b><span>套装规格<small>配色与尺码搭配</small></span></a>
-          <a href="#style-form-extra" @click.prevent="goToStyleSection('extra')"><b>{{ styleKind === 'set' ? '05' : '04' }}</b><span>说明与附件<small>款式图片、标识与文档</small></span></a>
+          <a href="#style-form-extra" @click.prevent="goToStyleSection('extra')"><b>05</b><span>说明与附件<small>款式图片、标识与文档</small></span></a>
         </nav>
         <div class="style-nav-footer">带 <span>*</span> 的项目为必填项</div>
       </aside>
@@ -919,7 +1052,7 @@ onBeforeUnmount(() => {
     <a-alert v-if="setDraft" show-icon type="info" class="editor-tip"
       :message="editId ? '保存会更新此子款的共用档案，随后返回套装草稿。' : '子款会先保存为独立档案并带回套装草稿，套装组成在套装保存后生效。'" />
     <a-alert v-if="compositionRestricted" show-icon type="warning" message="部分子款不在您的分类可见范围内，当前档案仅供查看。" />
-    <a-form class="style-editor" layout="vertical" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit)">
+    <a-form class="style-editor" layout="vertical" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit)" v-business-form-keyboard="{ enabled: show && !editId && !saving && !detailLoading && !compositionRestricted && canAdd, submit: () => save() }"><StandardFormKeyboardHint v-if="show && !editId && !saving && !detailLoading && !compositionRestricted && canAdd" action="保存" />
       <section id="style-form-kind" class="form-section">
       <div class="section-heading"><div><strong>款式类型</strong><p>先选择单款或套装，套装再选择生产方式。</p></div></div>
       <a-form-item class="style-kind-field" label="款式类型" required>
@@ -948,6 +1081,8 @@ onBeforeUnmount(() => {
       <div class="style-fields">
         <a-form-item label="款号" required><a-input v-model:value="form.styleCode" :maxlength="60" placeholder="请输入款号" /></a-form-item>
         <a-form-item label="款式名称" required><a-input v-model:value="form.name" :maxlength="120" /></a-form-item>
+        <a-form-item label="品牌"><BrandSelect :value="form.brandId" :options="brandOptions" :snapshot-label="existingBrandLabel"
+          @update:value="value => form.brandId = typeof value === 'string' ? value : undefined" /></a-form-item>
         <a-form-item label="客户"><a-select v-model:value="form.customerId" :options="customerOptions" show-search option-filter-prop="label" allow-clear placeholder="自主研发可留空" /></a-form-item>
         <a-form-item label="分类类型">
           <a-select :value="defaultSchemeId ?? formSchemeId" :options="scopedSchemeOptions" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit) || !!defaultSchemeId || categoryScopeUnavailable" allow-clear show-search option-filter-prop="label" placeholder="全部授权分类类型" @change="changeFormScheme" />
@@ -962,16 +1097,16 @@ onBeforeUnmount(() => {
       </a-form-item>
       </section>
       <a-alert v-if="changingStyleKind" class="editor-tip" show-icon type="warning"
-        :message="form.productionMode === 'single' ? '保存后将解除原套装的子款关联，子款档案会保留。' : '保存后将清除原单款的颜色尺码设置。'" />
+        :message="form.productionMode === 'single' ? '保存后将解除原套装的子款关联，子款档案会保留。' : '保存后将清除原单款的颜色尺码和尺寸规格。'" />
       <template v-if="form.productionMode === 'single'">
         <section id="style-form-spec" class="form-section"><div class="section-heading"><div><strong>可用规格</strong><p>可先保存款式，之后再补充颜色和尺码。</p></div></div>
         <div class="spec-grid">
           <a-form-item class="spec-panel" label="可用颜色">
-            <div class="selection-field"><a-button v-if="!compositionRestricted && (!editId || canEdit)" @click="colorPickerOpen = true">选择颜色</a-button><span v-if="!form.colorIds.length">尚未选择</span><a-tag v-for="id in form.colorIds" :key="id" :closable="!compositionRestricted && (!editId || canEdit)" @close.prevent="removeSpec('color', id)">{{ chosenLabels([id], specOptions.colors)[0] }}</a-tag></div>
+            <div class="selection-field"><a-button v-if="!compositionRestricted && (!editId || canEdit)" data-form-entry @click="colorPickerOpen = true">选择颜色</a-button><span v-if="!form.colorIds.length">尚未选择</span><a-tag v-for="id in form.colorIds" :key="id" :closable="!compositionRestricted && (!editId || canEdit)" @close.prevent="removeSpec('color', id)">{{ chosenLabels([id], specOptions.colors)[0] }}</a-tag></div>
           </a-form-item>
           <a-form-item class="spec-panel" label="可用尺码">
             <div class="selection-field">
-              <a-button v-if="!compositionRestricted && (!editId || canEdit)" @click="sizePickerOpen = true">选择尺码</a-button>
+              <a-button v-if="!compositionRestricted && (!editId || canEdit)" data-form-entry @click="sizePickerOpen = true">选择尺码</a-button>
               <a-select v-if="!compositionRestricted && (!editId || canEdit)" :value="undefined" :options="availableSizeGroups" show-search option-filter-prop="label"
                 aria-label="按尺码组带入" placeholder="按尺码组带入" not-found-content="暂无含启用尺码的尺码组"
                 class="size-group-select" @change="applySizeGroup" />
@@ -992,6 +1127,12 @@ onBeforeUnmount(() => {
             </a-form-item>
           </a-collapse-panel>
         </a-collapse>
+        </section>
+        <section id="style-form-measurements" class="form-section">
+          <div class="section-heading"><div><strong>尺寸规格</strong><p>按可用尺码填写标准尺寸。移除尺码后，该尺码的尺寸数据会在保存时一并移除。</p></div></div>
+          <StyleMeasurementEditor :document="form.measurements" :sizes="measurementSizes" :illustrations="measurementIllustrations"
+            :readonly="saving || detailLoading || compositionRestricted || (!!editId && !canEdit)"
+            @upload="addMeasurementIllustration" @preview="previewMeasurementIllustration" />
         </section>
       </template>
       <template v-else>
@@ -1079,7 +1220,7 @@ onBeforeUnmount(() => {
           <div v-for="(item, index) in form.attachments" v-show="item.category === 'style_image'" :key="index" class="gallery-item">
             <button type="button" class="gallery-image" @click="previewAttachment(item)"><img v-if="item.thumbnail" :src="item.thumbnail" :alt="item.fileName" /><span v-else>点击预览</span></button>
             <div class="gallery-caption" :title="item.fileName">{{ item.fileName }}</div>
-            <div class="gallery-actions"><a-tag v-if="item.isCover" color="blue">主图</a-tag><a v-else-if="!compositionRestricted && (!editId || canEdit)" @click="setCover(item)">设为主图</a><a v-if="!compositionRestricted && (!editId || canEdit)" class="gallery-remove" @click="removeGalleryItem(index)">移除</a></div>
+            <div class="gallery-actions"><a-tag v-if="item.isCover" color="blue">主图</a-tag><a v-else-if="!compositionRestricted && (!editId || canEdit)" @click="setCover(item)">设为主图</a><a v-if="!compositionRestricted && (!editId || canEdit)" class="gallery-remove" @click="removeStyleAttachment(index)">移除</a></div>
           </div>
           <span v-if="!form.attachments.some(item => item.category === 'style_image')" class="attachment-empty">尚未添加款式图片</span>
         </div>
@@ -1096,7 +1237,7 @@ onBeforeUnmount(() => {
           <div v-for="(item, index) in form.attachments" v-show="item.category === category.value" :key="index" class="attachment-item">
             <img v-if="item.thumbnail" :src="item.thumbnail" class="attachment-thumbnail" alt="点击预览" @click="previewAttachment(item)" />
             <a @click="previewAttachment(item)">{{ item.fileName }}</a>
-            <a-button v-if="!compositionRestricted && (!editId || canEdit)" type="link" danger size="small" @click="form.attachments.splice(index, 1)">移除</a-button>
+            <a-button v-if="!compositionRestricted && (!editId || canEdit)" type="link" danger size="small" @click="removeStyleAttachment(index)">移除</a-button>
           </div>
           <span v-if="!form.attachments.some(item => item.category === category.value)" class="attachment-empty">尚未添加</span>
         </div>
@@ -1114,8 +1255,8 @@ onBeforeUnmount(() => {
       <a-button v-if="!editId && canAdd && !setDraft" type="primary" ghost :loading="saving" @click="save(true)">保存并新增</a-button>
     </template>
   </a-modal>
-  <StandardPicker v-model:open="colorPickerOpen" v-model="form.colorIds" title="选择可用颜色" :tree="[]" :items="colorPickerItems" hide-tree multiple allow-empty search-placeholder="搜索颜色名称或编码" />
-  <StandardPicker v-model:open="sizePickerOpen" v-model="form.sizeIds" title="选择可用尺码" :tree="[]" :items="sizePickerItems" hide-tree multiple allow-empty search-placeholder="搜索尺码名称或编码">
+  <StandardPicker v-model:open="colorPickerOpen" v-model="form.colorIds" title="选择可用颜色" :tree="[]" :items="colorPickerItems" :width="'min(760px, calc(100vw - 32px))'" hide-tree multiple allow-empty row-select show-selected-filter dim-disabled-rows search-placeholder="搜索颜色名称或编码" />
+  <StandardPicker v-model:open="sizePickerOpen" v-model="form.sizeIds" title="选择可用尺码" :tree="[]" :items="sizePickerItems" :width="'min(760px, calc(100vw - 32px))'" hide-tree multiple allow-empty row-select show-selected-filter dim-disabled-rows search-placeholder="搜索尺码名称或编码">
     <template #filters="{ addSelected }"><a-select :value="undefined" :options="availableSizeGroups" show-search option-filter-prop="label" placeholder="选择尺码组，带入组内启用尺码" not-found-content="暂无含启用尺码的尺码组" style="width:100%" @change="value => addSelected(availableSizeGroups.find(group => group.value === value)?.sizeIds || [])" /></template>
   </StandardPicker>
   <a-modal :open="!!attachmentPreview" title="图片预览" :footer="null" @cancel="closeAttachmentPreview">

@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP NoticeManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP NoticeManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,17 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 /** 维护框架通知公告。 / Maintain framework notices and announcements. */
 import { onMounted, reactive, ref } from 'vue'
 import message from 'ant-design-vue/es/message'
@@ -35,7 +38,7 @@ async function load(){loading.value=true;try{const r:any=await api.get('/system/
 /** 读取详情后编辑公告。 / Load a notice before editing. */
 async function edit(row?:any){Object.assign(form,{noticeId:'',noticeTitle:'',noticeType:'1',noticeContent:'',status:'0',remark:''});if(row){if(!can('system:notice:query'))return message.warning('当前账号没有查看公告详情的权限');try{const r:any=await api.get('/system/notice/'+row.id);if(r.code!==200)throw Error(r.msg);Object.assign(form,r.data,{noticeId:String(r.data.noticeId)})}catch(e:any){message.error(e.message||'读取失败');return}}opened.value=true}
 /** 保存公告，新增时由框架发送公告通知。 / Save through the framework, which broadcasts newly added notices. */
-async function save(){if(!form.noticeTitle.trim()){message.warning('请输入标题');return}saving.value=true;try{const body={...form,noticeTitle:form.noticeTitle.trim(),noticeId:form.noticeId||undefined};const r:any=form.noticeId?await api.put('/system/notice',body):await api.post('/system/notice',body);if(r.code!==200)throw Error(r.msg);opened.value=false;message.success('保存成功');await load()}catch(e:any){message.error(e?.response?.data?.msg||e.message||'保存失败')}finally{saving.value=false}}
+async function save(){if(saving.value)return;if(!form.noticeTitle.trim()){message.warning('请输入标题');return}saving.value=true;try{const body={...form,noticeTitle:form.noticeTitle.trim(),noticeId:form.noticeId||undefined};const r:any=form.noticeId?await api.put('/system/notice',body):await api.post('/system/notice',body);if(r.code!==200)throw Error(r.msg);opened.value=false;message.success('保存成功');await load()}catch(e:any){message.error(e?.response?.data?.msg||e.message||'保存失败')}finally{saving.value=false}}
 /** 删除选择的公告。 / Delete the selected announcement. */
 function remove(row:any){Modal.confirm({title:'删除公告',content:`确认删除“${row.noticeTitle}”吗？`,okText:'删除',cancelText:'取消',async onOk(){const r:any=await api.delete('/system/notice/'+row.id);if(r.code!==200){message.error(r.msg||'删除失败');return}await load()}})}
 onMounted(load)
@@ -82,7 +85,7 @@ onMounted(load)
     @ok="save"
     @cancel="opened=false"
   >
-    <a-form layout="vertical">
+    <a-form layout="vertical" v-business-form-keyboard="{ enabled: opened && !form.noticeId && !saving && can('system:notice:add'), submit: save }"><StandardFormKeyboardHint v-if="opened && !form.noticeId && !saving && can('system:notice:add')" action="保存" />
       <a-alert
         v-if="!form.noticeId"
         type="info"

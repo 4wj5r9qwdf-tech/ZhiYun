@@ -36,7 +36,7 @@ async function run(deleting=false){if(saving.value)return;saving.value=true;succ
 function confirmDelete(){Modal.confirm({title:`删除选中的${props.rows.length}条档案？`,content:props.rows.map(r=>r.name).join('、'),okText:'确认删除',cancelText:'取消',okButtonProps:{danger:true},onOk:()=>run(true)})}
 </script>
 <template>
-  <a-button v-if="rows.length&&canEdit" :disabled="saving" @click="open=true">批量启停</a-button><a-button v-if="rows.length&&canRemove" danger :disabled="saving" @click="confirmDelete">批量删除</a-button>
+  <a-button v-if="rows.length&&canEdit" :disabled="saving" :loading="open" @click="open=true">批量启停</a-button><a-button v-if="rows.length&&canRemove" danger :disabled="saving" @click="confirmDelete">批量删除</a-button>
   <a-modal v-model:open="open" title="批量启停" :mask-closable="false" :keyboard="false" :closable="!saving" :confirm-loading="saving" :cancel-button-props="{disabled:saving}" @ok="run(false)"><p>将选中的 {{ rows.length }} 条记录调整为目标状态；相同状态跳过。停用按下级优先、启用按上级优先处理。</p><a-select v-model:value="target" :options="[{value:'0',label:'启用'},{value:'1',label:'停用'}]" style="width:100%" /></a-modal>
   <BatchResultModal v-model:open="resultOpen" :title="`${resultTitle}（跳过 ${skipped} 条）`" :succeeded="succeeded" :failures="failures" />
 </template>

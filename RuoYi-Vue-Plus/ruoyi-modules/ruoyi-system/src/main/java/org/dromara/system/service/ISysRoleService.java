@@ -1,3 +1,16 @@
+/*
+ * 文件用途：定义角色查询、基础资料、数据范围和菜单权限服务契约。
+ * 文件版本：1.0.0
+ * 功能目的：让角色基础编辑、组织范围及菜单授权分别维护，避免互相覆盖。
+ * 设计思路：保留 RuoYi 原有服务接口及作者声明；明确范围读写的事务与校验责任。
+ * 实现方法：由控制器校验权限、并发快照并持有角色行锁后调用范围保存方法。
+ * 关键约束：范围服务不修改菜单授权；原有数据权限规则不在此改变。
+ * 依赖与引用：SysRoleServiceImpl；SysRoleController；Docs/API/角色管理API.md
+ * 初始开发人员：上游原作者，见下方原声明；初始开发时间：待追溯；当前责任人：JY
+ * 最近修改人员：JY；AI辅助工具：Codex；最近修改时间：2026-12-09
+ * 修改标记：ZY-ERP-20261209-角色数据范围保存
+ * 最近测试时间：2026-12-09；测试人员：JY；AI辅助工具：Codex；测试状态：后端回归及隔离接口实测通过
+ */
 package org.dromara.system.service;
 
 import org.dromara.common.core.domain.PageResult;
@@ -150,8 +163,14 @@ public interface ISysRoleService {
      */
     int updateRoleBaseInfo(SysRoleBo bo);
 
+    /** 查询角色实际保存的全部组织 ID，不按树的父子勾选规则裁剪。 */
+    List<Long> selectRoleOrgIds(Long roleId);
+
+    /** 仅更新数据范围和自定义组织关联；调用方需持有角色锁并完成权限校验。 */
+    void updateRoleDataScope(Long roleId, SysRoleBo.ScopeChange change);
+
     /**
-     * 修改角色权限信息（菜单权限 + 数据权限）。
+     * 修改角色菜单权限，不修改数据范围。
      *
      * @param bo 角色权限参数
      * @return 影响行数

@@ -1,9 +1,9 @@
 <!--
 文件用途：提供织云 ERP SystemMonitor的查询、编辑、状态展示和用户操作界面。
-文件版本：1.1.0
+文件版本：1.1.1
 功能目的：提供织云 ERP SystemMonitor的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
-实现方法：加载系统记录和业务参数，按当前状态驱动表单和弹窗；建筑默认分类类型独立读取和保存。
+实现方法：按路由加载对应的操作或登录日志及其筛选；加载系统记录和业务参数，按当前状态驱动表单和弹窗。
 关键约束：按钮可见性不是授权；业务校验仍由服务端执行。
 依赖与引用：Docs/规范/前端规范.md；Docs/API/API文档.md；Docs/项目记录/功能实现状态.md
 初始开发人员：JY（织云项目自研内容）
@@ -11,32 +11,32 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-07
-修改标记：ZY-ERP-20261207-复用默认分类类型首次设置及会话暂缓
-最近测试时间：2026-12-07
+最近修改时间：2026-12-15
+修改标记：ZY-ERP-20261215-生产业务关联设置，业务参数接入 ProductionBusinessLinks.vue
+修改标记：ZY-ERP-20261214-系统日志独立显示操作记录
+最近测试时间：2026-12-15
 测试人员：Codex（智能体）
-测试状态：前端生产构建通过
+测试状态：本轮验证见验收清单
 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
 import { precisionKey, precisionLabels, readPrecision, displayDecimal } from "../utils/decimalDisplay"
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, toRef, watch } from 'vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import { SearchOutlined } from '@ant-design/icons-vue'
 import api from '../api'
-import { can, canEnter } from '../utils/perms'
+import { can } from '../utils/perms'
 import { defaultCategorySetupRevision } from '../utils/defaultCategorySetup'
+import ProductionBusinessLinks from '../components/ProductionBusinessLinks.vue'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import '../assets/standard-list-fill.css'
 
 const props = defineProps<{ kind: string }>()
-const categories = [
-  { key: 'operlog', label: '操作日志', permission: 'monitor:operlog:list' },
-  { key: 'loginInfo', label: '登录日志', permission: 'monitor:logininfo:list' },
-].filter(item => canEnter(item.permission))
-const category = ref(categories[0]?.key ?? '')
-const kind = computed(() => props.kind === 'logs' ? category.value : props.kind)
+// 日志类别由独立路由决定，筛选、导出与批量操作均使用对应页面的类别。
+const kind = toRef(props, 'kind')
 const fields: Record<string, Record<string, string>> = {
   "menu-directory": {"menuName": "菜单名称", "menuType": "类型", "parentName": "上级菜单", "path": "路由地址", "component": "组件路径", "perms": "权限标识", "status": "状态"},
   "cache-overview": {"metric": "指标", "value": "值"},
@@ -100,7 +100,7 @@ async function uploadFiles(event: Event) {
     fileBusy.value = false
   }
 }
-const isLogs = computed(() => ['logs', 'operlog', 'loginInfo'].includes(props.kind))
+const isLogs = computed(() => ['operlog', 'loginInfo'].includes(kind.value))
 const account = ref('')
 const ipAddress = ref('')
 const dictionaryName = ref('')
@@ -221,6 +221,66 @@ const savedComponentCodeRule = ref({ ...componentCodeRule.value })
 const componentCodeEditing = ref(false)
 const componentCodeSaving = ref(false)
 const componentCodeLoaded = ref(false)
+type ProductionCodeRule = { enabled: boolean; prefix: string; digits: number; start: number }
+type ProductionCodeParameter = {
+  kind: 'stage' | 'operation' | 'brand'
+  name: string
+  draft: ProductionCodeRule | null
+  saved: ProductionCodeRule | null
+  editing: boolean
+  saving: boolean
+  error: string
+}
+const productionCodeParameters = reactive<ProductionCodeParameter[]>([
+  { kind: 'stage', name: '工段', draft: null, saved: null, editing: false, saving: false, error: '' },
+  { kind: 'operation', name: '工序', draft: null, saved: null, editing: false, saving: false, error: '' },
+  { kind: 'brand', name: '品牌', draft: null, saved: null, editing: false, saving: false, error: '' },
+])
+
+function catalogCodeRuleUrl(kind: ProductionCodeParameter['kind']) {
+  return kind === 'brand' ? '/order/brands/code-rule' : '/production/catalog/' + kind + '/code-rule'
+}
+
+/** 各编码规则独立加载。读取失败时保留提示，避免使用前端默认值覆盖已生效规则。 */
+async function loadProductionCodeParameters(request: number) {
+  await Promise.all(productionCodeParameters.map(async parameter => {
+    if (parameter.editing || parameter.saving) return
+    try {
+      const response: any = await api.get(catalogCodeRuleUrl(parameter.kind))
+      if (request !== requestId || parameter.editing) return
+      if (response.code !== 200 || !response.data) throw new Error(response.msg || '读取规则失败')
+      parameter.saved = { ...response.data }
+      parameter.draft = { ...response.data }
+      parameter.error = ''
+    } catch (error: any) {
+      if (request !== requestId || parameter.editing) return
+      parameter.error = error?.response?.data?.msg || error.message || '读取规则失败'
+    }
+  }))
+}
+
+async function saveProductionCodeParameter(parameter: ProductionCodeParameter) {
+  const draft = parameter.draft
+  if (!draft || parameter.saving) return
+  if (!/^[A-Za-z0-9_.-]{0,10}$/.test(draft.prefix) ||
+      !Number.isInteger(draft.digits) || draft.digits < 1 || draft.digits > 10 ||
+      !Number.isInteger(draft.start) || draft.start < 1 || draft.start > 9999999999) {
+    message.warning('请检查前缀、序号位数和起始号')
+    return
+  }
+  parameter.saving = true
+  try {
+    const response: any = await api.post(catalogCodeRuleUrl(parameter.kind), draft)
+    if (response.code !== 200) throw new Error(response.msg || '保存规则失败')
+    parameter.saved = { ...draft }
+    parameter.editing = false
+    message.success(parameter.name + '自动编码规则已保存')
+  } catch (error: any) {
+    message.error(error?.response?.data?.msg || error.message || '保存规则失败')
+  } finally {
+    parameter.saving = false
+  }
+}
 const regionCodeRule = ref({ enabled: true, prefix: '', digits: 2, start: 1 })
 const savedRegionCodeRule = ref({ ...regionCodeRule.value })
 const regionCodeEditing = ref(false), regionCodeSaving = ref(false), regionCodeLoaded = ref(false)
@@ -811,7 +871,7 @@ async function load() {
       syncCodeRules(records as Record<string, any>[])
       // 业务参数列表可能分页，独立读取规则以免误显示默认值并覆盖已保存的配置。
       if (parameterView.value === 'business') {
-        await loadDefaultCategoryParameters(currentRequest)
+        await Promise.all([loadDefaultCategoryParameters(currentRequest), loadProductionCodeParameters(currentRequest)])
         if (currentRequest !== requestId) return
       }
       if (parameterView.value === 'business' && !componentCodeEditing.value) {
@@ -1088,7 +1148,7 @@ async function saveClient() {
 }
 function changeClientStatus(row: Record<string, any>) {
   const status = String(row.status) === '0' ? '1' : '0'
-  Modal.confirm({ title: status === '0' ? '启用客户端' : '停用客户端', content: `确认${status === '0' ? '启用' : '停用'}客户端“${row.clientKey}”吗？`, okText: '确认', cancelText: '取消', async onOk() {
+  return confirmStatusChange({ title: status === '0' ? '启用客户端' : '停用客户端', content: `确认${status === '0' ? '启用' : '停用'}客户端“${row.clientKey}”吗？`, okText: '确认', cancelText: '取消', async onOk() {
     const result: any = await api.put('/system/client/changeStatus', { clientId: row.clientId, status })
     if (result.code !== 200) throw new Error(result.msg || '修改客户端状态失败')
     message.success('客户端状态已更新')
@@ -1173,9 +1233,6 @@ watch(defaultCategorySetupRevision, () => {
       <label v-else-if="kind==='parameters' && parameterView==='framework'" class="zy-filter-field"><span>参数键</span><a-input v-model:value="recordKeyword" allow-clear placeholder="输入参数键" style="width:260px" @press-enter="load" /></label>
       <template v-else>
       <div class="head-filters">
-      <a-radio-group v-if="props.kind === 'logs'" v-model:value="category">
-        <a-radio-button v-for="item in categories" :key="item.key" :value="item.key">{{ item.label }}</a-radio-button>
-      </a-radio-group>
       <label class="zy-filter-field"><span>{{ kind === 'operlog' ? '操作人' : '登录账号' }}</span><a-input v-model:value="account" allow-clear :placeholder="kind === 'operlog' ? '搜索操作人' : '搜索登录账号'"
         style="width: 200px" @press-enter="search">
         <template #prefix><SearchOutlined class="search-icon" /></template>
@@ -1237,6 +1294,12 @@ watch(defaultCategorySetupRevision, () => {
     <section v-if="kind === 'parameters' && parameterView === 'business'" class="settings-page" :aria-busy="loading">
       <a-alert type="info" show-icon message="基础资料自动编码说明" description="按资料类别和前缀分别递增，已使用的序号不因删除或修改而回收。新前缀从起始号开始，切回旧前缀接续历史流水；手工填写的编码也计入历史。序号位数用于补零，超过位数后自然增长。分类和仓库布局按上级范围分别计数。" />
       <div class="settings-section-title">业务规则</div>
+      <a-card class="setting-card" :bordered="false">
+        <div class="setting-heading">
+          <div><h3>生产业务关联设置</h3><p>集中维护松布、拉布、实裁等业务对应的工序和默认项，与研发中的工序资料同步。</p></div>
+          <ProductionBusinessLinks />
+        </div>
+      </a-card>
       <a-card class="setting-card" :bordered="false">
         <div class="setting-heading"><div><h3>数字显示精度</h3><p>数量跟随计量单位。下列位数控制只读显示，编辑与结算使用原值。</p></div></div>
         <div class="setting-controls"><a-form-item v-for="(label,key) in precisionLabels" :key="key" :label="label">
@@ -1306,6 +1369,29 @@ watch(defaultCategorySetupRevision, () => {
           <div class="setting-example">规则示例：<strong>{{ pieceCodeRule.prefix }}{{ String(pieceCodeRule.start).padStart(pieceCodeRule.digits, '0') }}</strong></div>
         </div>
         <div class="setting-footer"><span>示例不代表下一个可用编号；关闭后须手动输入。</span><a-space v-if="can('system:config:edit')"><a-button v-if="pieceCodeEditing" @click="pieceCodeRule={...savedPieceCodeRule};pieceCodeEditing=false">取消</a-button><a-button v-if="pieceCodeEditing" type="primary" :loading="pieceCodeSaving" @click="savePieceCodeRule">保存规则</a-button><a-button v-else type="primary" @click="pieceCodeEditing=true">修改规则</a-button></a-space></div>
+      </a-card>
+
+      <a-card v-for="parameter in productionCodeParameters" :key="parameter.kind" class="setting-card" :bordered="false">
+        <div class="setting-heading"><div><h3>{{ parameter.name }}自动编码</h3><p>配置新增资料留空时使用的编码规则。已保存的资料可在档案内修改编码。</p></div><a-tag color="blue">系统内置</a-tag></div>
+        <a-alert v-if="parameter.error" type="error" show-icon :message="parameter.error" />
+        <a-spin v-else-if="!parameter.draft && loading" />
+        <template v-else-if="parameter.draft">
+          <div class="setting-controls">
+            <div class="setting-control"><span>自动生成</span><a-switch v-model:checked="parameter.draft.enabled" :disabled="!parameter.editing || parameter.saving" checked-children="开启" un-checked-children="关闭" /></div>
+            <a-form-item label="编码前缀"><a-input v-model:value="parameter.draft.prefix" :disabled="!parameter.editing || parameter.saving" :maxlength="10" placeholder="留空为纯数字" /></a-form-item>
+            <a-form-item label="序号位数"><a-input-number v-model:value="parameter.draft.digits" :disabled="!parameter.editing || parameter.saving" :min="1" :max="10" :precision="0" /></a-form-item>
+            <a-form-item label="起始号"><a-input-number v-model:value="parameter.draft.start" :disabled="!parameter.editing || parameter.saving" :min="1" :max="9999999999" :precision="0" /></a-form-item>
+            <div class="setting-example">规则示例：<strong>{{ parameter.draft.prefix }}{{ String(parameter.draft.start ?? '').padStart(parameter.draft.digits || 1, '0') }}</strong></div>
+          </div>
+          <div class="setting-footer">
+            <span>关闭后新增须手动填写编码。每种资料独立发号，已用序号不回收。</span>
+            <a-space v-if="can('system:config:edit')">
+              <a-button v-if="parameter.editing" :disabled="parameter.saving" @click="parameter.draft=parameter.saved ? {...parameter.saved} : null;parameter.editing=false">取消</a-button>
+              <a-button v-if="parameter.editing" type="primary" :loading="parameter.saving" @click="saveProductionCodeParameter(parameter)">保存规则</a-button>
+              <a-button v-else type="primary" @click="parameter.editing=true">修改规则</a-button>
+            </a-space>
+          </div>
+        </template>
       </a-card>
 
       <a-card class="setting-card" :bordered="false">
@@ -1462,12 +1548,12 @@ watch(defaultCategorySetupRevision, () => {
         <template v-else-if="column.key === 'dictionaryAction'"><a-button type="link" size="small" @click="openDictionaryItems(record)">字典数据</a-button><a-button v-if="can('system:dict:edit')" type="link" size="small" @click="editDictionary(record)">编辑</a-button><a-button v-if="can('system:dict:remove')" type="link" danger size="small" @click="removeDictionary(record)">删除</a-button></template>
         <template v-else-if="column.key === 'menuType'"><a-tag>{{ ({M:'目录',C:'菜单',F:'按钮'} as Record<string,string>)[String(text)] || text || '—' }}</a-tag></template>
         <template v-else-if="column.key === 'menuAction'"><a-button v-if="can('system:menu:edit')" type="link" size="small" @click="editMenu(record)">编辑</a-button><a-button v-if="can('system:menu:remove')" type="link" danger size="small" @click="removeMenu(record)">删除</a-button></template>
-        <template v-else-if="column.key === 'clientAction'"><a-button v-if="can('system:client:edit')" type="link" size="small" @click="editClient(record)">编辑</a-button><a-button v-if="can('system:client:edit')" type="link" size="small" @click="changeClientStatus(record)">{{ String(record.status)==='0'?'停用':'启用' }}</a-button><a-button v-if="can('system:client:remove')" type="link" danger size="small" @click="removeClient(record)">删除</a-button></template>
+        <template v-else-if="column.key === 'clientAction'"><a-button v-if="can('system:client:edit')" type="link" size="small" @click="editClient(record)">编辑</a-button><a-button v-if="can('system:client:remove')" type="link" danger size="small" @click="removeClient(record)">删除</a-button></template>
         <template v-else-if="column.key === 'storageAction'"><a-button v-if="can('system:ossConfig:edit')" type="link" size="small" @click="editStorageConfig(record)">编辑</a-button><a-button v-if="can('system:ossConfig:edit') && record.status!=='Y'" type="link" size="small" @click="changeStorageStatus(record)">设为默认</a-button><a-tag v-else-if="record.status==='Y'" color="green">当前默认</a-tag><a-button v-if="can('system:ossConfig:remove')" type="link" danger size="small" @click="removeStorageConfig(record)">删除</a-button></template>
         <a-button v-else-if="column.key === 'auditDetail'" type="link" @click="selected = record">查看</a-button>
         <template v-else-if="column.key === 'status' && ['operlog', 'loginInfo'].includes(kind)"><a-tag :color="String(text) === '0' ? 'green' : 'red'">{{ String(text) === '0' ? '成功' : '失败' }}</a-tag></template>
         <template v-else-if="column.key === 'loginTime' && typeof text === 'number'">{{ new Date(text).toLocaleString('zh-CN') }}</template>
-        <template v-else-if="column.key === 'status' && kind==='clients'"><a-tag :color="String(text)==='0'?'green':'red'">{{ String(text)==='0'?'启用':'停用' }}</a-tag></template>
+        <template v-else-if="column.key === 'status' && kind==='clients'"><StandardStatusAction :checked="String(text)==='0'" :disabled="!can('system:client:edit')" :change-status="() => changeClientStatus(record)" /></template>
         <template v-else-if="column.key === 'status' && kind==='storage-config'"><a-tag :color="text==='Y'?'green':'default'">{{ text==='Y'?'默认':'未启用' }}</a-tag></template>
       </template>
     </a-table>

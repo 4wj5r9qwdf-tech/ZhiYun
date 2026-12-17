@@ -83,7 +83,7 @@ public class StyleBomController {
         var sql = new StringBuilder("""
             SELECT s.style_id::text AS id,s.internal_code AS "styleCode",s.style_name AS name,
                    s.production_mode AS "productionMode",s.status,s.category_id::text AS "categoryId",c.category_name AS "categoryName",
-                   cu.customer_name AS "customerName"
+                   cu.customer_name AS "customerName",s.brand_id::text AS "brandId"
             FROM rd_style s LEFT JOIN base_category c ON c.category_id=s.category_id
             LEFT JOIN customer_master cu ON cu.customer_id=s.customer_id WHERE
             """);
@@ -400,7 +400,13 @@ public class StyleBomController {
         return id.toString();
     }
 
-    /** 按实际子款规格展开，保留明细并按库存单位汇总。 / Expand actual child specifications, preserve detail rows and aggregate using inventory units. */
+    /** 订单、投产及到料共用发布版本选择。草稿和历史已停用版本不进入本次计算。 */
+    public Optional<Long> latestReleasedBom(Long styleId) {
+        return jdbc.queryForList("SELECT id FROM rd_style_bom WHERE style_id=? AND status='released' ORDER BY version DESC LIMIT 1",
+            Long.class,styleId).stream().findFirst();
+    }
+
+    /** 按实际子款规格展开，保留明细并按库存单位汇总。 */
     @GetMapping("/{id}/preview")
     @Transactional(readOnly=true)
     public R<Map<String,Object>> preview(@PathVariable Long id,@RequestParam(defaultValue="1") int count,

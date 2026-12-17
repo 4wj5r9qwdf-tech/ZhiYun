@@ -1,22 +1,24 @@
 <!--
 文件用途：支撑织云 ERP 前端的App启动、路由、布局或样式。
 文件版本：1.0.0
-功能目的：支撑织云 ERP 前端的App启动、路由、布局或样式。
-设计思路：集中管理全局基础行为；业务页面遵循统一模板，权限由服务端复核。
-实现方法：由 Vite/Vue 入口加载并向业务页面提供公共依赖或行为。
+功能目的：提供全局主题、智能助手和登录恢复入口。
+设计思路：登录时保留原业务组件，避免未保存内容随页面卸载丢失。
+实现方法：原生顶层对话框承载完整登录视图，锁定后台交互。
 关键约束：不得与实际 API、权限和页面布局契约冲突。
 依赖与引用：Docs/规范/前端规范.md；frontend/src/App.vue；frontend/src/router/index.ts
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
-最近修改人员：JY
+既有修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
+既有修改时间：2026-11-20
 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
+既有测试时间：本次整理未执行功能测试
 测试人员：本次整理未执行
 测试状态：待功能回归；历史测试记录待追溯
 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改人员：JY（Codex 辅助）；最近修改时间：2026-12-15
+修改标记：ZY-ERP-20261215-登录失效恢复；最近测试时间、人员及结果见 Docs/功能任务/ZY-ERP-20261215-登录失效恢复.md
 -->
 <script setup lang="ts">
 /**
@@ -27,8 +29,17 @@ import theme from 'ant-design-vue/es/theme'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import Login from './views/Login.vue'
+import { lockedPage } from './utils/sessionRecovery'
 import ErpAiAssistant from './components/ErpAiAssistant.vue'
 import { useFloatingDrag } from './composables/useFloatingDrag'
+
+// 原生模态顶层覆盖业务弹窗和浮动入口，底层控件保持挂载且不可点击、不可聚焦。
+const loginDialog = ref<HTMLDialogElement>()
+watch(lockedPage, page => {
+  if (page) loginDialog.value?.showModal()
+  else loginDialog.value?.close()
+}, { flush: 'post' })
 
 const route = useRoute()
 const assistantOpen = ref(false)
@@ -60,6 +71,9 @@ const localeCN = zhCN
 <template>
   <a-config-provider :theme="themeConfig" :locale="localeCN">
     <router-view />
+    <dialog ref="loginDialog" class="session-login" aria-label="重新登录" @cancel.prevent>
+      <Login v-if="lockedPage" recovery />
+    </dialog>
     <template v-if="showAssistant">
       <button ref="floatingButton" class="ai-floating-entry" :class="{ active: assistantOpen }" :style="ballDrag.style.value" data-ai-capture-exclude type="button" :aria-label="assistantOpen ? '收起织云智能助手' : '打开织云智能助手'" title="拖动调整位置，点击打开助手" @pointerdown="ballDrag.start" @click="toggleAssistant">
         <span class="ai-floating-glow" aria-hidden="true"><span>✦</span></span>
@@ -70,6 +84,9 @@ const localeCN = zhCN
 </template>
 
 <style>
+.session-login { position: fixed; inset: 0; margin: 0; padding: 0; border: 0; width: 100%; max-width: none; height: 100%; max-height: none; background: white; }
+.session-login::backdrop { background: white; }
+body:has(.session-login[open]) { overflow: hidden; }
 /* antd 4.x CSS-in-JS 自动注入，无需全局 reset.css */
 .ai-floating-entry { position: fixed; z-index: 20001; right: 170px; top: 7px; width: 42px; height: 42px; padding: 4px; border: 0; border-radius: 50%; cursor: grab; touch-action: none; user-select: none; background: conic-gradient(from 20deg, #62e6ff, #566aff, #d96cf4, #ffb2d3, #62e6ff); box-shadow: 0 5px 20px #365cdc55, 0 0 0 3px #fff9; }
 .ai-floating-entry:active { cursor: grabbing; }

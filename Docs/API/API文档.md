@@ -86,6 +86,7 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 | 人员分类权限设置 | `person_category_scope` | [人员分类权限API.md](人员分类权限API.md) | 用户验收通过（2026-11-20）；REST、主建表、Skill 已补，开发服务 `tools/list` 已发现 2 个 MCP 工具；不同账号的授权和数据范围待核 | 2026-11-20 |
 | 公司档案 | `company` | [公司档案API.md](公司档案API.md) | REST/MCP 已实现；本轮 `tools/list` 已发现；详见分组契约 | 2026-11-05 |
 | 组织架构 | `org` | [组织架构API.md](组织架构API.md) | REST/MCP 已实现；本轮 `tools/list` 已发现；详见分组契约 | 2026-11-05 |
+| 角色数据范围 | `role_scope` | [角色管理API.md](角色管理API.md) | 范围保存与菜单权限分离；实际测试和跨业务口径限制见任务记录 | — |
 | 岗位管理 | `post` | [岗位管理API.md](岗位管理API.md) | REST/MCP 已实现；本轮 `tools/list` 已发现；详见分组契约 | 2026-11-05 |
 | 建筑档案 | `building` | [建筑档案API.md](建筑档案API.md) | REST/MCP 已实现；本轮 `tools/list` 已发现；详见分组契约 | 2026-11-05 |
 | 仓库管理 | `warehouse` | [仓库管理API.md](仓库管理API.md) | REST/MCP 已实现；本轮 `tools/list` 已发现；CSV 导入没有独立批量 API | 2026-11-05 |
@@ -245,6 +246,10 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 
 客户订单 PO 支持 `offlineDate` 默认下线日期；`GET /order/customer-orders/options` 返回 `offlineLeadDays`，由系统参数 `order.customer.offlineLeadDays` 设置，未设置时为 0 个自然日。前端按 PO 默认交期计算建议日期，允许手动修改，保存后作为订单快照。`POST /system/config/order-offline-lead-days` 接收整数 `days`（0–3650），需要系统参数编辑权限。款式规格行支持 `unitPrice` 加工单价（可空、非负、最多两位小数），服务端以精确十进制计算 `processingAmount`；空单价代表待填写，不等同零。单款单价按件，套装单价按套。订单总额按各规格金额汇总，缺失单价时标记金额未完整。
 
+客户订单选款接口 `GET /order/customer-orders/styles/{id}` 在款式分类权限校验通过后返回有效规格及 `defaultBrand`。款式关联品牌时为 `{value, label}`，字段分别为十进制品牌 ID 字符串及名称，未关联时返回 `null`；已停用但仍关联款式的品牌照常返回。订单明细品牌由服务端在新行首次保存时读取款式关联并保存 `brandId` 和 `brandName` 快照，不接受客户端改选或清空；明细键和款式未变的已有行保留原有品牌快照，包括已有的明确留空。换款或新增规格行按保存时的款式品牌生成快照。
+
+品牌字段接入前的订单明细，若款式当前已关联品牌，`GET /order/customer-orders/{id}` 会附加 `currentStyleBrandId` 和 `currentStyleBrandName` 供回显。明细明确留空或已有品牌快照时沿用订单原值。参考字段只在详情中返回，订单存档、列表品牌筛选和统计仍使用订单保存的品牌。
+
 客户订单价格权限改造（开发中）：`order:customer-order:price:view` 控制价格和金额返回；`order:customer-order:price:edit` 与查看权限共同控制价格填写和修改，仍需单据编辑权限。无查看权限时订单列表、详情、写操作响应及审批详情不返回 `unitPrice` 和 `processingAmount`；无价格编辑资格时按稳定明细键保留旧价、拒绝未经授权变更以及移除已定价规格。订单关键字查询不搜索包含价格的整份 JSON；订单操作日志的详细载荷按价格查看权限控制。价格权限迁移见 `sql/客户订单价格权限_20261201.sql`，角色需由管理员分配；普通员工真实会话及接口旁路验证待完成。
 
 客户订单操作权限分别为 `order:customer-order:list`、`add`、`edit`、`submit`、`review`、`cancel`、`unapprove`，价格权限另行控制。新增权限点由管理员配置，迁移脚本为 `sql/客户订单操作权限拆分_20261202.sql`。配置普通审批流程时使用提审权限提交；未配置流程时审核人员可直接审核草稿。`action=unsubmit` 需要提审权限并清除需求快照。`POST /order/customer-orders/{id}/reverse-approval` 需要反审核权限和原因：配置反审核流程时发起审批，未配置时直接退回草稿并清除需求快照。两种方式均检查版本和未取消的物料需求计划；关联计划必须先处理。其他下游单据接入后仍须补充引用检查。
@@ -320,6 +325,10 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 - [款式档案 API](款式档案API.md)：单款、套装、规格、附件及 MCP 契约。
 - [款式 BOM API](款式BOMAPI.md)：BOM 版本、用料规则、覆盖核对、试算及 MCP。
 - [款式部件裁片 API](款式部件裁片API.md)：三个基础目录及一张款式部件裁剪构成配置的完整关系树契约；部件、裁片和裁剪类型资料已验收，三类基础资料均已登记 MCP/Skill；裁剪类型认证运行时发现和目录审计实调仍待员工会话，款式构成和角色权限页面仍待分别验收。
+- [生产业务关联设置](../功能任务/ZY-ERP-20261215-生产业务关联设置.md) 使用 `GET /production/business-links`（`system:config:list`）和 `PUT /production/business-links`（同时要求 `system:config:edit`）。返回业务动作 `actions`、可选工序 `operations`（含所属工段及助记码）和 `settings`。PUT 整体提交 `settings`，包含整数 `revision` 及动作键到 `{ids, defaultId}` 的 `operations`。ID 用字符串，未配置用空数组和空字符串。保留全部动作键，过期须重读，无须提交工段。
+- `GET /production/catalog/operation/business-options` 使用工序列表权限，返回可关联业务。工序列表返回 `businessKey/businessName/businessDefault/linkRevision`。工序新增或编辑时可传 `businessLink: {key, revision}`，需工序相应权限及参数查看、编辑权限。省略保留原关联，空键解除，编辑时用列表的 `linkRevision`，新增不用传修订号。
+- [款式工艺要求 API](款式工艺要求API.md) 提供有序要求明细、多面料松布控制、普通提示、附件及工序引用反查。
+- [款式工艺方案 API](款式工艺方案API.md) 提供按款式建立方案、工序路线编排、草稿修订及审核发布。
 
 人员分类权限设置的 REST、MCP 和授权结构详见[人员分类权限 API](人员分类权限API.md)。该设置需单独授予 `system:person:categoryScope`，不能通过普通角色并集隐式获得。
 

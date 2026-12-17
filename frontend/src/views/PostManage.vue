@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP PostManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP PostManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,14 +11,19 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
-修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近修改时间：2026-12-09
+修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为；ZY-ERP-20261209-业务新增表单键盘录入
+最近测试时间：2026-12-09
+测试人员：JY；AI辅助执行：Codex
+测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
+测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 -->
 <script setup lang="ts">
+import StandardStatusAction from '../components/StandardStatusAction.vue'
+import { confirmStatusChange } from '../utils/statusConfirmation'
+// 新增模式下提供可发现的键盘录入提示。
+import StandardFormKeyboardHint from '../components/StandardFormKeyboardHint.vue'
 import '../assets/standard-list-fill.css'
 /**
  * 岗位管理（人员模块）—— 对齐列表页标准 B.5.1.1（基准 Person.vue）：
@@ -287,7 +292,7 @@ watch(() => form.value.postName, (v) => {
 function changePostStatus(row: { postId: string | number; postName: string }, checked: unknown) {
   const enabled = checked === true
   const action = enabled ? '启用' : '停用'
-  Modal.confirm({
+  return confirmStatusChange({
     title: `确认${action}岗位「${row.postName}」？`,
     content: enabled ? '启用后可再次分配此岗位。' : '已分配人员的岗位不能停用。',
     okText: '确认',
@@ -336,12 +341,13 @@ async function openEdit(row: any) {
 }
 
 async function save() {
-  if (viewOnly.value || !can(isEdit.value ? 'system:post:edit' : 'system:post:add')) return
-  try { await formRef.value?.validate() } catch { return }
+  if (saving.value || viewOnly.value || !can(isEdit.value ? 'system:post:edit' : 'system:post:add')) return
+  // 校验和归属检查期间锁定提交，检查失败时立即解锁。
+  saving.value = true
+  try { await formRef.value?.validate() } catch { saving.value = false; return }
   // 编辑保留原归属；新增使用厂区默认归属，缺失时明确提示，不发送空 ID。
   const orgId = isEdit.value ? form.value.orgId : rootOrgId.value
-  if (!orgId) { message.error('无法确定岗位归属组织，请检查组织配置后重试'); return }
-  saving.value = true
+  if (!orgId) { message.error('无法确定岗位归属组织，请检查组织配置后重试'); saving.value = false; return }
   try {
     const payload: any = {
       postCode: form.value.postCode, postName: form.value.postName,
@@ -475,8 +481,7 @@ onMounted(() => { loadList(); loadRootOrg(); loadColState() })
           {{ (pageNum - 1) * pageSize + index + 1 }}
         </template>
         <template v-if="column.key === 'status'">
-          <a-switch :checked="record.status === '0'" :disabled="!can('system:post:edit')"
-            checked-children="启用" un-checked-children="停用" @change="value => changePostStatus({ postId: record.postId, postName: record.postName }, value)" />
+          <StandardStatusAction :checked="record.status === '0'" :disabled="!can('system:post:edit')" :change-status="value => changePostStatus({ postId: record.postId, postName: record.postName }, value)" />
         </template>
         <template v-else-if="column.key === 'ops'">
           <div class="ops-btns">
@@ -499,7 +504,7 @@ onMounted(() => { loadList(); loadRootOrg(); loadColState() })
       cancel-text="取消"
       @ok="save"
     >
-      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" :label-col="{ span: 6 }" :wrapper-col="{ span: 16 }">
+      <a-form ref="formRef" :model="form" :rules="rules" :disabled="viewOnly" :label-col="{ span: 6 }" :wrapper-col="{ span: 16 }" v-business-form-keyboard="{ enabled: showDlg && !isEdit && !viewOnly && !saving && can('system:post:add'), submit: save }"><StandardFormKeyboardHint v-if="showDlg && !isEdit && !viewOnly && !saving && can('system:post:add')" action="保存" />
         <a-form-item label="岗位名称" name="postName">
           <a-input v-model:value="form.postName" placeholder="如 缝纫工 / 质检" :maxlength="30" />
         </a-form-item>

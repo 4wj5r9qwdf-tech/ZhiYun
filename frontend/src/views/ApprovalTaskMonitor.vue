@@ -13,6 +13,7 @@
 AI辅助工具：Codex（智能体）
 最近修改时间：2026-11-20
 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
+本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
 最近测试时间：本次整理未执行功能测试
 测试人员：本次整理未执行
 测试状态：待功能回归；历史测试记录待追溯
@@ -27,10 +28,17 @@ import { can } from '../utils/perms'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
 import ApprovalTimeline from '../components/ApprovalTimeline.vue'
+import ReferenceSelectField from '../components/ReferenceSelectField.vue'
+import StandardPicker from '../components/StandardPicker.vue'
 
 const mode = ref<'waiting'|'finished'>('waiting')
 const keyword = ref(''), applicant = ref(''), rows = ref<any[]>([]), loading = ref(false), page = ref(1), size = ref(20), total = ref(0)
 const selected = ref<any>(), detailOpen = ref(false), history = ref<any>(), assigneeId = ref<string>(), users = ref<any[]>([]), reassignOpen = ref(false), saving = ref(false)
+const assigneePickerOpen=ref(false), assigneeSelection=ref<string[]>([])
+const assigneeItems=computed(()=>users.value.map(user=>({id:String(user.value),name:String(user.label),orgId:'',searchText:String(user.label)})))
+const assigneeRefs=computed(()=>assigneeId.value ? [{id:assigneeId.value,name:assigneeItems.value.find(user=>user.id===assigneeId.value)?.name || assigneeId.value}] : [])
+// 选择器确认只回填办理人；必须再确认外层改派，才调用原框架接口。
+function openAssigneePicker(){assigneeSelection.value=assigneeId.value?[assigneeId.value]:[];assigneePickerOpen.value=true}
 const endpoint = computed(() => mode.value === 'waiting' ? '/workflow/task/pageByAllTaskWait' : '/workflow/task/pageByAllTaskFinish')
 const columns = [
   {key:'businessCode',title:'单据编号',width:180},{key:'businessTitle',title:'单据标题',width:220},{key:'flowName',title:'流程名称',width:180},
@@ -63,6 +71,9 @@ onMounted(load)
     <FoundationTable page-toolbar storage-key="workflow_task_monitor" :columns="columns" :rows="rows" :loading="loading" :server-total="total" :server-page="page" :server-page-size="size" :action-width="160" @page-change="(p,s)=>{page=p;size=s;load()}"><template #actions><a-button type="primary" @click="search">查询</a-button><a-button @click="reset">重置</a-button></template><template #cell="{column,row}"><a-tag v-if="column.key==='flowStatusName'" color="blue">{{row.flowStatusName||'—'}}</a-tag><span v-else>{{row[column.key]||'—'}}</span></template><template #action="{row}"><a-button type="link" size="small" @click="openDetail(row)">查看进度</a-button><a-button v-if="mode==='waiting'&&can('workflow:task:edit')" type="link" size="small" @click="openReassign(row)">改派</a-button></template></FoundationTable>
   </StandardListLayout>
   <a-drawer :open="detailOpen" :title="selected?.businessTitle||'审批任务进度'" width="680" @close="detailOpen=false"><a-descriptions v-if="selected" bordered size="small" :column="2"><a-descriptions-item label="单据编号">{{selected.businessCode||selected.businessId||'—'}}</a-descriptions-item><a-descriptions-item label="流程名称">{{selected.flowName||'—'}}</a-descriptions-item><a-descriptions-item label="当前节点">{{selected.nodeName||'—'}}</a-descriptions-item><a-descriptions-item label="发起人">{{selected.createByName||'—'}}</a-descriptions-item><a-descriptions-item label="办理人">{{selected.assigneeNames||'—'}}</a-descriptions-item><a-descriptions-item label="状态">{{selected.flowStatusName||'—'}}</a-descriptions-item></a-descriptions><a-divider orientation="left">审批记录</a-divider><a-spin v-if="!history" /><ApprovalTimeline v-else :items="history.list || []" /></a-drawer>
-  <a-modal :open="reassignOpen" title="调整当前节点办理人" :confirm-loading="saving" :mask-closable="false" :keyboard="false" ok-text="确认改派" cancel-text="取消" @ok="reassign" @cancel="reassignOpen=false"><a-alert type="warning" show-icon message="改派会改变当前待办的处理人，请确认选中的流程单据和新办理人。" style="margin-bottom:16px"/><a-form-item label="新办理人" required><a-select v-model:value="assigneeId" show-search option-filter-prop="label" placeholder="选择人员" :options="users" /></a-form-item></a-modal>
+  <a-modal :open="reassignOpen" title="调整当前节点办理人" :confirm-loading="saving" :mask-closable="false" :keyboard="false" ok-text="确认改派" cancel-text="取消" @ok="reassign" @cancel="reassignOpen=false"><a-alert type="warning" show-icon message="改派会改变当前待办的处理人，请确认选中的流程单据和新办理人。" style="margin-bottom:16px"/><a-form-item label="新办理人" required><ReferenceSelectField label="新办理人" :items="assigneeRefs" :disabled="saving" :clearable="false" field-clickable placeholder="选择人员" @choose="openAssigneePicker" /></a-form-item></a-modal>
+  <StandardPicker v-model:open="assigneePickerOpen" v-model="assigneeSelection" title="选择新办理人"
+    :width="'min(760px, calc(100vw - 32px))'" :tree="[]" :items="assigneeItems" hide-tree row-select show-selected-filter
+    search-placeholder="搜索人员名称或工号" description="确认后仅回填人员；仍需在外层确认才能改派。" @confirm="ids=>assigneeId=ids[0]" />
 </template>
 <style scoped>.json-view{white-space:pre-wrap;overflow:auto;max-height:55vh;padding:12px;background:#f6f8fa;border:1px solid #e5e8ef;border-radius:6px;font-size:12px}</style>
