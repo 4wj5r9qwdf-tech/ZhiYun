@@ -17,6 +17,7 @@
  * 测试人员：Codex（智能体）
  * 测试状态：相关定向测试及开发环境流程验证通过，验收见生产计划任务文档。
  * 测试范围与记录位置：既有控制器契约、首存成功及事务回滚；见物料需求计划任务记录和 Maven Surefire
+ * 修改标记：ZY-ERP-20261217-PR1修复，审核前复核投产状态。
  */
 package org.dromara.web.controller;
 
@@ -504,11 +505,14 @@ public class MaterialDemandPlanController {
     public R<Map<String,Object>> transition(@PathVariable Long id,@RequestBody Action request) {
         if(request==null)throw new ServiceException("请求体不能为空");
         if(request.revision()==null)throw new ServiceException("缺少计划版本，请刷新后重试");
+        String action=Objects.toString(request.action(),"");
+        // 仅提审和通过依赖有效来源。遗留失效单据仍可撤回、退回或取消，以便清理。
+        boolean advancing = Set.of("submit", "approve").contains(action);
+        if (advancing) plans.lockOrderForOutputDemand(id);
         var before=plans.detail(id,true);
         assertCategories(before);
         if(!Objects.equals(request.revision(),before.get("revision")))throw new ServiceException("计划版本已变化，请重新加载");
         String state=Objects.toString(before.get("status"),"");
-        String action=Objects.toString(request.action(),"");
         String reason=request.reason()==null?"":request.reason().trim();
         if(Set.of("return","cancel").contains(action)&&reason.isEmpty())throw new ServiceException("请填写操作原因");
         if(reason.length()>500)throw new ServiceException("操作原因最多500字");
@@ -548,6 +552,7 @@ public class MaterialDemandPlanController {
             default -> throw new ServiceException("未知的需求计划操作");
         }
 
+        if (advancing) plans.requireActiveOutputSource(before);
         int nextRevision=request.revision()+1;
         // 同一动作多次判断时复用命名参数，避免状态、操作人和原因错位。状态和修订号仍用于并发校验。
         var parameters=new MapSqlParameterSource()

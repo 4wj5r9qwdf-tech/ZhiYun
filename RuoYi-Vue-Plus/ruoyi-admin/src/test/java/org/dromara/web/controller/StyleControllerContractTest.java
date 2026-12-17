@@ -126,8 +126,8 @@ class StyleControllerContractTest {
             new TransactionTemplate(new DataSourceTransactionManager(ds)).executeWithoutResult(tx -> {
                 tx.setRollbackOnly();
                 long category=jdbc.queryForObject("SELECT category_id FROM base_category ORDER BY category_id LIMIT 1",Long.class);
-                var sizes=jdbc.queryForList("SELECT id FROM sys_size WHERE status='0' ORDER BY id LIMIT 2",Long.class);
-                assertEquals(2,sizes.size());
+                // 尺码由本测试创建，初始化后的空业务库也能验证保存及移除。
+                var sizes = jdbc.queryForList("INSERT INTO sys_size(name) VALUES ('QA·S'), ('QA·M') RETURNING id", Long.class);
                 String code="QA-SIZE-"+UUID.randomUUID();
                 var value=new Value(sizes.getFirst().toString(),new BigDecimal("68"),BigDecimal.ZERO,null);
                 var point=new Point("length","衣长","从肩点量至下摆",BigDecimal.ONE,BigDecimal.ONE,null,List.of(value));

@@ -19,9 +19,9 @@ AI辅助工具：Codex（智能体）
 测试状态：前端构建及模拟接口键盘测试通过；真实浏览器和业务验收待完成
 测试范围与记录位置：来源订单穿透；Docs/功能任务/ZY-ERP-20261207-生产计划.md；Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
 本次键盘录入：JY（Codex 辅助），2026-12-09；范围与验证见 Docs/功能任务/ZY-ERP-20261209-业务新增表单键盘录入.md
+修改标记：ZY-ERP-20261217-PR1修复，订单行只读展示品牌。
 -->
 <script setup lang="ts">
-import BrandSelect from '../components/BrandSelect.vue'
 import { useBrandOptions } from '../utils/brands'
 
 // 新增模式下提供可发现的键盘录入提示。
@@ -571,10 +571,10 @@ function newLineKey() {
 function addLines() {
   const style=options.value.styles.find((s:any)=>s.id===styleId.value)
   if (!style || !config.value || !selected.value.length) return
-  // 选款接口同步返回有效默认品牌；保留对尚未升级的选款接口的回退。
+  // 选款接口同步返回款式当前关联的品牌；保留对尚未升级的选款接口的回退。
   const defaultBrand=config.value.defaultBrand as { value:string; label:string } | null | undefined
   const brand=defaultBrand===undefined
-    ? brandOptions.value.find(option=>option.value===style.brandId && option.status==='0')
+    ? brandOptions.value.find(option=>option.value===style.brandId)
     : defaultBrand
   for (const pair of pairs.value.filter((p:any)=>selected.value.includes(p.value))) {
     if (po.value.lines.some((l:any)=>l.styleId===styleId.value && (l.setSpecId || ((l.colorId??null)+'/'+(l.sizeId??null)))===pair.value)) continue
@@ -583,13 +583,6 @@ function addLines() {
   }
   touch()
   stylePicker.value=false
-}
-/** 改选时更新名称用于即时显示，清空时提交空字符串以覆盖款式默认品牌。 */
-function changeLineBrand(line:any,value:string | string[] | undefined) {
-  const id=typeof value==='string' ? value : ''
-  line.brandId=id
-  line.brandName=brandOptions.value.find(option=>option.value===id)?.label
-  touch()
 }
 /** 只有品牌字段接入前的明细展示资料参考，录单时明确清空的行继续显示未指定。 */
 function legacyStyleBrand(line:any) {
@@ -915,12 +908,8 @@ function close() {
                 <td v-if="!readonly" class="line-check"><a-checkbox :checked="batchSelection.includes(line.key)" :aria-label="'选择' + line.styleName + ' ' + spec(line)" @change="(e:any)=>selectLine(line.key,e.target.checked)" /></td>
                 <td>{{ line.styleName }} <router-link v-if="line.productionMode==='single' && can('rd:style-process:list')" class="style-process-link" :to="{name:'StyleProcessPlanManage',query:{styleId:line.styleId}}">工艺方案</router-link></td>
                 <td class="order-brand-cell">
-                  <span v-if="readonly">{{ line.brandName || legacyStyleBrand(line) || '—' }}</span>
-                  <BrandSelect v-else :value="line.brandId" :snapshot-label="line.brandName" :options="brandOptions"
-                    placeholder="未指定" @update:value="value => changeLineBrand(line,value)" />
-                  <small v-if="legacyStyleBrand(line)" class="order-brand-source">
-                    {{ readonly ? '款式当前品牌' : '款式当前品牌：' + legacyStyleBrand(line) }}
-                  </small>
+                  <span>{{ line.brandName || legacyStyleBrand(line) || '未指定' }}</span>
+                  <small v-if="legacyStyleBrand(line)" class="order-brand-source">款式当前品牌</small>
                 </td>
                 <td>
                   <ul v-if="line.setSpecId && line.configuration?.length" class="set-child-list">

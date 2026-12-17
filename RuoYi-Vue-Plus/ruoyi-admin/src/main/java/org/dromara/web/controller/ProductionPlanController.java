@@ -1,6 +1,6 @@
 /*
  * 文件用途：生产计划单的来源查询、草稿保存、确认、取消和删除。
- * 文件版本：1.15.0
+ * 文件版本：1.16.0
  * 功能目的：从已审核订单按 PO 和交付批次分配色码投产数量，保存工段时间及外协范围。
  * 设计思路：用来源订单行锁串行处理数量分配，用计划修订号保护并发编辑。
  * 实现方法：规划快照使用订单只读字段和校验后的计划输入；确认前复核来源、数量、日期及外协范围。
@@ -8,7 +8,8 @@
  * 依赖与引用：sql/生产计划_20261207.sql；sql/生产计划删除_20261209.sql；Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 初始开发人员、当前责任人、最近修改人员：待确认
  * 初始开发时间：2026-12-07
- * 最近修改时间：2026-12-12
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-PR1修复，取消和删除前检查投产口径需求。
  * AI辅助工具：Codex
  * 修改标记：ZY-ERP-20261212-新计划从工段档案生成工段快照。验证见生产计划任务文档。
  * 最近测试时间、测试人员及结果：见任务文档。
@@ -1247,7 +1248,7 @@ public class ProductionPlanController {
         if ("cancelled".equals(before.get("status"))) throw new ServiceException("该计划已取消");
         String reason=limited(action.reason(),500,"取消原因");
         if (reason.isEmpty()) throw new ServiceException("请填写取消原因");
-        // 首版无下游消费；接入物料计划、生产任务或外协单时须在这里加引用校验。
+        requireNoActiveOutputDemand(id);
         jdbc.update("""
             UPDATE biz_production_plan SET status='cancelled',revision=revision+1,cancel_reason=?,updated_by=?,
                 cancelled_by=?,cancelled_at=now(),updated_at=now() WHERE id=?
@@ -1272,6 +1273,7 @@ public class ProductionPlanController {
             || "draft".equals(before.get("status")) && before.get("outputConfirmedAt")!=null) {
             throw new ServiceException("仅草稿和已取消的生产计划可删除");
         }
+        requireNoActiveOutputDemand(id);
         // 保留确认及取消记录，只标记本次删除并推进修订号。
         Long actor=LoginHelper.getUserId();
         jdbc.update("""
@@ -1285,6 +1287,17 @@ public class ProductionPlanController {
         afterAudit.put("revision",revision+1);
         BusinessAudit.record("删除生产计划",id,"planNo",beforeAudit,afterAudit);
         return R.ok();
+    }
+
+    /** 在来源订单行锁内检查下游。需求新建也取同一把锁，避免检查后并发补建。 */
+    private void requireNoActiveOutputDemand(Long productionId) {
+        Boolean linked = jdbc.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM biz_material_demand_plan
+                WHERE output_plan_id=? AND deleted_at IS NULL AND status<>'cancelled')
+            """, Boolean.class, productionId);
+        if (Boolean.TRUE.equals(linked)) {
+            throw new ServiceException("请先取消关联的投产口径物料需求计划。审批中的需求须先撤回，已审核的需求须先反审核");
+        }
     }
 
     private Long orderId(Long id) {

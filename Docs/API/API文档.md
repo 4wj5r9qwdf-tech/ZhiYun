@@ -246,9 +246,9 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 
 客户订单 PO 支持 `offlineDate` 默认下线日期；`GET /order/customer-orders/options` 返回 `offlineLeadDays`，由系统参数 `order.customer.offlineLeadDays` 设置，未设置时为 0 个自然日。前端按 PO 默认交期计算建议日期，允许手动修改，保存后作为订单快照。`POST /system/config/order-offline-lead-days` 接收整数 `days`（0–3650），需要系统参数编辑权限。款式规格行支持 `unitPrice` 加工单价（可空、非负、最多两位小数），服务端以精确十进制计算 `processingAmount`；空单价代表待填写，不等同零。单款单价按件，套装单价按套。订单总额按各规格金额汇总，缺失单价时标记金额未完整。
 
-客户订单选款接口 `GET /order/customer-orders/styles/{id}` 在款式分类权限校验通过后返回有效规格及 `defaultBrand`。关联启用品牌时为 `{value, label}`，字段分别为十进制品牌 ID 字符串及名称，无启用品牌时返回 `null`。订单明细的 `brandId` 可传启用品牌 ID 改选，传空字符串明确留空或清除。缺省或 `null` 时，新明细取款式的启用品牌，已保存明细保留原快照。保存后订单明细同时保存 `brandId` 和 `brandName`，清空时两个字段均为空。
+客户订单选款接口 `GET /order/customer-orders/styles/{id}` 在款式分类权限校验通过后返回有效规格及 `defaultBrand`。款式关联品牌时为 `{value, label}`，字段分别为十进制品牌 ID 字符串及名称，未关联时返回 `null`；已停用但仍关联款式的品牌照常返回。订单明细品牌由服务端在新行首次保存时读取款式关联并保存 `brandId` 和 `brandName` 快照，不接受客户端改选或清空；明细键和款式未变的已有行保留原有品牌快照，包括已有的明确留空。换款或新增规格行按保存时的款式品牌生成快照。
 
-品牌字段接入前的订单明细，若款式当前已关联启用品牌，`GET /order/customer-orders/{id}` 会附加 `currentStyleBrandName` 供查看。明细明确留空或已有品牌快照时沿用订单原值。参考字段只在详情中返回，订单存档、列表品牌筛选和统计仍使用订单保存的品牌。
+品牌字段接入前的订单明细，若款式当前已关联品牌，`GET /order/customer-orders/{id}` 会附加 `currentStyleBrandId` 和 `currentStyleBrandName` 供回显。明细明确留空或已有品牌快照时沿用订单原值。参考字段只在详情中返回，订单存档、列表品牌筛选和统计仍使用订单保存的品牌。
 
 客户订单价格权限改造（开发中）：`order:customer-order:price:view` 控制价格和金额返回；`order:customer-order:price:edit` 与查看权限共同控制价格填写和修改，仍需单据编辑权限。无查看权限时订单列表、详情、写操作响应及审批详情不返回 `unitPrice` 和 `processingAmount`；无价格编辑资格时按稳定明细键保留旧价、拒绝未经授权变更以及移除已定价规格。订单关键字查询不搜索包含价格的整份 JSON；订单操作日志的详细载荷按价格查看权限控制。价格权限迁移见 `sql/客户订单价格权限_20261201.sql`，角色需由管理员分配；普通员工真实会话及接口旁路验证待完成。
 

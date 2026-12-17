@@ -22,6 +22,7 @@
  * 测试人员：Codex
  * 测试状态：开发库验证首次改量保存、调整历史回读、过期试算及错误行号整体回滚
  * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261117-物料需求计划.md
+ * 修改标记：ZY-ERP-20261217-PR1修复，提审与通过复核投产来源。
  */
 package org.dromara.web.service;
 
@@ -87,6 +88,19 @@ public class MaterialDemandPlanService {
             """,event.getBusinessId(),event.getInstanceId(),event.getFlowCode());
         if(links.isEmpty())return;
         var link=links.getFirst();Object id=link.get("business_id");
+        if ("approved".equals(target)) {
+            // 通过回调与投产取消、删除共用来源订单锁，再按原修订号推进需求状态。
+            Long planId = ((Number) id).longValue();
+            lockOrderForOutputDemand(planId);
+            var source = jdbc.queryForList("""
+                SELECT order_id,output_plan_id FROM biz_material_demand_plan
+                WHERE id=? AND revision=? AND status='submitted' AND deleted_at IS NULL
+                """, planId, link.get("business_revision"));
+            if (!source.isEmpty() && source.getFirst().get("output_plan_id") != null) {
+                outputSource(longValue(source.getFirst().get("output_plan_id")),
+                    longValue(source.getFirst().get("order_id")), true);
+            }
+        }
         String opinion=event.getParams()==null?"":Objects.toString(event.getParams().get("message"),"");
         int changed=jdbc.update("""
             UPDATE biz_material_demand_plan SET status=?,revision=revision+1,review_note=?,
@@ -294,6 +308,21 @@ public class MaterialDemandPlanService {
             JsonUtils.toJsonString(document),actor,actor);
         BusinessAudit.record("生成投产口径物料需求计划",id,"计划单号",Map.of(),Map.of("计划单号",number,"投产来源",outputPlanId));
         return id;
+    }
+
+    /** 写操作先锁订单再锁需求，沿用投产取消、删除及需求新建的锁顺序。来源键在建单后固定。 */
+    public void lockOrderForOutputDemand(Long planId) {
+        var orderIds = jdbc.queryForList("""
+            SELECT order_id FROM biz_material_demand_plan
+            WHERE id=? AND output_plan_id IS NOT NULL AND deleted_at IS NULL
+            """, Long.class, planId);
+        if (!orderIds.isEmpty()) order(orderIds.getFirst(), true);
+    }
+
+    /** 投产口径的正式需求必须仍引用有效且已审核的来源，订单口径沿用既有规则。 */
+    public void requireActiveOutputSource(Map<String,Object> plan) {
+        Long outputId = longValue(plan.get("outputPlanId"));
+        if (outputId != null) outputSource(outputId, longValue(plan.get("orderId")), true);
     }
 
     private Map<String,Object> outputSource(Long outputPlanId,Long orderId,boolean requireConfirmed) {

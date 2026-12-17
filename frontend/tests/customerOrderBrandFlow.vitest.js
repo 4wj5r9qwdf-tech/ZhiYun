@@ -1,6 +1,6 @@
 /*
- * 功能目的：验收客户订单明细的品牌带入、改选、清空和重新回读。
- * 设计思路：挂载实际订单页面和品牌选择器；模拟订单接口及尚未返回的品牌候选请求。
+ * 功能目的：验收客户订单明细的款式品牌只读带入及重新回读。
+ * 设计思路：挂载实际订单页面；模拟订单接口及尚未返回的品牌候选请求。
  * 实现方法：分别选单款和套装，核对草稿写入请求、列表及从详情接口重新打开后的品牌。
  * 依赖：CustomerOrderManage.vue、BrandSelect.vue、Vitest。
  */
@@ -61,7 +61,7 @@ const fixture = vi.hoisted(() => {
   const post = vi.fn(async (_path, form) => {
     const document = JSON.parse(JSON.stringify(form))
     for (const po of document.pos) for (const line of po.lines) {
-      line.brandId ||= null
+      line.brandId = ({'31':'11','32':'13'})[line.styleId] ?? null
       line.brandName = brandLabel(line.brandId)
     }
     saved = { id: '41', revision: (saved?.revision ?? 0) + 1, status: 'draft', orderNo: form.orderNo,
@@ -88,7 +88,7 @@ async function openPage() {
   return wrapper.vm.$.setupState
 }
 
-test('单款和套装选款立即带出品牌，改选或留空后能保存并重新打开', async () => {
+test('单款和套装选款只读展示品牌，保存并重新打开后回显', async () => {
   const state = await openPage()
   await state.open()
   state.form.customerId = '21'
@@ -105,7 +105,7 @@ test('单款和套装选款立即带出品牌，改选或留空后能保存并�
     state.addLines()
     await settle()
   }
-  const pickers = () => wrapper.findAllComponents(BrandSelect)
+  const labels = () => wrapper.findAll('td.order-brand-cell').map(cell => cell.text())
   const reopen = async () => {
     await state.close()
     await settle()
@@ -116,29 +116,16 @@ test('单款和套装选款立即带出品牌，改选或留空后能保存并�
   await addStyle('QA-BRAND-SINGLE')
   await addStyle('QA-BRAND-SET')
   expect(state.brandOptions).toHaveLength(0)
-  expect(pickers().map(picker => picker.props('value'))).toEqual(['11', '11', '11', '13'])
-  expect(pickers().map(picker => picker.props('snapshotLabel'))).toEqual([
-    '【测试】单款默认品牌', '【测试】单款默认品牌', '【测试】单款默认品牌', '【测试】套装默认品牌',
-  ])
-
+  const expected = ['【测试】单款默认品牌', '【测试】单款默认品牌', '【测试】单款默认品牌', '【测试】套装默认品牌']
+  expect(labels()).toEqual(expected)
+  expect(wrapper.findAllComponents(BrandSelect)).toHaveLength(0)
   fixture.releaseBrands()
   await settle()
-  pickers()[1].getComponent({ name: 'ASelect' }).vm.$emit('change', '12')
-  pickers()[2].getComponent({ name: 'ASelect' }).vm.$emit('change', undefined)
   await state.saveDraft()
-  await settle()
-  expect(fixture.post.mock.lastCall[1].pos[0].lines.map(line => line.brandId)).toEqual(['11', '12', '', '13'])
   await reopen()
   expect(fixture.get).toHaveBeenCalledWith(fixture.base + '/41', expect.anything())
-  expect(pickers().map(picker => picker.props('value'))).toEqual(['11', '12', null, '13'])
-  expect(pickers()[2].props('placeholder')).toBe('未指定')
-
-  pickers()[1].getComponent({ name: 'ASelect' }).vm.$emit('change', undefined)
-  await state.saveDraft()
-  await reopen()
-  expect(pickers().map(picker => picker.props('snapshotLabel'))).toEqual([
-    '【测试】单款默认品牌', null, null, '【测试】套装默认品牌',
-  ])
+  expect(labels()).toEqual(expected)
+  expect(wrapper.findAllComponents(BrandSelect)).toHaveLength(0)
   await state.close()
   expect(state.rows[0].brandNames).toBe('【测试】单款默认品牌、【测试】套装默认品牌')
 })
@@ -151,7 +138,7 @@ test('已审核的历史行显示后来补录的款式品牌，并区分订单�
   expect(cells).toHaveLength(3)
   expect(cells[0].text()).toContain('【测试】款式后来补录的品牌')
   expect(cells[0].get('.order-brand-source').text()).toBe('款式当前品牌')
-  expect(cells[1].text()).toBe('—')
+  expect(cells[1].text()).toBe('未指定')
   expect(cells[2].text()).toBe('【测试】下单时的品牌')
   expect(wrapper.findAllComponents(BrandSelect)).toHaveLength(0)
 })

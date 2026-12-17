@@ -19,6 +19,7 @@
  *   测试状态：待功能回归；历史测试记录待追溯
  *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
  * 最近测试时间、测试人员及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
+ * 修改标记：ZY-ERP-20261217-PR1修复，订单品牌来源与历史快照。
  */
 package org.dromara.web.controller;
 
@@ -115,16 +116,16 @@ public class CustomerOrderController {
         catch (NumberFormatException e) { return 0; }
     }
 
-    /** 查询单款和套装的有效规格，通过款式范围校验后，同时返回当前启用的默认品牌。 */
+    /** 查询单款和套装的有效规格，通过款式范围校验后，同时返回款式当前关联的品牌。 */
     @GetMapping("/styles/{id}")
     public R<Map<String,Object>> style(@PathVariable Long id) {
         var context = boms.context(id);
         if (context.getData() == null) return context;
         var data = new LinkedHashMap<>(context.getData());
-        // 选款时读取最新关联，录单页的品牌候选请求未完成也能立即显示默认值。
+        // 选款时读取最新关联，无需等待列表的品牌筛选候选加载。
         var brands = jdbc.queryForList("""
             SELECT b.id::text AS value,b.name AS label
-            FROM rd_style s JOIN biz_brand b ON b.id=s.brand_id AND b.status='0'
+            FROM rd_style s JOIN biz_brand b ON b.id=s.brand_id
             WHERE s.style_id=?
             """, id);
         data.put("defaultBrand", brands.isEmpty() ? null : brands.getFirst());
@@ -306,13 +307,20 @@ public class CustomerOrderController {
         }
         var legacyStyleIds=new LinkedHashSet<Long>();
         for (var line : legacyBrandLines) addDisplayId(legacyStyleIds,line.get("styleId"));
-        var currentBrandNames=displayLabels("""
-            SELECT s.style_id::text AS id,b.name AS label
-            FROM rd_style s JOIN biz_brand b ON b.id=s.brand_id AND b.status='0'
+        var currentBrands=displayRows("""
+            SELECT s.style_id::text AS id,b.id::text AS brand_id,b.name AS label
+            FROM rd_style s JOIN biz_brand b ON b.id=s.brand_id
             WHERE s.style_id IN (%s)
             """,legacyStyleIds);
-        // 参考名称使用独立字段，订单品牌筛选、列表汇总及写入继续使用订单快照。
-        for (var line : legacyBrandLines) fillDisplayLabel(line,"currentStyleBrandName",currentBrandNames,line.get("styleId"));
+        var currentBrandByStyle=new HashMap<String,Map<String,Object>>();
+        for (var brand:currentBrands) currentBrandByStyle.put(textId(brand.get("id")),brand);
+        // 展示当前款式品牌的 ID 和名称，供旧订单读取参考。查询结果不写回历史订单快照。
+        for (var line : legacyBrandLines) {
+            var brand=currentBrandByStyle.get(textId(line.get("styleId")));
+            if (brand==null) continue;
+            line.put("currentStyleBrandId",textId(brand.get("brand_id")));
+            line.put("currentStyleBrandName",Objects.toString(brand.get("label"),""));
+        }
     }
 
     /** 收集一个订单 JSON 中要解析的颜色、尺码、套装规格和子款主键。 / Collect reference IDs from a saved order snapshot for batched label lookup. */
@@ -578,7 +586,8 @@ public class CustomerOrderController {
                     throw new ServiceException("PO "+no+" 的款式或数量无效");
                 if (!combinations.add(List.of(line.styleId().toString(),Objects.toString(line.colorId(),""),Objects.toString(line.sizeId(),""),Objects.toString(line.setSpecId(),""))))
                     throw new ServiceException("PO "+no+" 存在重复款式规格，请合并数量");
-                var source = jdbc.queryForMap("SELECT s.internal_code,s.style_name,s.production_mode,s.status,b.id AS active_brand_id                     FROM rd_style s LEFT JOIN biz_brand b ON b.id=s.brand_id AND b.status='0' WHERE s.style_id=?",line.styleId());
+                // 锁住款式关联直至订单提交，保证新增明细品牌快照一致。
+                var source = jdbc.queryForMap("SELECT s.internal_code,s.style_name,s.production_mode,s.status,s.brand_id FROM rd_style s WHERE s.style_id=? FOR SHARE",line.styleId());
                 if (!"0".equals(source.get("status"))) throw new ServiceException("PO "+no+" 选用了停用款式");
                 if ("single".equals(source.get("production_mode")) && Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM rd_style_member m JOIN rd_style parent ON parent.style_id=m.style_id
@@ -593,20 +602,25 @@ public class CustomerOrderController {
                 snapshot.put("processingAmount",line.unitPrice()==null ? null : line.unitPrice().multiply(BigDecimal.valueOf(line.quantity())).setScale(2));
                 var old = oldLines.getOrDefault(line.key().toString(),Map.of());
                 if (!line.styleId().toString().equals(Objects.toString(old.get("styleId"),""))) old = Map.of();
-                var oldBrand = BrandReference.id(old.get("brandId"));
-                // 新行默认沿用款式的启用品牌；已存行省略字段时保持原品牌，空字符串表示明确清除。
-                var nextBrand = line.brandId() == null
-                    ? old.isEmpty() ? BrandReference.id(source.get("active_brand_id")) : oldBrand
-                    : BrandReference.id(line.brandId());
-                if (nextBrand != null && !nextBrand.equals(oldBrand)) {
-                    snapshot.putAll(BrandReference.active(jdbc,nextBrand));
-                } else if (!old.isEmpty() && !old.containsKey("brandId") && line.brandId()==null) {
-                    // 旧草稿只改其他字段时保留品牌未接入的状态；显式传空字符串仍记录为留空。
+                // 品牌只能由款式决定，忽略客户端提交的品牌字段。已有明细的快照（包括明确留空）不随档案变更。
+                if (!old.isEmpty() && !old.containsKey("brandId")) {
+                    // 品牌接入之前的历史明细保持原始状态，不能把展示参考写成历史快照。
                     snapshot.remove("brandId");
                     snapshot.remove("brandName");
+                } else if (!old.isEmpty()) {
+                    snapshot.put("brandId",old.get("brandId"));
+                    snapshot.put("brandName",old.get("brandName"));
                 } else {
-                    snapshot.put("brandId",nextBrand == null ? null : nextBrand.toString());
-                    snapshot.put("brandName",nextBrand == null ? null : old.get("brandName"));
+                    // 停用品牌仍是款式已有的关联，订单必须如实记录；锁住品牌直至快照完成。
+                    Long brandId = BrandReference.id(source.get("brand_id"));
+                    if (brandId == null) {
+                        snapshot.put("brandId",null);
+                        snapshot.put("brandName",null);
+                    } else {
+                        var brands = jdbc.queryForList("SELECT id::text AS \"brandId\",name AS \"brandName\" FROM biz_brand WHERE id=? FOR SHARE",brandId);
+                        if (brands.isEmpty()) throw new ServiceException("款式关联的品牌不存在，请先检查款式档案");
+                        snapshot.putAll(brands.getFirst());
+                    }
                 }
                 snapshot.put("styleName",source.get("internal_code")+" · "+source.get("style_name"));
                 snapshot.put("productionMode",source.get("production_mode"));

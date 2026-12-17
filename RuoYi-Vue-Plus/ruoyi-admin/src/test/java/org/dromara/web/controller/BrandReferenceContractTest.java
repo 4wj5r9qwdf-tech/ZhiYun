@@ -3,6 +3,7 @@
  * 设计思路：真实 PostgreSQL 校验 FK、编码流水和跨档案引用，测试事务始终回滚。
  * 实现方法：本地开发库中调用控制器业务方法，替身仅负责当前身份、审计及无关 BOM 计算。
  * 依赖：品牌档案迁移、ZY_BRAND_TEST_DB 开关及本地 DB_* 配置。
+ * 2026-12-17，JY（Codex 辅助）：回归只读品牌、停用和历史快照，测试自行创建单据资料。
  */
 package org.dromara.web.controller;
 
@@ -96,19 +97,19 @@ class BrandReferenceContractTest {
                 var document = Map.<String,Object>of("document",Map.of("pos",saved));
                 assertEquals(name,snapshot(validate(orders,line(key,style,id),document)).get("brandName"));
                 assertEquals(name,snapshot(validate(orders,initial,document)).get("brandName"));
-                assertNull(snapshot(validate(orders,line(key,style,""),document)).get("brandId"));
-                assertNull(snapshot(validate(orders,line(key,style,""),document)).get("brandName"));
-                assertThrows(ServiceException.class,()->validate(orders,line(UUID.randomUUID(),style,id),document));
-                assertNull(snapshot(validate(orders,line(UUID.randomUUID(),style,null),document)).get("brandId"));
+                assertEquals(id,snapshot(validate(orders,line(key,style,""),document)).get("brandId"));
+                assertEquals(name,snapshot(validate(orders,line(key,style,""),document)).get("brandName"));
+                assertEquals(id,snapshot(validate(orders,line(UUID.randomUUID(),style,null),document)).get("brandId"));
+                assertEquals(name+" 改名",snapshot(validate(orders,line(UUID.randomUUID(),style,"999999"),document)).get("brandName"));
 
                 String imported = brands.importRow(new BrandController.Input("",name+" 导入","","",null,"0","")).getData();
                 // 同一客户经营多个品牌；品牌侧只在具有客户权限时显示其名称。
                 String customerName = name+" 客户";
                 Long customer = jdbc.queryForObject("""
                     INSERT INTO customer_master(customer_name,sales_representative_id)
-                    VALUES (?,(SELECT sales_representative_id FROM customer_master ORDER BY customer_id LIMIT 1))
+                    VALUES (?,?)
                     RETURNING customer_id
-                    """, Long.class,customerName);
+                    """, Long.class,customerName,OrderTestFixtures.salesperson(jdbc));
                 jdbc.update("INSERT INTO biz_customer_brand(customer_id,brand_id) VALUES (?,?),(?,?)",
                     customer,Long.parseLong(id),customer,Long.parseLong(imported));
                 assertFalse(brands.list(name,"1").getData().getFirst().containsKey("customerNames"));
@@ -146,11 +147,7 @@ class BrandReferenceContractTest {
                 String nameA=prefix+" 甲",nameB=prefix+" 乙";
                 String brandA=brands.create(new BrandController.Input("T"+suffix+"A",nameA,"","",null,"0","")).getData();
                 String brandB=brands.create(new BrandController.Input("T"+suffix+"B",nameB,"","",null,"0","")).getData();
-                Long sales=jdbc.queryForObject("""
-                    SELECT s.user_id FROM sys_user s JOIN sys_user_business_duty d ON d.user_id=s.user_id
-                    WHERE s.del_flag='0' AND s.status='0' AND s.user_name<>'admin' AND d.duty_code='SALES'
-                    ORDER BY s.user_id LIMIT 1
-                    """,Long.class);
+                Long sales = OrderTestFixtures.salesperson(jdbc);
                 String name="【测试】多品牌客户 "+suffix,other="【测试】同品牌客户 "+suffix;
                 var payload=new LinkedHashMap<String,Object>(Map.of(
                     "customer_name",name,"sales_representative_id",sales,"brandIds",List.of(brandA,brandB,brandA)));
@@ -267,7 +264,7 @@ class BrandReferenceContractTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named="ZY_BRAND_TEST_DB",matches="1")
-    void savesDefaultOverriddenAndClearedOrderBrandsAndReadsThemBack() {
+    void savesStyleBrandAndPreservesExistingOrderSnapshots() {
         var datasource = localDatasource();
         var jdbc = new JdbcTemplate(datasource);
         var brands = new BrandController(jdbc, null, null);
@@ -293,11 +290,8 @@ class BrandReferenceContractTest {
                 when(bom.context(style)).thenReturn(R.ok(Map.of("parts", List.of(), "specs", List.of())));
                 assertEquals(Map.of("value", first, "label", firstName), orders.style(style).getData().get("defaultBrand"));
 
-                Long sales = jdbc.queryForObject("""
-                    SELECT s.user_id FROM sys_user s JOIN sys_user_business_duty d ON d.user_id=s.user_id
-                    WHERE s.del_flag='0' AND s.status='0' AND d.duty_code='SALES' ORDER BY s.user_id LIMIT 1
-                    """, Long.class);
-                Long company = jdbc.queryForObject("SELECT company_id FROM sys_company WHERE status='0' AND del_flag='0' ORDER BY company_id LIMIT 1", Long.class);
+                Long sales = OrderTestFixtures.salesperson(jdbc);
+                Long company = OrderTestFixtures.company(jdbc);
                 Long customer = jdbc.queryForObject("""
                     INSERT INTO customer_master(customer_name,sales_representative_id) VALUES (?,?) RETURNING customer_id
                     """, Long.class, "【测试】订单品牌客户 " + suffix, sales);
@@ -311,15 +305,32 @@ class BrandReferenceContractTest {
 
                 int revision = ((Number) reopened.get("revision")).intValue();
                 orders.save(orderInput(id, revision, orderNo, customer, company, sales, line(key, style, manual)));
-                // 品牌后来改名，订单仍显示当时选择的名称快照。
-                brands.update(Long.parseLong(manual), new BrandController.Input("Q" + suffix + "B", manualName + "改名", "", "", null, "0", ""));
+                // 客户端不能改选品牌；款式换牌、品牌改名后旧行仍显示原快照。
+                jdbc.update("UPDATE rd_style SET brand_id=? WHERE style_id=?",Long.parseLong(manual),style);
+                brands.update(Long.parseLong(first), new BrandController.Input("Q" + suffix + "A", firstName + "改名", "", "", null, "0", ""));
                 reopened = orders.detail(id).getData();
-                assertEquals(manual, orderLine(reopened).get("brandId"));
-                assertEquals(manualName, orderLine(reopened).get("brandName"));
+                assertEquals(first, orderLine(reopened).get("brandId"));
+                assertEquals(firstName, orderLine(reopened).get("brandName"));
                 assertNull(orderLine(reopened).get("currentStyleBrandName"));
 
                 revision = ((Number) reopened.get("revision")).intValue();
-                var cleared = orders.save(orderInput(id, revision, orderNo, customer, company, sales, line(key, style, ""))).getData();
+                var unchanged = orders.save(orderInput(id, revision, orderNo, customer, company, sales, line(key, style, ""))).getData();
+                assertEquals(first,orderLine(unchanged).get("brandId"));
+                assertEquals(firstName,orderLine(unchanged).get("brandName"));
+                // 另一条新明细使用保存时的当前款式品牌，即使请求试图指定其他品牌。
+                var newLine = validate(orders,line(UUID.randomUUID(),style,first),Map.of());
+                assertEquals(manual,snapshot(newLine).get("brandId"));
+                assertEquals(manualName,snapshot(newLine).get("brandName"));
+                jdbc.update("UPDATE rd_style SET brand_id=NULL WHERE style_id=?",style);
+                var noBrand=validate(orders,line(UUID.randomUUID(),style,first),Map.of());
+                assertNull(snapshot(noBrand).get("brandId"));
+                assertNull(snapshot(noBrand).get("brandName"));
+                jdbc.update("UPDATE rd_style SET brand_id=? WHERE style_id=?",Long.parseLong(manual),style);
+                // 模拟已有订单曾经明确留空；继续编辑不能用款式当前品牌覆盖。
+                jdbc.update("UPDATE biz_customer_order SET document=jsonb_set(jsonb_set(document,'{pos,0,lines,0,brandId}','null'::jsonb),'{pos,0,lines,0,brandName}','null'::jsonb) WHERE id=?",id);
+                reopened=orders.detail(id).getData();
+                revision=((Number) reopened.get("revision")).intValue();
+                var cleared=orders.save(orderInput(id,revision,orderNo,customer,company,sales,line(key,style,manual))).getData();
                 assertNull(orderLine(cleared).get("brandId"));
                 assertNull(orderLine(cleared).get("brandName"));
                 assertNull(orderLine(orders.detail(id).getData()).get("brandName"));
@@ -333,20 +344,21 @@ class BrandReferenceContractTest {
                 // 模拟品牌字段接入前创建的旧单。普通编辑不应把未记录品牌变成明确留空。
                 jdbc.update("UPDATE biz_customer_order SET document=document #- '{pos,0,lines,0,brandName}' #- '{pos,0,lines,0,brandId}' WHERE id=?", id);
                 var legacy = orders.detail(id).getData();
-                assertEquals(firstName, orderLine(legacy).get("currentStyleBrandName"));
+                assertEquals(manualName, orderLine(legacy).get("currentStyleBrandName"));
                 assertFalse(orderLine(legacy).containsKey("brandId"));
                 revision = ((Number) legacy.get("revision")).intValue();
                 orders.save(orderInput(id, revision, orderNo, customer, company, sales, line(key, style, null)));
                 jdbc.update("UPDATE biz_customer_order SET status='approved' WHERE id=?", id);
                 var approved = orders.detail(id).getData();
-                assertEquals(firstName, orderLine(approved).get("currentStyleBrandName"));
+                assertEquals(manualName, orderLine(approved).get("currentStyleBrandName"));
                 assertFalse(orderLine(approved).containsKey("brandId"));
                 assertFalse(Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT jsonb_exists(document #> '{pos,0,lines,0}', 'currentStyleBrandName') FROM biz_customer_order WHERE id=?
                     """, Boolean.class, id)));
-                brands.setStatus(Long.parseLong(first), new BrandController.StatusInput("1"));
-                assertNull(orderLine(orders.detail(id).getData()).get("currentStyleBrandName"));
-                assertNull(orders.style(style).getData().get("defaultBrand"));
+                brands.setStatus(Long.parseLong(manual), new BrandController.StatusInput("1"));
+                assertEquals(manualName,orderLine(orders.detail(id).getData()).get("currentStyleBrandName"));
+                assertEquals(Map.of("value",manual,"label",manualName),orders.style(style).getData().get("defaultBrand"));
+                assertEquals(manualName,snapshot(validate(orders,line(UUID.randomUUID(),style,""),Map.of())).get("brandName"));
             });
         }
     }
