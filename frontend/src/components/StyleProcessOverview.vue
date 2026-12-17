@@ -1,9 +1,29 @@
 <!--
+文件版本：1.0.0
 文件用途：款式工艺方案整款总览。
 功能目的：同屏核对不同裁剪类型的部件、裁片和工序，可直接定位编排。
 设计思路：横排只表达工序顺序，箭头仅代表已设置的直接前序，跨部件前序在展开明细中核对。
 实现方法：共用方案节点和全款序号，展开状态仅保存在当前页面。
-依赖与引用：styleProcessRoutes.ts、StyleProcessPlanManage.vue、Ant Design Vue。
+关键约束：仅处理组件收到的参数及事件，业务保存和权限校验由调用方与服务端共同负责。
+依赖与引用：frontend/src/utils/styleProcessRoutes.ts、frontend/src/views/StyleProcessPlanManage.vue、Ant Design Vue。
+初始开发人员：待追溯
+初始开发时间：待追溯
+当前责任人：待确认
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
+文件用途：款式工艺方案整款总览。
+功能目的：同屏核对不同裁剪类型的部件、裁片和工序，可直接定位编排。
+设计思路：横排只表达工序顺序，箭头仅代表已设置的直接前序，跨部件前序在展开明细中核对。
+实现方法：共用方案节点和全款序号，展开状态仅保存在当前页面。
+依赖与引用：frontend/src/utils/styleProcessRoutes.ts、frontend/src/views/StyleProcessPlanManage.vue、Ant Design Vue。
 最近修改：2026-12-15，Codex 辅助。测试见款式工艺方案任务记录。
 -->
 <script setup lang="ts">

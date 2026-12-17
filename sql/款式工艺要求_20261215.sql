@@ -1,3 +1,21 @@
+-- 文件版本：1.0.0
+-- 文件用途：建立独立的款式工艺要求、发布版本及工序引用。
+-- 功能目的：面料松布和操作提示可随版本传递，反查具体工艺方案与工序。
+-- 设计思路：BOM 和工序版本使用外键，发布内容保存结构化快照，单张要求单仅有一份编辑草稿。
+-- 实现方法：BOM 和工序版本使用外键，发布内容保存结构化快照，单张要求单仅有一份编辑草稿。
+-- 关键约束：按发布顺序使用本脚本，检查现存数据与约束后提交事务，避免改变历史数据口径。
+-- 依赖与引用：款式BOM_20261111.sql、款式工艺方案_20261214.sql。维护责任 JY，Codex 辅助，2026-12-15。
+-- 初始开发人员：待追溯
+-- 初始开发时间：待追溯
+-- 当前责任人：待确认
+-- 最近修改人员：JY（Codex 辅助）
+-- 最近修改时间：2026-12-17
+-- 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+-- 最近测试时间：2026-12-17
+-- 测试人员：待确认（Codex 辅助）
+-- 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+-- 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+-- 既有文件头记录（仅供追溯）
 -- 文件用途：建立独立的款式工艺要求、发布版本及工序引用。
 -- 功能目的：面料松布和操作提示可随版本传递，反查具体工艺方案与工序。
 -- 设计与实现：BOM 和工序版本使用外键，发布内容保存结构化快照，单张要求单仅有一份编辑草稿。
@@ -57,4 +75,27 @@ BEGIN
     EXECUTE format('GRANT SELECT,INSERT ON rd_style_process_requirement_ref TO %I',app_role);
     EXECUTE format('GRANT USAGE,SELECT ON SEQUENCE rd_style_requirement_no_seq,rd_style_requirement_id_seq,rd_style_requirement_version_id_seq TO %I',app_role);
 END $$;
+
+COMMENT ON TABLE rd_style_requirement IS '款式技术要求单主档，归集该款各次草稿和发布版本';
+COMMENT ON COLUMN rd_style_requirement.id IS '技术要求单内部主键，供各版要求引用';
+COMMENT ON COLUMN rd_style_requirement.style_id IS '要求所属款式，关联 rd_style.style_id';
+COMMENT ON COLUMN rd_style_requirement.code IS '独立技术要求单号，按业务日和序列自动生成';
+COMMENT ON COLUMN rd_style_requirement.created_by IS '创建该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN rd_style_requirement.created_at IS '该记录首次保存的时间';
+COMMENT ON COLUMN rd_style_requirement_version.id IS '要求版本内部主键，供工艺方案引用';
+COMMENT ON COLUMN rd_style_requirement_version.requirement_id IS '所属技术要求单，关联 rd_style_requirement.id';
+COMMENT ON COLUMN rd_style_requirement_version.version_no IS '同一要求单内递增的页签版本号';
+COMMENT ON COLUMN rd_style_requirement_version.revision IS '版本修订号，防止并发编辑或发布覆盖最新内容';
+COMMENT ON COLUMN rd_style_requirement_version.state IS 'draft=当前可编辑草稿，published=已发布版本，供工艺方案只读引用';
+COMMENT ON COLUMN rd_style_requirement_version.bom_id IS '确定松布材料来源的 BOM，关联 rd_style_bom.id，可空';
+COMMENT ON COLUMN rd_style_requirement_version.document IS '松布、操作和质量要求的结构化版本内容';
+COMMENT ON COLUMN rd_style_requirement_version.updated_by IS '最后修改该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN rd_style_requirement_version.updated_at IS '该记录最近修改的时间';
+COMMENT ON COLUMN rd_style_requirement_version.published_by IS '审核发布人员，对应 sys_user.user_id，草稿为空';
+COMMENT ON COLUMN rd_style_requirement_version.published_at IS '审核发布时间，草稿为空';
+COMMENT ON COLUMN rd_style_process_requirement_ref.version_id IS '引用工艺版本，与 node_key 一同关联 rd_style_process_node_ref.version_id 和 node_key';
+COMMENT ON COLUMN rd_style_process_requirement_ref.node_key IS '引用工序的稳定节点键，与 version_id 一同关联 rd_style_process_node_ref.version_id 和 node_key';
+COMMENT ON COLUMN rd_style_process_requirement_ref.requirement_version_id IS '引用的已发布要求版本，关联 rd_style_requirement_version.id';
+COMMENT ON COLUMN rd_style_process_requirement_ref.entry_key IS '要求版本文档中的条目标识，用于取回实际引用的要求';
+
 COMMIT;

@@ -1,8 +1,28 @@
 <!--
+文件版本：1.0.0
+文件用途：独立编制、审核发布及查阅款式工艺要求。
+功能目的：逐条编排普通提示、松布控制和首件确认，按勾选范围批量设置松布，并反查工序引用。
+设计思路：复用标准列表、选款、工段导航、有序明细、侧边录入和固定操作栏及本机草稿恢复。审核后只读、修订复制新草稿。
+实现方法：复用标准列表、选款、工段导航、有序明细、侧边录入和固定操作栏及本机草稿恢复。审核后只读、修订复制新草稿。
+关键约束：客户端保留现有请求和数据权限边界，界面显隐不代替服务端授权。
+依赖与引用：StyleRequirementController、frontend/src/composables/useDocumentBackup.ts、frontend/src/components/OperationGuidance.vue、StandardFormDrawer、frontend/src/utils/styleRequirements.ts。
+初始开发人员：待追溯
+初始开发时间：待追溯
+当前责任人：待确认
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
 文件用途：独立编制、审核发布及查阅款式工艺要求。
 功能目的：逐条编排普通提示、松布控制和首件确认，按勾选范围批量设置松布，并反查工序引用。
 设计与实现：复用标准列表、选款、工段导航、有序明细、侧边录入和固定操作栏及本机草稿恢复。审核后只读、修订复制新草稿。
-依赖：StyleRequirementController、useDocumentBackup.ts、OperationGuidance.vue、StandardFormDrawer、styleRequirements.ts。
+依赖：StyleRequirementController、frontend/src/composables/useDocumentBackup.ts、frontend/src/components/OperationGuidance.vue、StandardFormDrawer、frontend/src/utils/styleRequirements.ts。
 维护责任 JY，Codex 辅助，2026-12-15。测试见款式工艺要求功能任务。
 -->
 <script setup lang="ts">

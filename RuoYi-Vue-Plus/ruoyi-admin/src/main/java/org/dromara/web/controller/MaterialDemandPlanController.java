@@ -518,6 +518,8 @@ public class MaterialDemandPlanController {
         if(reason.length()>500)throw new ServiceException("操作原因最多500字");
         if("request_unapprove".equals(action))return requestReverseApproval(id,before,reason);
 
+        // 流程绑定决定草稿走提审还是直接审核。只有完整算料的草稿可进入正式审核。
+        // 退回、撤回和取消分别走现有权限与状态检查，便于清理来源已经失效的旧需求。
         String target;
         switch(action){
             case "submit" -> {
@@ -552,6 +554,7 @@ public class MaterialDemandPlanController {
             default -> throw new ServiceException("未知的需求计划操作");
         }
 
+        // 有效来源在订单锁内检查。失效时在更新需求和创建工作流实例之前停止。
         if (advancing) plans.requireActiveOutputSource(before);
         int nextRevision=request.revision()+1;
         // 同一动作多次判断时复用命名参数，避免状态、操作人和原因错位。状态和修订号仍用于并发校验。

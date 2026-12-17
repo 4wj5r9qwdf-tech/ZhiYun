@@ -1,10 +1,30 @@
 <!--
+文件版本：1.0.0
 文件用途：物料需求计划的新编制工作区。
 功能目的：以物料规格颜色核对基础用量、填写计划准备总量，并按 PO 查看来源。
 设计思路：主表展示基础用量和总加备量，取整增量按需查看；支持按库存或采购单位直接填写总量。
 实现方法：从单据明细计算实时汇总；配置加备沿用单据服务，分配修改仍回写原始来源行。
 关键约束：库存单位为权威数量；多 PO 分配之和即整组需求，禁止合并不同规格、颜色或供料方式。
-依赖与引用：MaterialDemandPlanManage.vue；StandardColumnSettings.vue；materialDemandAllocation.ts；物料需求计划功能任务。
+依赖与引用：frontend/src/views/MaterialDemandPlanManage.vue；StandardColumnSettings.vue；frontend/src/utils/materialDemandAllocation.ts；物料需求计划功能任务。
+初始开发人员：待追溯
+初始开发时间：待追溯
+当前责任人：待确认
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
+文件用途：物料需求计划的新编制工作区。
+功能目的：以物料规格颜色核对基础用量、填写计划准备总量，并按 PO 查看来源。
+设计思路：主表展示基础用量和总加备量，取整增量按需查看；支持按库存或采购单位直接填写总量。
+实现方法：从单据明细计算实时汇总；配置加备沿用单据服务，分配修改仍回写原始来源行。
+关键约束：库存单位为权威数量；多 PO 分配之和即整组需求，禁止合并不同规格、颜色或供料方式。
+依赖与引用：frontend/src/views/MaterialDemandPlanManage.vue；StandardColumnSettings.vue；frontend/src/utils/materialDemandAllocation.ts；物料需求计划功能任务。
 初始开发人员、责任人：待确认；AI辅助工具：Codex；开发时间：2026-12-11；测试状态：见功能任务记录。
 -->
 <script setup lang="ts">

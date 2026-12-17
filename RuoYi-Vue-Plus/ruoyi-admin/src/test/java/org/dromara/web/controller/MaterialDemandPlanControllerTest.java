@@ -1,11 +1,31 @@
 /*
+ * 文件版本：1.0.0
+ * 文件用途：验证物料需求计划控制器对嵌套请求字段和 ID 类型的处理。
+ * 功能目的：确保请求中的业务 ID 保持十进制字符串，且空集合准确对应无变更。
+ * 设计思路：先以 Jackson 3 反序列化真实 JSON 请求，再验证明细 ID 转换和参数校验。
+ * 实现方法：覆盖大整数字符串、数值型和非法 ID 拒绝、null 与空列表行为。
+ * 关键约束：Jackson 不得先把大整数转为 Long/Double 后再校验来源类型。
+ * 依赖与引用：RuoYi-Vue-Plus/ruoyi-admin/src/main/java/org/dromara/web/controller/MaterialDemandPlanController.java；Docs/API/物料需求计划API.md
+ * 初始开发人员：待追溯
+ * 初始开发时间：待追溯
+ * 当前责任人：JY
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
+/*
  * 文件用途：验证物料需求计划控制器对嵌套请求字段和 ID 类型的处理。
  * 文件版本：1.0.0
  * 功能目的：确保请求中的业务 ID 保持十进制字符串，且空集合准确对应无变更。
  * 设计思路：先以 Jackson 3 反序列化真实 JSON 请求，再验证明细 ID 转换和参数校验。
  * 实现方法：覆盖大整数字符串、数值型和非法 ID 拒绝、null 与空列表行为。
  * 关键约束：Jackson 不得先把大整数转为 Long/Double 后再校验来源类型。
- * 依赖与引用：MaterialDemandPlanController.java；Docs/API/物料需求计划API.md
+ * 依赖与引用：RuoYi-Vue-Plus/ruoyi-admin/src/main/java/org/dromara/web/controller/MaterialDemandPlanController.java；Docs/API/物料需求计划API.md
  * 当前责任人：JY
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）

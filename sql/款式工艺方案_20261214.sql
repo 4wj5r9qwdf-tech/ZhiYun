@@ -1,3 +1,21 @@
+-- 文件版本：1.0.0
+-- 文件用途：建立款式工艺方案、可审核发布的版本与工序引用权限。
+-- 功能目的：建立款式工艺方案、可审核发布的版本与工序引用权限
+-- 设计思路：按本文所列业务入口和约束组织处理。
+-- 实现方法：按本文所列业务入口和约束组织处理。
+-- 关键约束：按发布顺序使用本脚本，检查现存数据与约束后提交事务，避免改变历史数据口径。
+-- 依赖与引用：款式档案、研发菜单、工段工序资料、款式部件裁剪构成。
+-- 初始开发人员：待追溯
+-- 初始开发时间：待追溯
+-- 当前责任人：待确认
+-- 最近修改人员：JY（Codex 辅助）
+-- 最近修改时间：2026-12-17
+-- 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+-- 最近测试时间：2026-12-17
+-- 测试人员：待确认（Codex 辅助）
+-- 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+-- 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+-- 既有文件头记录（仅供追溯）
 -- 文件用途：建立款式工艺方案、可审核发布的版本与工序引用权限。
 -- 设计：方案挂在款式；一份方案可有多版和一份并发可编辑草稿。
 -- 版本保存完整路线快照，引用表以外键保护使用过的工段和工序。
@@ -65,4 +83,28 @@ BEGIN
     EXECUTE format('GRANT SELECT, INSERT, DELETE ON rd_style_process_node_ref TO %I',app_role);
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE rd_style_process_no_seq,rd_style_process_plan_id_seq,rd_style_process_version_id_seq TO %I',app_role);
 END $$;
+
+COMMENT ON COLUMN rd_style_process_plan.id IS '工艺方案内部主键，供方案的草稿及发布版本引用';
+COMMENT ON COLUMN rd_style_process_plan.style_id IS '方案所属款式或子款，关联 rd_style.style_id';
+COMMENT ON COLUMN rd_style_process_plan.plan_no IS '独立工艺方案号，按业务日和序列自动生成';
+COMMENT ON COLUMN rd_style_process_plan.created_by IS '创建该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN rd_style_process_plan.created_at IS '该记录首次保存的时间';
+COMMENT ON COLUMN rd_style_process_version.id IS '工艺方案版本主键，供工序节点及引用定位';
+COMMENT ON COLUMN rd_style_process_version.plan_id IS '所属方案，关联 rd_style_process_plan.id';
+COMMENT ON COLUMN rd_style_process_version.version_no IS '同一方案内递增的业务版本号';
+COMMENT ON COLUMN rd_style_process_version.revision IS '本版本编辑修订号，保存与发布必须匹配当前值';
+COMMENT ON COLUMN rd_style_process_version.state IS 'draft=可编辑草稿且每方案最多一个，published=已审核的只读发布版';
+COMMENT ON COLUMN rd_style_process_version.source_id IS '修订所基于的源版本，关联 rd_style_process_version.id，初版可空';
+COMMENT ON COLUMN rd_style_process_version.document IS '工序顺序、前序、计价、要求与部件构成的版本快照';
+COMMENT ON COLUMN rd_style_process_version.created_by IS '创建该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN rd_style_process_version.created_at IS '该记录首次保存的时间';
+COMMENT ON COLUMN rd_style_process_version.updated_by IS '最后修改该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN rd_style_process_version.updated_at IS '该记录最近修改的时间';
+COMMENT ON COLUMN rd_style_process_version.published_by IS '审核发布人员，对应 sys_user.user_id，草稿为空';
+COMMENT ON COLUMN rd_style_process_version.published_at IS '该版本审核发布的时间，草稿为空';
+COMMENT ON COLUMN rd_style_process_node_ref.version_id IS '所属工艺版本，关联 rd_style_process_version.id';
+COMMENT ON COLUMN rd_style_process_node_ref.node_key IS '该版本内的稳定工序节点键，供前序及技术要求引用';
+COMMENT ON COLUMN rd_style_process_node_ref.stage_id IS '节点引用的实际工段，关联 biz_production_stage.id';
+COMMENT ON COLUMN rd_style_process_node_ref.operation_id IS '节点引用的实际工序，关联 biz_production_operation.id';
+
 COMMIT;

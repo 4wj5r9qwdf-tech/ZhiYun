@@ -1,9 +1,29 @@
+/*
+ * 文件版本：1.0.0
+ * 文件用途：验证工艺方案裁剪类型提示与构成总览。
+ * 功能目的：防止混用整款与部件规则、越权查阅或在预览中出现审核操作。
+ * 设计思路：以模拟的工艺方案和构成单隔离权限及数据变化，核对两个入口。
+ * 实现方法：挂载页面、模拟查询接口，检查选项、提示、响应归属和总览操作。
+ * 关键约束：用受控测试输入验证预期结果，测试代码和夹具不能操作真实履约单据。
+ * 依赖与引用：frontend/src/views/StyleProcessPlanManage.vue、frontend/src/views/StyleCutStructureManage.vue、frontend/src/components/StyleCutOverview.vue。
+ * 初始开发人员：待追溯
+ * 初始开发时间：待追溯
+ * 当前责任人：JY，Codex 辅助，2026-12-15。验证记录见款式工艺方案功能任务。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
 /**
  * 文件用途：验证工艺方案裁剪类型提示与构成总览。
  * 功能目的：防止混用整款与部件规则、越权查阅或在预览中出现审核操作。
  * 设计思路：以模拟的工艺方案和构成单隔离权限及数据变化，核对两个入口。
  * 实现方法：挂载页面、模拟查询接口，检查选项、提示、响应归属和总览操作。
- * 依赖与引用：StyleProcessPlanManage.vue、StyleCutStructureManage.vue、StyleCutOverview.vue。
+ * 依赖与引用：frontend/src/views/StyleProcessPlanManage.vue、frontend/src/views/StyleCutStructureManage.vue、frontend/src/components/StyleCutOverview.vue。
  * 维护责任：JY，Codex 辅助，2026-12-15。验证记录见款式工艺方案功能任务。
  */
 import { afterEach, expect, it, vi } from 'vitest'

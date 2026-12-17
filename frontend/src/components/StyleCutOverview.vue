@@ -1,9 +1,29 @@
 <!--
+文件版本：1.0.0
 文件用途：款式裁剪构成总览。
 功能目的：在构成单及工艺方案中以相同方式核对已保存的裁剪类型、部件、分包与用片量。
 设计思路：只读展示传入的单据，业务操作由来源页面按权限提供。
 实现方法：按裁剪类型分组，独立分包不占合包序号，内容单独滚动。
-依赖与引用：styleCutStructure.ts、StyleCutStructureManage.vue、StyleProcessPlanManage.vue。
+关键约束：仅处理组件收到的参数及事件，业务保存和权限校验由调用方与服务端共同负责。
+依赖与引用：frontend/src/utils/styleCutStructure.ts、frontend/src/views/StyleCutStructureManage.vue、frontend/src/views/StyleProcessPlanManage.vue。
+初始开发人员：待追溯
+初始开发时间：待追溯
+当前责任人：JY，Codex 辅助，2026-12-15。测试见款式工艺方案功能任务。
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
+文件用途：款式裁剪构成总览。
+功能目的：在构成单及工艺方案中以相同方式核对已保存的裁剪类型、部件、分包与用片量。
+设计思路：只读展示传入的单据，业务操作由来源页面按权限提供。
+实现方法：按裁剪类型分组，独立分包不占合包序号，内容单独滚动。
+依赖与引用：frontend/src/utils/styleCutStructure.ts、frontend/src/views/StyleCutStructureManage.vue、frontend/src/views/StyleProcessPlanManage.vue。
 维护责任：JY，Codex 辅助，2026-12-15。测试见款式工艺方案功能任务。
 -->
 <script setup lang="ts">

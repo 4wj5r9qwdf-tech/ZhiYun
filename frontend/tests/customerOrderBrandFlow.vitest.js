@@ -1,8 +1,28 @@
 /*
+ * 文件版本：1.0.0
+ * 文件用途：验收客户订单明细的款式品牌只读带入及重新回读
  * 功能目的：验收客户订单明细的款式品牌只读带入及重新回读。
  * 设计思路：挂载实际订单页面；模拟订单接口及尚未返回的品牌候选请求。
  * 实现方法：分别选单款和套装，核对草稿写入请求、列表及从详情接口重新打开后的品牌。
- * 依赖：CustomerOrderManage.vue、BrandSelect.vue、Vitest。
+ * 关键约束：用受控测试输入验证预期结果，测试代码和夹具不能操作真实履约单据。
+ * 依赖与引用：frontend/src/views/CustomerOrderManage.vue、frontend/src/components/BrandSelect.vue、Vitest。
+ * 初始开发人员：待追溯
+ * 初始开发时间：待追溯
+ * 当前责任人：待确认
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
+/*
+ * 功能目的：验收客户订单明细的款式品牌只读带入及重新回读。
+ * 设计思路：挂载实际订单页面；模拟订单接口及尚未返回的品牌候选请求。
+ * 实现方法：分别选单款和套装，核对草稿写入请求、列表及从详情接口重新打开后的品牌。
+ * 依赖：frontend/src/views/CustomerOrderManage.vue、frontend/src/components/BrandSelect.vue、Vitest。
  */
 import { afterEach, expect, test, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'

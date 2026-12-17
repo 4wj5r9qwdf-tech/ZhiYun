@@ -1,8 +1,28 @@
 <!--
+文件版本：1.0.0
+文件用途：在单款档案内录入各尺码的尺寸规格。
+功能目的：在单款档案内录入各尺码的尺寸规格
+设计思路：部位、量法、示意图和默认公差紧凑排列，尺码按可用空间自动换行。
+实现方法：复用系统表单与表格控件。保存由父级款式档案负责，附件走原私有附件流程。
+关键约束：仅处理组件收到的参数及事件，业务保存和权限校验由调用方与服务端共同负责。
+依赖与引用：frontend/src/views/StyleManage.vue、frontend/src/utils/styleMeasurements.ts。维护责任 JY，Codex 辅助，2026-12-16。
+初始开发人员：待追溯
+初始开发时间：待追溯
+当前责任人：待确认
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-17
+修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+最近测试时间：2026-12-17
+测试人员：待确认（Codex 辅助）
+测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+既有文件头记录（仅供追溯）
+-->
+<!--
 文件用途：在单款档案内录入各尺码的尺寸规格。
 设计思路：部位、量法、示意图和默认公差紧凑排列，尺码按可用空间自动换行。
 实现方法：复用系统表单与表格控件。保存由父级款式档案负责，附件走原私有附件流程。
-依赖：StyleManage.vue、styleMeasurements.ts。维护责任 JY，Codex 辅助，2026-12-16。
+依赖：frontend/src/views/StyleManage.vue、frontend/src/utils/styleMeasurements.ts。维护责任 JY，Codex 辅助，2026-12-16。
 -->
 <script setup lang="ts">
 import { measurementKey, type MeasurementNumber, type MeasurementPoint, type MeasurementValue, type StyleMeasurements } from '../utils/styleMeasurements'

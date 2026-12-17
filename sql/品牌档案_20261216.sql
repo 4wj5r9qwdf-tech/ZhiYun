@@ -1,3 +1,20 @@
+-- 文件版本：1.0.0
+-- 文件用途：创建品牌档案、客户多品牌关系和款式品牌引用
+-- 功能目的：创建品牌档案、客户多品牌关系和款式品牌引用
+-- 设计思路：按档案、关系、编码、菜单和授权的顺序应用增量
+-- 实现方法：按档案、关系、编码、菜单和授权的顺序应用增量
+-- 关键约束：保留原菜单 ID、角色授权及已有编码规则，历史订单继续读自己的快照
+-- 依赖与引用：Docs/功能任务/ZY-ERP-20261216-品牌档案.md
+-- 初始开发人员：待追溯
+-- 初始开发时间：待追溯
+-- 当前责任人：待确认
+-- 最近修改人员：JY（Codex 辅助）
+-- 最近修改时间：2026-12-17
+-- 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+-- 最近测试时间：2026-12-17
+-- 测试人员：待确认（Codex 辅助）
+-- 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+-- 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
 -- 订单基础资料：客户与品牌多对多；款式引用品牌，订单保留独立快照。
 BEGIN;
 CREATE TABLE IF NOT EXISTS biz_brand (
@@ -50,4 +67,23 @@ BEGIN
  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON biz_brand,biz_customer_brand TO %I',app_role);
  EXECUTE format('GRANT USAGE,SELECT ON SEQUENCE biz_brand_id_seq TO %I',app_role);
 END $$;
+
+COMMENT ON TABLE biz_brand IS '客户经营、款式默认及新订单品牌快照的来源档案';
+COMMENT ON COLUMN biz_brand.id IS '品牌内部主键，供客户关联、款式及订单快照引用';
+COMMENT ON COLUMN biz_brand.code IS '企业品牌编码，忽略大小写唯一并记入编码历史';
+COMMENT ON COLUMN biz_brand.name IS '品牌显示名称，忽略大小写唯一，改名不改写旧订单快照';
+COMMENT ON COLUMN biz_brand.english_name IS '可选的品牌英文名';
+COMMENT ON COLUMN biz_brand.mnemonic_code IS '便于检索的品牌助记码';
+COMMENT ON COLUMN biz_brand.logo_id IS '品牌标志对应的私有附件，关联 sys_oss.oss_id';
+COMMENT ON COLUMN biz_brand.status IS '0=启用并可建立新档案引用，1=停用且保留已有引用';
+COMMENT ON COLUMN biz_brand.remark IS '维护人员补充的品牌资料备注';
+COMMENT ON COLUMN biz_brand.created_by IS '创建该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN biz_brand.updated_by IS '最后修改该记录的人员，对应 sys_user.user_id';
+COMMENT ON COLUMN biz_brand.created_at IS '该记录首次保存的时间';
+COMMENT ON COLUMN biz_brand.updated_at IS '该记录最近修改的时间';
+COMMENT ON TABLE biz_customer_brand IS '一个客户可经营多个品牌，同一品牌也可关联多个客户';
+COMMENT ON COLUMN biz_customer_brand.customer_id IS '经营品牌的客户，关联 customer_master.customer_id，删除客户时移除关系';
+COMMENT ON COLUMN biz_customer_brand.brand_id IS '客户经营的品牌，关联 biz_brand.id';
+COMMENT ON COLUMN rd_style.brand_id IS '本款默认关联品牌，关联 biz_brand.id，可空，改变关联不回写历史订单';
+
 COMMIT;

@@ -1,8 +1,28 @@
 /*
+ * 文件版本：1.0.0
+ * 文件用途：验证品牌从款式档案选择、保存回读和筛选的完整交互
  * 功能目的：验证品牌从款式档案选择、保存回读和筛选的完整交互。
  * 设计思路：挂载真实款式档案和品牌选择器，以独立内存资料模拟接口。
  * 实现方法：覆盖单款、套装、停用品牌以及选项暂不可用时的已有关系回显。
- * 依赖：StyleManage.vue、BrandSelect.vue、FoundationTable.vue。
+ * 关键约束：用受控测试输入验证预期结果，测试代码和夹具不能操作真实履约单据。
+ * 依赖与引用：frontend/src/views/StyleManage.vue、frontend/src/components/BrandSelect.vue、frontend/src/components/FoundationTable.vue。
+ * 初始开发人员：待追溯
+ * 初始开发时间：待追溯
+ * 当前责任人：待确认
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
+/*
+ * 功能目的：验证品牌从款式档案选择、保存回读和筛选的完整交互。
+ * 设计思路：挂载真实款式档案和品牌选择器，以独立内存资料模拟接口。
+ * 实现方法：覆盖单款、套装、停用品牌以及选项暂不可用时的已有关系回显。
+ * 依赖：frontend/src/views/StyleManage.vue、frontend/src/components/BrandSelect.vue、frontend/src/components/FoundationTable.vue。
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'

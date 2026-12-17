@@ -1,4 +1,24 @@
 /*
+ * 文件版本：1.16.0
+ * 文件用途：生产计划单的来源查询、草稿保存、确认、取消和删除。
+ * 功能目的：从已审核订单按 PO 和交付批次分配色码投产数量，保存工段时间及外协范围。
+ * 设计思路：用来源订单行锁串行处理数量分配，用计划修订号保护并发编辑。
+ * 实现方法：规划快照使用订单只读字段和校验后的计划输入；确认前复核来源、数量、日期及外协范围。
+ * 关键约束：排除价格字段；负加裁只减少投产量；已取消或已删除计划不占承接量；确认后锁定草稿内容。
+ * 依赖与引用：sql/生产计划_20261207.sql；sql/生产计划删除_20261209.sql；Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 初始开发人员：待确认
+ * 初始开发时间：2026-12-07
+ * 当前责任人：待确认
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-17
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 最近测试时间：2026-12-17
+ * 测试人员：待确认（Codex 辅助）
+ * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+ * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 既有文件头记录（仅供追溯）
+ */
+/*
  * 文件用途：生产计划单的来源查询、草稿保存、确认、取消和删除。
  * 文件版本：1.16.0
  * 功能目的：从已审核订单按 PO 和交付批次分配色码投产数量，保存工段时间及外协范围。
@@ -1235,6 +1255,9 @@ public class ProductionPlanController {
         return R.ok(after);
     }
 
+    /** 取消后不再占用订单承接量，保留计划状态及原因供追溯。
+     * 先串行检查下游需求，再写入取消状态和当前办理人。
+     */
     @PostMapping("/{id}/cancel")
     @Transactional
     @RepeatSubmit
@@ -1242,13 +1265,16 @@ public class ProductionPlanController {
     @Log(title="取消生产计划",businessType=BusinessType.UPDATE,isSaveRequestData=false,isSaveResponseData=false)
     public R<Map<String,Object>> cancel(@PathVariable Long id,@RequestBody Action action) {
         Long orderId=orderId(id);
+        // 先锁订单再锁投产。需求建单也先锁订单，因此不能在下游检查通过后插入新需求。
         jdbc.queryForObject("SELECT id FROM biz_customer_order WHERE id=? FOR UPDATE",Long.class,orderId);
         var before=read(id,true);
+        // 过期页面或已取消计划不得覆盖最新状态和历史原因。
         assertRevision(before,action.revision());
         if ("cancelled".equals(before.get("status"))) throw new ServiceException("该计划已取消");
         String reason=limited(action.reason(),500,"取消原因");
         if (reason.isEmpty()) throw new ServiceException("请填写取消原因");
         requireNoActiveOutputDemand(id);
+        // 状态、修订和审计时间同事务保存，后续查询按新状态释放承接量。
         jdbc.update("""
             UPDATE biz_production_plan SET status='cancelled',revision=revision+1,cancel_reason=?,updated_by=?,
                 cancelled_by=?,cancelled_at=now(),updated_at=now() WHERE id=?
@@ -1268,6 +1294,7 @@ public class ProductionPlanController {
         jdbc.queryForObject("SELECT id FROM biz_customer_order WHERE id=? FOR UPDATE",Long.class,orderId);
         var before=read(id,true);
         assertRevision(before,revision);
+        // 有分项时须走分项维护入口。已完成投产审核的旧草稿也不能直接删除。
         rejectLegacyWorkEdit(id);
         if (!List.of("draft","cancelled").contains(before.get("status"))
             || "draft".equals(before.get("status")) && before.get("outputConfirmedAt")!=null) {
