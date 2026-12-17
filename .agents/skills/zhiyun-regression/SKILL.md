@@ -4,9 +4,11 @@ description: 为织云 ERP 缺陷复现、功能自测、补自动化用例和�
 ---
 
 <!--
-文件版本：1.0.0。JY，Codex 辅助，2026-12-16。ZY-ERP-20261216-开发技能
+文件版本：1.0.1。JY，Codex 辅助，2026-12-16。ZY-ERP-20261216-开发技能
 功能目的：用项目现有测试复现并验证业务变化。实现方法：按层运行并核对本轮证据。
 依赖与测试记录：scripts/run.py、Docs/项目记录/2026-12-16-智能体协作优化.md
+最近修改人员：JY（Codex 辅助），2026-12-17，ZY-ERP-20261217-独立检出验证。
+验证记录：Docs/项目记录/2026-12-17-独立检出与技能验证.md
 -->
 # 织云自动化测试
 
@@ -35,6 +37,10 @@ python3 .agents/skills/zhiyun-regression/scripts/run.py approval --layer backend
 - 逐规格承接 10 件，共 7 行，每行上取整加裁 3%，逐行应为 11 件，合计 77 件。同步验证向下取整、零、负数及上限。
 - 模拟接口须断言提交字段、调用次数与错误后表单状态。后端测试核对实际响应和副作用，不能只断言 HTTP 200。修订冲突不得覆盖新版本。
 - 在 frontend 下用 `pnpm test` 做全量 Node 和 DOM 回归，`pnpm run build` 检查类型和打包。后端按模块执行 `./mvnw -pl ruoyi-admin -am -Dtest=ProductionPlanQuantityTest -Dsurefire.failIfNoSpecifiedTests=false test` 等命令，确认目标报告是本轮生成且实际执行数大于零。按改动另做相应构建。
+
+## 提交后复验
+
+交付前按[独立检出验证](../../../Docs/规范/开发规范.md#独立检出验证)选范围。在仓库根目录执行 `python3 scripts/verify-checkout.py --ref HEAD production --build` 等对应命令。报告脚本打印的 SHA，逐项比较工作区与提交版的用例数和结论。若要验证数据库初始化，另外在隔离空库执行建库步骤并核对结果。
 
 ## 页面与真实数据
 
