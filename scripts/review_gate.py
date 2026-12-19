@@ -1,12 +1,13 @@
 """检查织云正式提交的独立审查证据。
 
-文件版本：1.0.0
+文件版本：1.0.1
 文件用途：暂存风险分级、审查证据登记、Git 钩子及 PR 复核。
 功能目的：使每次正式提交对应实际审阅、已测且无阻断问题的候选树。
 设计思路：本机以 HEAD 和暂存树定位证据，PR 以提交父节点和树重算。
 实现方法：校验 JSON 证据，将经过校验的证据写入唯一 Git trailer。
 关键约束：验证申报格式和对象对应关系，人员身份与执行真实性由团队审查确认。
 依赖与引用：Git、Python 3、Docs/规范/智能体交付与提交检查.md
+修改标记：ZY-ERP-20261219-智能体交付，兼容仅报告当前分支的引用事务。
 初始开发人员：待确认（Codex 辅助）
 初始开发时间：2026-12-19
 当前责任人：待确认
@@ -307,16 +308,19 @@ def verify_commit(commit, data=None, checked_at=None):
 def verify_reference():
     # 附有当前 HEAD 证据的提交必须以它为第一父节点。普通 checkout、备份引用或
     # 更新远端跟踪引用不会签发这样的新审查证据，继续由 Git 正常处理。
+    # 不同 Git 版本会报告 HEAD、当前分支或两者。符号引用切换不含新提交对象。
+    branch = os.fsdecode(git('symbolic-ref', '-q', 'HEAD', allowed=(0, 1)).rstrip(b'\n'))
+    current = one_line('rev-parse', '--quiet', '--verify', 'HEAD^{commit}', allowed=(0, 1))
     for line in sys.stdin:
         old, new, ref = line.split()
-        if ref != 'HEAD' or new == '0' * len(new):
+        if ref not in ('HEAD', branch) or not COMMIT_ID.fullmatch(new) or not int(new, 16):
             continue
         data = commit_data(new)
         values = list(review_trailers(data[3]))
         if len(values) != 1:
             continue
         evidence = read_evidence(values[0])
-        previous = None if old == '0' * len(old) else old
+        previous = current or None
         if isinstance(evidence, dict) and evidence.get('base') == previous:
             verify_commit(new, data)
 

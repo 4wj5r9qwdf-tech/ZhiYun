@@ -1,12 +1,13 @@
 """用临时 Git 仓库验证织云审查证据的正反例。
 
-文件版本：1.0.0
+文件版本：1.0.1
 文件用途：覆盖风险、证据绑定、Git 钩子、独立备份及 PR 复核。
 功能目的：验证有效证据能够完成提交，缺失、过期、阻断或错绑会被拒绝。
 设计思路：独立创建的 Git 仓库执行真实 Git 操作并读取提交对象。
 实现方法：保存合成审查证据，模拟正常提交、临时快照和绕过本机检查后的远端复核。
 关键约束：不接触项目内容、现有提交、用户 Git 配置或业务服务。
 依赖与引用：scripts/review_gate.py、scripts/test_pre_commit.sh
+修改标记：ZY-ERP-20261219-智能体交付，兼容仅报告当前分支的引用事务。
 初始开发人员：待确认（Codex 辅助）
 初始开发时间：2026-12-19
 当前责任人：待确认
@@ -181,6 +182,21 @@ class ReviewGateTests(unittest.TestCase):
         self.record(self.evidence())
         self.git('commit', '--amend', '-qm', 'replacement', error='HEAD / tree 不一致')
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), previous)
+
+    def test_branch_only_transaction_also_verifies_amend(self):
+        self.stage('README.md', 'first')
+        previous = self.verified_commit('first')
+        self.stage('README.md', 'second')
+        evidence = self.evidence()
+        rewritten = self.git('commit-tree', evidence['tree'], '-p', self.base, '-m',
+                             'rewrite\n\nZhiyun-Review: ' + json.dumps(evidence)).strip()
+        branch = self.git('symbolic-ref', 'HEAD').strip()
+        # 新版 Git 可能仅报告解引用后的分支，符号引用的新目标也可能是 ref: 而非哈希。
+        result = subprocess.run([sys.executable, '-B', 'scripts/review_gate.py', 'verify-reference'],
+            cwd=self.repo, env=self.env, capture_output=True, text=True,
+            input=f'{previous} ref:{branch} HEAD\n{previous} {rewritten} {branch}\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('HEAD / tree 不一致', result.stderr)
 
     def test_old_commit_time_cannot_extend_evidence_at_pr_check(self):
         self.stage('README.md', 'expired evidence')
