@@ -1,6 +1,7 @@
 """织云 PR 构建范围的回归验证。
 
-文件版本：1.0.0
+文件版本：1.1.0
+修改标记：ZY-ERP-20261219-分阶段验证，核对合并后的跨层变更
 文件用途：核对改动范围选择与 Git 快照处理。
 功能目的：避免错误跳过前端或后端，或将目标分支的独立提交算入 PR。
 设计思路：用直接路径覆盖常见范围，再用临时 Git 仓库验证分叉和跨层重命名。
@@ -91,6 +92,30 @@ class GitScopeTest(unittest.TestCase):
             text=True,
             capture_output=True,
         )
+
+    def test_workflow_detects_edit_relocated_by_target_branch(self):
+        # 主线把文件移到后端，源分支只修改原路径。运行工作流实际命令确定合并后的归属。
+        old = "frontend/旧 文件.txt"
+        (self.repo / old).write_text("scope fixture updated\n", encoding="utf-8")
+        self.git("commit", "-qam", "edit existing file")
+        head = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        new = "RuoYi-Vue-Plus/ruoyi-admin/src/main/resources/fixture.txt"
+        (self.repo / new).parent.mkdir(parents=True)
+        self.git("mv", old, new)
+        self.git("commit", "-qm", "move to backend")
+        base = self.git("rev-parse", "HEAD")
+        self.git("merge", "-q", "--no-edit", "feature")
+        self.assertEqual(self.scope(base, head).stdout, "frontend=true\nbackend=none\n")
+        workflow = (SCRIPT.parents[1] / ".github/workflows/quality.yml").read_text(encoding="utf-8")
+        command, = [line.strip()[5:] for line in workflow.splitlines() if line.strip().startswith("run: python3 scripts/ci_scope.py ")]
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts/ci_scope.py").write_bytes(SCRIPT.read_bytes())
+        output = self.repo / "scope.out"
+        env = dict(self.env, BASE_SHA=base, HEAD_SHA=head, GITHUB_SHA=self.git("rev-parse", "HEAD"),
+                   GITHUB_OUTPUT=str(output))
+        subprocess.run(["bash", "-euc", command], cwd=self.repo, env=env, check=True)
+        self.assertEqual(output.read_text(), "frontend=false\nbackend=admin\n")
 
     def test_excludes_target_branch_changes(self):
         base = self.git("rev-parse", "main")

@@ -1,4 +1,4 @@
-# 文件版本：1.1.0
+# 文件版本：1.2.0
 # 文件用途：织云 GitHub PR 自动检查及结果汇总。
 # 功能目的：每个 PR 检查提交内容和审查证据，按改动范围执行应用测试和构建。
 # 设计思路：以 PR 提交差异确定范围，以目标分支脚本检查审查证据。
@@ -16,6 +16,7 @@
 # AI辅助工具：Codex
 # 测试状态：本地流程与语法核对，待 GitHub Actions 实跑。
 # 测试范围与记录位置：`scripts/test_review_gate.py`
+# 修改标记：ZY-ERP-20261219-分阶段验证，复核实际合并父节点和完整检查用例
 name: PR quality
 
 on: pull_request
@@ -46,8 +47,7 @@ jobs:
         id: scope
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/ci_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/ci_scope.py --base "$BASE_SHA" --head "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   quality:
     name: PR static checks
@@ -59,10 +59,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Test quality gate rules
-        run: python3 scripts/test_quality_gate.py
-      - name: Test review evidence gate
-        run: python3 -B scripts/test_review_gate.py
+      - name: Verify GitHub tested the expected integration
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # 不接受只检出源分支、旧基线或其他合并结果的绿灯。
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git show -s --format=%P HEAD)" == "$BASE_SHA $HEAD_SHA" ]]
+      - name: Test quality, scope and delivery rules
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Exercise Git pre-commit hook
         run: sh scripts/test_pre_commit.sh
       - name: Check pull request commits
@@ -70,7 +76,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/quality_gate.py --base "$BASE_SHA" --head "$HEAD_SHA"
+        run: |
+          python3 -B scripts/quality_gate.py --base "$BASE_SHA" --head "$HEAD_SHA"
+          # 校验 GitHub 实际合并树中新引入的内容，包括自动合并产生的差异。
+          python3 -B scripts/quality_gate.py --base "$BASE_SHA" --head "$GITHUB_SHA"
 
   review:
     name: PR review evidence

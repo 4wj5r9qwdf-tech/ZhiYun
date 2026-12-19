@@ -1,6 +1,7 @@
 """用临时 Git 仓库验证织云审查证据的正反例。
 
-文件版本：1.0.1
+文件版本：1.1.0
+修改标记：ZY-ERP-20261219-分阶段验证，覆盖推送和合并结果
 文件用途：覆盖风险、证据绑定、Git 钩子、独立备份及 PR 复核。
 功能目的：验证有效证据能够完成提交，缺失、过期、阻断或错绑会被拒绝。
 设计思路：独立创建的 Git 仓库执行真实 Git 操作并读取提交对象。
@@ -28,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 
@@ -218,6 +220,67 @@ class ReviewGateTests(unittest.TestCase):
         self.assertEqual(self.git('diff', '--cached', '--name-only').strip(), 'README.md')
         self.gate('backup', 'handoff', error='update-ref 执行失败')
         self.verify_pr(head=ref, error='只提供一个 Zhiyun-Review')
+
+    def workflow_step(self, workflow, name, **context):
+        # 从受测文件提取命名步骤，避免测试内另写一份与 CI 漂移的判断。
+        source = (ROOT / '.github/workflows' / workflow).read_text(encoding='utf-8')
+        step = source.split('      - name: ' + name + '\n', 1)[1].split('\n      - ', 1)[0]
+        script = textwrap.dedent(step.split('        run: |\n', 1)[1])
+        return subprocess.run(['bash', '-euo', 'pipefail', '-c', script], cwd=self.repo,
+                              env={**self.env, **context}, capture_output=True, text=True)
+
+    def test_push_checks_the_uploaded_revision_and_missing_review(self):
+        self.git('update-ref', 'refs/remotes/origin/main', self.base)
+        self.stage('README.md', 'reviewed')
+        head = self.verified_commit('reviewed')
+        def push(after):
+            return self.workflow_step('push-quality.yml', 'Check uploaded objects and integration result',
+                                      AFTER=after, BEFORE='0' * 40, GITHUB_REF='refs/heads/codex/test')
+        good = push(head)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertNotEqual(push(self.base).returncode, 0)
+        # 模拟其他客户端在受控仓库外生成未经审查的提交。
+        self.stage('README.md', 'unreviewed')
+        self.git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'unreviewed')
+        failure = push(self.git('rev-parse', 'HEAD').strip())
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn('Zhiyun-Review', failure.stderr)
+
+    def test_push_rejects_transient_credential_even_with_matching_review_metadata(self):
+        self.git('update-ref', 'refs/remotes/origin/main', self.base)
+        # 只在临时仓库中合成明显的假令牌，验证后续删掉也不会漏查。
+        token = 'ghp_' + 'x' * 36
+        self.stage('README.md', token)
+        trailer = 'Zhiyun-Review: ' + json.dumps(self.evidence())
+        self.git('commit', '--no-verify', '-qm', 'transient fixture', '-m', trailer)
+        self.stage('README.md', 'clean again')
+        head = self.verified_commit('clean again')
+        result = self.workflow_step('push-quality.yml', 'Check uploaded objects and integration result',
+                                    AFTER=head, BEFORE='0' * 40, GITHUB_REF='refs/heads/codex/test')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('疑似凭据', result.stderr)
+        self.assertNotIn(token, result.stdout + result.stderr)
+
+    def test_pr_parents_and_actual_main_tree_must_match(self):
+        self.stage('README.md', 'candidate')
+        head = self.verified_commit('candidate')
+        def merge(tree):
+            commit = self.git('commit-tree', tree, '-p', self.base, '-p', head, '-m', 'fixture merge').strip()
+            self.git('checkout', '-q', '--detach', commit)
+            return commit
+        def check_main(commit, before):
+            return self.workflow_step('push-quality.yml', 'Check uploaded objects and integration result',
+                                      AFTER=commit, BEFORE=before, GITHUB_REF='refs/heads/main')
+        merged = merge(head + '^{tree}')
+        good = check_main(merged, self.base)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertNotEqual(check_main(merged, head).returncode, 0)
+        for candidate, expected in [(head, 0), (self.base, 1)]:
+            check = self.workflow_step('quality.yml', 'Verify GitHub tested the expected integration',
+                                       GITHUB_SHA=merged, BASE_SHA=self.base, HEAD_SHA=candidate)
+            self.assertEqual(check.returncode, expected, check.stderr)
+        # 父节点正确但内容意外退回旧版时也必须失败。
+        self.assertNotEqual(check_main(merge(self.base + '^{tree}'), self.base).returncode, 0)
 
 
 if __name__ == '__main__':

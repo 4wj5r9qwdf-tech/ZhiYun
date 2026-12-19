@@ -1,18 +1,19 @@
 #!/bin/sh
-# 文件版本：1.0.0
+# 文件版本：1.1.0
 # 文件用途：Git 更新 HEAD 之前校验正式提交的实际父节点。
-# 功能目的：拦截提交消息钩子无法区分的 amend 改写。
-# 设计思路：只复核绑定到当前 HEAD 的审查证据，备份及其他引用保持原有行为。
+# 功能目的：拦截提交消息钩子无法区分的 amend 改写和新合并提交。
+# 设计思路：核对当前 HEAD 的审查证据及新合并提交的父节点，跳过备份及其他引用。
 # 实现方法：在 Git 引用事务的 prepared 阶段检查实际提交对象。
 # 关键约束：保持钩子只读，未确认的提交不更新 HEAD。
 # 依赖与引用：scripts/review_gate.py
 # 初始开发人员、当前责任人、最近修改人员：待确认（Codex 辅助）
 # 初始开发时间、最近修改时间、最近测试时间：2026-12-19
 # 修改标记：ZY-ERP-20261219-正式提交审查门禁
+# 修改标记：ZY-ERP-20261219-推送与整合检查
 # 测试人员：Codex 辅助
 # 测试状态：隔离 Git 仓库验证。
-# 测试范围与记录位置：scripts/test_review_gate.py
+# 测试范围与记录位置：scripts/test_review_gate.py、scripts/test_delivery_gate.py
 set -eu
 if [ "$1" = prepared ]; then
-    exec python3 -B scripts/review_gate.py verify-reference
+    exec python3 -I -B "$(dirname "$0")/../scripts/review_gate.py" verify-reference
 fi
