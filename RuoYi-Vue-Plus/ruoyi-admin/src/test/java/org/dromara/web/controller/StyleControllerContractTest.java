@@ -62,6 +62,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -194,6 +195,199 @@ class StyleControllerContractTest {
         } finally {
             RequestContextHolder.resetRequestAttributes();
         }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named="ZY_STYLE_SKU_TEST_DB",matches="1")
+    void preservesNumbersAndSetCompositionAcrossSkuChanges() {
+        var env = System.getenv();
+        assertTrue(Set.of("localhost","127.0.0.1","::1").contains(env.get("DB_HOST")));
+        var ds = new DriverManagerDataSource("jdbc:postgresql://"+env.get("DB_HOST")+":"+env.get("DB_PORT")+"/"+env.get("DB_NAME"),
+            env.get("DB_USER"),env.get("DB_PASSWORD"));
+        var jdbc = new JdbcTemplate(ds);
+        var categories = mock(CategoryAccessService.class);
+        doAnswer(call -> {
+            ((StringBuilder) call.getArgument(0)).append("TRUE");
+            return null;
+        }).when(categories).appendScope(any(),anyList(),anyString(),nullable(CategoryAccessService.Scope.class));
+        when(categories.categoryAllowed(anyLong())).thenReturn(true);
+        when(categories.categoryIsActive(anyLong())).thenReturn(true);
+        var controller = new StyleController(jdbc,categories,null);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+        try (var login=mockStatic(LoginHelper.class); var spring=mockStatic(SpringUtil.class)) {
+            login.when(LoginHelper::getUserId).thenReturn(-1L);
+            spring.when(()->SpringUtil.getBean(JsonMapper.class)).thenReturn(JsonMapper.builder().build());
+            new TransactionTemplate(new DataSourceTransactionManager(ds)).executeWithoutResult(tx -> {
+                tx.setRollbackOnly();
+                jdbc.update("UPDATE sys_config SET config_value='sequence' WHERE config_key='rd.style.sku.codeMode'");
+                long category = jdbc.queryForObject("SELECT category_id FROM base_category ORDER BY category_id LIMIT 1",Long.class);
+                long color = insertTestSkuColor(jdbc);
+                var sizes = jdbc.queryForList("INSERT INTO sys_size(name) VALUES ('测试 SKU·S'), ('测试 SKU·M') RETURNING id",Long.class);
+                String key = "single:"+color+":"+sizes.getFirst();
+                String excludedKey = "single:"+color+":"+sizes.getLast();
+                String code = "QA-SKU-"+UUID.randomUUID();
+                var input = new StyleController.StyleInput(code,"测试SKU子款",null,category,"","",null,"",null,
+                    "single",false,List.of(),new ArrayList<>(List.of(color)),new ArrayList<>(sizes),
+                    List.of(new StyleController.SpecPair(color,sizes.getLast())),null,List.of(),null);
+                long style = Long.parseLong(controller.create(input).getData());
+                assertEquals(List.of(key),controller.skuRows(style).getData().stream().map(row->row.get("specKey")).toList());
+                assertThrows(ServiceException.class,()->controller.generateSkus(style,new StyleController.SkuSelection(List.of(key,excludedKey))));
+                var selection = new StyleController.SkuSelection(List.of(key));
+                var sku = controller.generateSkus(style,selection).getData().getFirst();
+                assertTrue(sku.get("code").toString().matches("[0-9]{6,}"));
+                assertEquals(sku,controller.generateSkus(style,selection).getData().getFirst());
+                var stopped = new StyleController.StyleInput(code,"测试SKU子款",null,category,"","",null,"",null,
+                    "single",false,List.of(),List.of(color),sizes,
+                    List.of(new StyleController.SpecPair(color,sizes.getFirst()),new StyleController.SpecPair(color,sizes.getLast())),
+                    null,List.of(),null);
+                controller.update(style,stopped);
+                var history = controller.skuRows(style).getData().getFirst();
+                assertEquals(sku.get("code"),history.get("code"));
+                assertEquals(false,history.get("eligible"));
+                assertEquals("1",history.get("status"));
+                assertThrows(ServiceException.class,()->controller.generateSkus(style,selection));
+                controller.update(style,input);
+                assertEquals(sku,controller.skuRows(style).getData().getFirst());
+                String manual = "QA-" + UUID.randomUUID().toString().substring(0,12);
+                var changed = controller.saveSkuCode(style,new StyleController.SkuCodeInput(key,manual,sku.get("code").toString())).getData().getFirst();
+                assertEquals(sku.get("id"),changed.get("id"));
+                assertEquals(List.of(sku.get("code")),changed.get("previousCodes"));
+                assertEquals(manual,controller.generateSkus(style,selection).getData().getFirst().get("code"));
+                assertThrows(ServiceException.class,()->controller.saveSkuCode(style,
+                    new StyleController.SkuCodeInput(key,"STALE",sku.get("code").toString())));
+                assertThrows(ServiceException.class,()->controller.saveSkuCode(style,
+                    new StyleController.SkuCodeInput(excludedKey,"NOT-A-CANDIDATE",null)));
+
+                String setCode = "QA-SKU-SET-"+UUID.randomUUID();
+                var items = List.of(new StyleController.SetSpecItem(style,color,sizes.getFirst()));
+                var spec = new StyleController.SetSpec(null,"配色","M套","",items);
+                long set = Long.parseLong(controller.create(skuSet(setCode,category,style,1,spec)).getData());
+                String setKey = controller.skuRows(set).getData().getFirst().get("specKey").toString();
+                assertThrows(ServiceException.class,()->controller.saveSkuCode(set,
+                    new StyleController.SkuCodeInput(setKey,manual.toLowerCase(Locale.ROOT),null)));
+                assertThrows(ServiceException.class,()->controller.saveSkuCode(set,
+                    new StyleController.SkuCodeInput(setKey,sku.get("code").toString(),null)));
+                String next = jdbc.queryForObject("""
+                    SELECT (last_value + CASE WHEN is_called THEN 1 ELSE 0 END)::text FROM rd_style_sku_code_seq
+                    """,String.class);
+                String occupiedSerial = "0".repeat(Math.max(0,6-next.length())) + next;
+                var setSku = controller.saveSkuCode(set,new StyleController.SkuCodeInput(setKey,occupiedSerial,null)).getData().getFirst();
+                // 其他款式的自动流水避开手填号码，也不能覆盖该套装的手填号码。
+                long another = Long.parseLong(controller.create(new StyleController.StyleInput(code+"-2","测试流水跳号",null,category,"","",null,"",null,
+                    "single",false,List.of(),new ArrayList<>(List.of(color)),new ArrayList<>(sizes),
+                    List.of(),null,List.of(),null)).getData());
+                var generated = controller.generateSkus(another,new StyleController.SkuSelection(List.of(key,excludedKey))).getData();
+                assertEquals(2,generated.stream().map(row -> row.get("code")).distinct().count());
+                assertTrue(generated.stream().noneMatch(row -> occupiedSerial.equals(row.get("code"))));
+                assertEquals(occupiedSerial,controller.generateSkus(set,new StyleController.SkuSelection(List.of(setKey))).getData().getFirst().get("code"));
+                var editedSet = controller.saveSkuCode(set,new StyleController.SkuCodeInput(setKey,manual+"-SET",occupiedSerial)).getData().getFirst();
+                assertEquals(setSku.get("id"),editedSet.get("id"));
+                var renamed = new StyleController.SetSpec(Long.parseLong(setKey.substring(4)),"新配色名","M套","",items);
+                controller.update(set,skuSet(setCode,category,style,1,renamed));
+                assertEquals(editedSet.get("code"),controller.skuRows(set).getData().getFirst().get("code"));
+                assertThrows(ServiceException.class,()->controller.update(set,skuSet(setCode,category,style,2,renamed)));
+                var specDisabled = new StyleController.SetSpec(renamed.id(),"新配色名","M套","",items,true);
+                var specEnabled = new StyleController.SetSpec(renamed.id(),"新配色名","M套","",items,false);
+                var boms = new StyleBomController(jdbc,categories);
+                controller.update(set,skuSet(setCode,category,style,1,specDisabled));
+                controller.update(set,skuSet(setCode,category,style,1,renamed)); // 老客户端省略状态时保留停用。
+                var stoppedSetSku = controller.skuRows(set).getData().getFirst();
+                assertEquals(editedSet.get("id"),stoppedSetSku.get("id"));
+                assertEquals(editedSet.get("code"),stoppedSetSku.get("code"));
+                assertEquals("1",stoppedSetSku.get("status"));
+                assertTrue(((List<?>)boms.context(set).getData().get("specs")).isEmpty());
+                assertThrows(ServiceException.class,()->boms.orderSelection(set,renamed.id(),null,null));
+                assertThrows(ServiceException.class,()->controller.generateSkus(set,new StyleController.SkuSelection(List.of(setKey))));
+                controller.update(set,skuSet(setCode,category,style,1,specEnabled));
+                assertEquals("0",controller.skuRows(set).getData().getFirst().get("status"));
+                assertEquals(1,boms.orderSelection(set,renamed.id(),null,null).size());
+            });
+        } finally {
+            RequestContextHolder.resetRequestAttributes();
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named="ZY_STYLE_SKU_TEST_DB",matches="1")
+    void selectsConfiguredFormatAndKeepsExistingCodes() {
+        var env = System.getenv();
+        assertTrue(Set.of("localhost","127.0.0.1","::1").contains(env.get("DB_HOST")));
+        var ds = new DriverManagerDataSource("jdbc:postgresql://"+env.get("DB_HOST")+":"+env.get("DB_PORT")+"/"+env.get("DB_NAME"),
+            env.get("DB_USER"),env.get("DB_PASSWORD"));
+        var jdbc = new JdbcTemplate(ds);
+        var categories = mock(CategoryAccessService.class);
+        doAnswer(call -> {
+            ((StringBuilder) call.getArgument(0)).append("TRUE");
+            return null;
+        }).when(categories).appendScope(any(),anyList(),anyString(),nullable(CategoryAccessService.Scope.class));
+        var controller = new StyleController(jdbc,categories,null);
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(ds));
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+        try {
+            checkConfiguredSkuFormats(jdbc, controller, transaction);
+        } finally {
+            RequestContextHolder.resetRequestAttributes();
+        }
+    }
+
+    /** 在回滚事务内创建色码，使发码契约也能在未录入档案的新库运行。 */
+    private long insertTestSkuColor(JdbcTemplate jdbc) {
+        String suffix = UUID.randomUUID().toString().substring(0,8);
+        return jdbc.queryForObject("INSERT INTO base_color(color_code,color_name) VALUES (?,?) RETURNING color_id",
+            Long.class,"QA-C-"+suffix,"测试 SKU 颜色 "+suffix);
+    }
+
+    private void checkConfiguredSkuFormats(JdbcTemplate jdbc, StyleController controller, TransactionTemplate transaction) {
+        transaction.executeWithoutResult(tx -> {
+            tx.setRollbackOnly();
+            long category = jdbc.queryForObject("SELECT category_id FROM base_category ORDER BY category_id LIMIT 1",Long.class);
+            long color = insertTestSkuColor(jdbc);
+            var sizes = jdbc.queryForList("INSERT INTO sys_size(name) VALUES ('测试 SKU·S'), ('测试 SKU·M') RETURNING id",Long.class);
+            String suffix = UUID.randomUUID().toString().substring(0,8);
+            String styleCode = "QA-STYLE-CODE-"+suffix;
+            long style = jdbc.queryForObject("""
+                INSERT INTO rd_style(internal_code,style_name,category_id,create_by) VALUES (?,'测试成品编码',?,-1) RETURNING style_id
+                """,Long.class,styleCode,category);
+            jdbc.update("INSERT INTO rd_style_color(style_id,color_id) VALUES (?,?)",style,color);
+            for (Long size : sizes) jdbc.update("INSERT INTO rd_style_size(style_id,size_id) VALUES (?,?)",style,size);
+            var keys = sizes.stream().map(size -> "single:"+color+":"+size).toList();
+            jdbc.update("UPDATE sys_config SET config_value='sequence' WHERE config_key='rd.style.sku.codeMode'");
+            controller.generateSkus(style,new StyleController.SkuSelection(List.of(keys.getFirst())));
+            var initial = controller.skuRows(style).getData().stream().filter(row -> row.get("code") != null).findFirst().orElseThrow();
+            assertTrue(initial.get("code").toString().matches("[0-9]{6,}"));
+            assertEquals(1,jdbc.update("UPDATE sys_config SET config_value='styleSpec' WHERE config_key='rd.style.sku.codeMode'"));
+            var structured = controller.generateSkus(style,new StyleController.SkuSelection(keys)).getData();
+            String colorCode = jdbc.queryForObject("SELECT color_code FROM base_color WHERE color_id=?",String.class,color);
+            String sizeCode = jdbc.queryForObject("SELECT code FROM sys_size WHERE id=?",String.class,sizes.getLast());
+            assertTrue(structured.stream().anyMatch(row -> initial.get("code").equals(row.get("code"))));
+            assertTrue(structured.stream().anyMatch(row -> (styleCode+"-"+colorCode+"-"+sizeCode).equals(row.get("code"))));
+
+            String setCode = "QA-SET-"+suffix;
+            long set = jdbc.queryForObject("""
+                INSERT INTO rd_style(internal_code,style_name,category_id,production_mode,create_by)
+                VALUES (?,'测试套装流水',?,'separate',-1) RETURNING style_id
+                """,Long.class,setCode,category);
+            jdbc.update("INSERT INTO rd_style_member(style_id,child_id,role_name,quantity,sort_order) VALUES (?,?,'子款',1,0)",set,style);
+            var setKeys = new ArrayList<String>();
+            for (int index=0; index<sizes.size(); index++) {
+                long spec = jdbc.queryForObject("""
+                    INSERT INTO rd_style_set_spec(style_id,color_name,size_name,sort_order)
+                    VALUES (?,'黑色',?,?) RETURNING id
+                    """,Long.class,set,"配套"+index,index);
+                jdbc.update("INSERT INTO rd_style_set_spec_item(spec_id,child_id,color_id,size_id) VALUES (?,?,?,?)",
+                    spec,style,color,sizes.get(index));
+                setKeys.add("set:"+spec);
+            }
+            controller.saveSkuCode(set,new StyleController.SkuCodeInput(setKeys.getFirst(),setCode+"-001",null));
+            var setSkus = controller.generateSkus(set,new StyleController.SkuSelection(setKeys)).getData();
+            assertEquals(List.of(setCode+"-001",setCode+"-002"),setSkus.stream().map(row -> row.get("code")).toList());
+            assertEquals(setSkus,controller.generateSkus(set,new StyleController.SkuSelection(setKeys)).getData());
+        });
+    }
+
+    private StyleController.StyleInput skuSet(String code,long category,long child,int quantity,StyleController.SetSpec spec) {
+        return new StyleController.StyleInput(code,"测试SKU套装",null,category,"","",null,"",null,
+            "separate",false,List.of(new StyleController.Member(child,"子款",quantity)),null,null,null,null,List.of(spec),null);
     }
 
     private StyleController.StyleInput input(String code,long category,List<Long> sizes,Document measurements) {

@@ -374,6 +374,45 @@ const categoryCodeExample = computed(() => `01${categoryCodeRule.value.separator
 const parameterRows = computed(() => rows.value)
 const sizeRuleRow = computed(() => parameterRows.value.find(row => row.configKey === 'system.code.size'))
 const sizeGroupRuleRow = computed(() => parameterRows.value.find(row => row.configKey === 'system.code.sizeGroup'))
+const skuCodeModes = [
+  { value: 'sequence', label: '六位流水' },
+  { value: 'styleSpec', label: '按款式规格编码' },
+]
+const skuCodeMode = ref<string>()
+const savedSkuCodeMode = ref<string>()
+const skuCodeEditing = ref(false)
+const skuCodeSaving = ref(false)
+const skuCodeError = ref('')
+
+async function loadSkuCodeMode(currentRequest: number) {
+  if (skuCodeEditing.value) return
+  try {
+    const response: any = await api.get('/system/config/style-sku-code-mode')
+    if (response.code !== 200) throw new Error(response.msg || '读取 SKU 自动编码规则失败')
+    if (currentRequest !== requestId || skuCodeEditing.value) return
+    savedSkuCodeMode.value = response.data.mode
+    skuCodeMode.value = skuCodeModes.some(option => option.value === response.data.mode) ? response.data.mode : undefined
+    skuCodeError.value = ''
+  } catch (error: any) {
+    if (currentRequest === requestId) skuCodeError.value = error?.response?.data?.msg || error.message
+  }
+}
+
+async function saveSkuCodeMode() {
+  if (!skuCodeMode.value || skuCodeSaving.value) return
+  skuCodeSaving.value = true
+  try {
+    const response: any = await api.post('/system/config/style-sku-code-mode', { mode: skuCodeMode.value })
+    if (response.code !== 200) throw new Error(response.msg || '保存 SKU 自动编码规则失败')
+    savedSkuCodeMode.value = skuCodeMode.value
+    skuCodeEditing.value = false
+    message.success('成品 SKU 自动编码规则已保存')
+  } catch (error: any) {
+    message.error(error?.response?.data?.msg || error.message)
+  } finally {
+    skuCodeSaving.value = false
+  }
+}
 const colorCodeRuleRow = computed(() => parameterRows.value.find(row => row.configKey === 'base.color.codeRule'))
 const materialCodeRuleRow = computed(() => parameterRows.value.find(row => row.configKey === 'inventory.material.codeRule'))
 const materialDefaultRow = computed(() => parameterRows.value.find(row => row.configKey === 'inventory.material.defaultCategoryScheme'))
@@ -871,7 +910,7 @@ async function load() {
       syncCodeRules(records as Record<string, any>[])
       // 业务参数列表可能分页，独立读取规则以免误显示默认值并覆盖已保存的配置。
       if (parameterView.value === 'business') {
-        await Promise.all([loadDefaultCategoryParameters(currentRequest), loadProductionCodeParameters(currentRequest)])
+        await Promise.all([loadDefaultCategoryParameters(currentRequest), loadProductionCodeParameters(currentRequest), loadSkuCodeMode(currentRequest)])
         if (currentRequest !== requestId) return
       }
       if (parameterView.value === 'business' && !componentCodeEditing.value) {
@@ -1369,6 +1408,32 @@ watch(defaultCategorySetupRevision, () => {
           <div class="setting-example">规则示例：<strong>{{ pieceCodeRule.prefix }}{{ String(pieceCodeRule.start).padStart(pieceCodeRule.digits, '0') }}</strong></div>
         </div>
         <div class="setting-footer"><span>示例不代表下一个可用编号；关闭后须手动输入。</span><a-space v-if="can('system:config:edit')"><a-button v-if="pieceCodeEditing" @click="pieceCodeRule={...savedPieceCodeRule};pieceCodeEditing=false">取消</a-button><a-button v-if="pieceCodeEditing" type="primary" :loading="pieceCodeSaving" @click="savePieceCodeRule">保存规则</a-button><a-button v-else type="primary" @click="pieceCodeEditing=true">修改规则</a-button></a-space></div>
+      </a-card>
+
+      <a-card class="setting-card" :bordered="false">
+        <div class="setting-heading"><div><h3>成品 SKU 自动编码</h3><p>为款式规格中的「批量生成」选择编码规则。</p></div></div>
+        <a-alert v-if="skuCodeError" type="error" show-icon :message="skuCodeError" />
+        <a-spin v-if="savedSkuCodeMode === undefined && !skuCodeError" />
+        <template v-if="savedSkuCodeMode !== undefined">
+          <div class="setting-controls">
+            <a-form-item label="编码规则">
+              <a-select v-model:value="skuCodeMode" :options="skuCodeModes" placeholder="请选择编码规则"
+                aria-label="成品 SKU 编码规则" :disabled="!skuCodeEditing || skuCodeSaving" style="width:190px" />
+            </a-form-item>
+            <div v-if="skuCodeMode === 'styleSpec'" class="setting-example">
+              单款 <strong>text001-CLR001-SZ004</strong> · 套装 <strong>SET01-001</strong>
+            </div>
+            <div v-else-if="skuCodeMode === 'sequence'" class="setting-example">单款和套装共用流水，例如 <strong>000001</strong></div>
+          </div>
+          <div class="setting-footer">
+            <span>新规则从下一次生成开始生效，已发编码可在款式档案直接修改。</span>
+            <a-space v-if="can('system:config:edit')">
+              <a-button v-if="skuCodeEditing" :disabled="skuCodeSaving" @click="skuCodeMode=skuCodeModes.some(item => item.value === savedSkuCodeMode) ? savedSkuCodeMode : undefined;skuCodeEditing=false">取消</a-button>
+              <a-button v-if="skuCodeEditing" type="primary" :loading="skuCodeSaving" :disabled="!skuCodeMode" @click="saveSkuCodeMode">保存规则</a-button>
+              <a-button v-else type="primary" @click="skuCodeEditing=true">修改规则</a-button>
+            </a-space>
+          </div>
+        </template>
       </a-card>
 
       <a-card v-for="parameter in productionCodeParameters" :key="parameter.kind" class="setting-card" :bordered="false">

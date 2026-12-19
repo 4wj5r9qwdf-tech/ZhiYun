@@ -1,6 +1,6 @@
 /*
  * 文件用途：为织云 ERP 的客户订单接口提供服务端 HTTP 接口。
- * 文件版本：1.0.2
+ * 文件版本：1.0.3
  * 功能目的：为织云 ERP 的客户订单接口提供服务端 HTTP 接口。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：校验参数和权限范围后调用服务/持久层，并通过项目统一响应返回。
@@ -16,14 +16,15 @@
  *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
  * 既有修改标记：ZY-ERP-20261207-订单反审核只检查仍占承接量的生产计划；ZY-ERP-20261217-PR1修复，订单品牌来源与历史快照。
  * 既有生产计划测试记录：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
- * 最近修改人员：待确认
+ * 最近修改人员：Codex（整合）
  * AI辅助工具：Codex（智能体）
  * 最近修改时间：2026-12-19
  * 修改标记：ZY-ERP-20261219-套装历史配套，保留服务端套装配套，验证独立 PO、重命名、草稿保存及预算重算。
+ * 修改标记：ZY-ERP-20261217-自主订单，保存客户订单规格与款式删除互斥。
  * 最近测试时间：2026-12-19
- * 测试人员：待确认
- * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
- * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
+ * 测试人员：Codex（整合）
+ * 测试状态：隔离 PostgreSQL 及 Maven 回归通过。
+ * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest、StyleOrderSnapshotDeletionTest，Maven Surefire 报告。
  */
 package org.dromara.web.controller;
 
@@ -105,11 +106,10 @@ public class CustomerOrderController {
 
     /** 判断审批绑定；事务内的业务操作先持有与绑定维护相同的锁。 */
     private boolean approvalConfigured(String type) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM sys_approval_binding WHERE business_type=?)", Boolean.class, type));
+        return workflows.isBound(type);
     }
     private boolean lockApprovalBinding(String type) {
-        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, "approval-binding:" + type);
-        return approvalConfigured(type);
+        return workflows.lockBinding(type);
     }
 
     /** 默认下线提前天数；参数未设置时按交期当天建议，录单时允许人工修改。 / Suggest the offline date from the configured lead days; default to the due date and keep it editable. */
@@ -614,6 +614,8 @@ public class CustomerOrderController {
 
     /** 校验 PO 去重、规格有效性及交付分配，按 PO 保留款式和套装配套快照。 / Validate PO uniqueness, specifications and delivery allocations while preserving each PO pairing snapshot. */
     private List<Map<String,Object>> validate(List<Po> pos,Long customer,Long order,boolean submit,Map<String,Object> before) {
+        // 保存、提审和直接审核均在事务中固定款式配套，避免写入前删除历史子款。
+        StyleController.lockOrderComposition(jdbc);
         var savedByPo = matchSavedLines(pos,before);
         if (submit && pos.isEmpty()) throw new ServiceException("至少需要一个客户 PO");
         var numbers = new HashSet<String>();
@@ -637,7 +639,9 @@ public class CustomerOrderController {
                 if (!combinations.add(List.of(line.styleId().toString(),Objects.toString(line.colorId(),""),Objects.toString(line.sizeId(),""),Objects.toString(line.setSpecId(),""))))
                     throw new ServiceException("PO "+no+" 存在重复款式规格，请合并数量");
                 // 锁住款式关联直至订单提交，保证新增明细品牌快照一致。
-                var source = jdbc.queryForMap("SELECT s.internal_code,s.style_name,s.production_mode,s.status,s.brand_id FROM rd_style s WHERE s.style_id=? FOR SHARE",line.styleId());
+                var sources = jdbc.queryForList("SELECT s.internal_code,s.style_name,s.production_mode,s.status,s.brand_id FROM rd_style s WHERE s.style_id=? FOR SHARE",line.styleId());
+                if (sources.isEmpty()) throw new ServiceException("PO "+no+" 的款式已删除，请重新选择");
+                var source = sources.getFirst();
                 if (!"0".equals(source.get("status"))) throw new ServiceException("PO "+no+" 选用了停用款式");
                 if ("single".equals(source.get("production_mode")) && Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM rd_style_member m JOIN rd_style parent ON parent.style_id=m.style_id

@@ -14,6 +14,7 @@
  * 最近修改时间：2026-11-20
  * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
  * 本次修改：ZY-ERP-20261211-超管审批待办；JY 决定超管可直接通过或退回他人待办，办理人使用会话身份。
+ * 修改标记：2026-12-18，JY（Codex 辅助），自主订单和自主订单反审核按各自权限办理待办。
  * 最近测试时间：本次整理未执行功能测试
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
@@ -94,6 +95,8 @@ public class FlwTaskController extends BaseController {
             case "material_demand_plan" -> "order:material-demand-plan:review";
             case "customer_order_unapprove" -> "order:customer-order:unapprove";
             case "material_demand_plan_unapprove" -> "order:material-demand-plan:unapprove";
+            case "self_order" -> "order:self-order:review";
+            case "self_order_unapprove" -> "order:self-order:unapprove";
             default -> throw new org.dromara.common.core.exception.ServiceException("该单据尚未配置审批权限");
         };
         cn.dev33.satoken.stp.StpUtil.checkPermission(permission);

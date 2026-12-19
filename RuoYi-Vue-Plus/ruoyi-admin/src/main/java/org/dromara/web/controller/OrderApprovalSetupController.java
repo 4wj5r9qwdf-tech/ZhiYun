@@ -17,6 +17,7 @@
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 修改标记：2026-12-18，JY（Codex 辅助），通过共享类型前缀创建自主订单审批流程。
  */
 package org.dromara.web.controller;
 
@@ -78,8 +79,8 @@ public class OrderApprovalSetupController {
     @Transactional(rollbackFor = Exception.class)
     @Log(title = "新增审批流程", businessType = BusinessType.INSERT, isSaveRequestData = false)
     public R<Map<String,String>> setup(@RequestBody Setup setup) {
-        if (!Set.of("customer_order","material_demand_plan","customer_order_unapprove","material_demand_plan_unapprove").contains(setup.businessType()))
-            throw new ServiceException("该单据暂未接入审批");
+        String prefix = ApprovalBindingController.flowPrefix(setup.businessType());
+        if (prefix == null) throw new ServiceException("该单据暂未接入审批");
         var definitionService = definitions.getIfAvailable();
         var assigneeService = assignees.getIfAvailable();
         if (definitionService == null || assigneeService == null) throw new ServiceException("审批引擎未启用");
@@ -91,13 +92,6 @@ public class OrderApprovalSetupController {
         String model = Objects.toString(setup.modelValue(), "CLASSICS");
         if (!Set.of("CLASSICS", "MIMIC").contains(model)) throw new ServiceException("请选择有效的设计器模型");
         boolean vertical = "MIMIC".equals(model);
-        String prefix=switch(setup.businessType()){
-            case "customer_order"->"order_";
-            case "material_demand_plan"->"mrp_";
-            case "customer_order_unapprove"->"order_unapprove_";
-            case "material_demand_plan_unapprove"->"mrp_unapprove_";
-            default->throw new ServiceException("该单据暂未接入审批");
-        };
         // UUID 去掉连字符后固定为32位；按流程编码列的40字符上限截取，避免短前缀场景请求超过UUID长度。
         // A hyphen-free UUID is 32 characters; cap the suffix at both UUID length and the 40-character column limit.
         String randomPart = UUID.randomUUID().toString().replace("-", "");

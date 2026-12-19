@@ -12,6 +12,7 @@
  * 最近修改人员：JY（Codex 辅助）
  * 最近修改时间：2026-12-17
  * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
+ * 修改标记：ZY-ERP-20261217-自主订单，客户订单与自主订单共用数量矩阵。
  * 最近测试时间：2026-12-17
  * 测试人员：待确认（Codex 辅助）
  * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
@@ -45,6 +46,28 @@ vi.mock('../src/api/index.ts', () => ({ default: {
     if (url === '/system/customer/category-options') return { code: 200, data: { rows: [], configured: true } }
     if (url.includes('/rd/style-bom/context/')) return { code: 200, data: { parts: [], specs: [], nextVersion: 1 } }
     if (url === '/order/customer-orders/styles/st1') return { code:200, data:{ parts:[{ colors:[{value:'red',label:'红色'}], sizes:[{value:'s',label:'小码'},{value:'m',label:'中码'}], excluded:[] }], specs:[] } }
+    if (url === '/order/self-orders/options') return { code:200, data: {
+      companies:[{value:'co1',label:'测试公司'}],
+      categories:{rows:[{id:'cat',schemeId:'sc',schemeName:'分类',name:'测试分类',selectable:true}]},
+      styles:[{id:'st1',categoryId:'cat',styleCode:'TEST-001',name:'测试款',productionMode:'single'},
+        {id:'st2',categoryId:'other',styleCode:'TEST-002',name:'另一款',productionMode:'single'}],
+    } }
+    if (url === '/order/self-orders/styles/st1/specifications') return { code:200, data:[
+      {specKey:'single:red:s',colorName:'红色',sizeName:'小码',skuId:'sku1',skuCode:'000101'},
+      {specKey:'single:red:m',colorName:'红色',sizeName:'中码',skuId:null,skuCode:null},
+      {specKey:'single:red:l',colorName:'红色',sizeName:'大码',skuId:null,skuCode:null},
+    ] }
+    if (url === '/order/self-orders/qa-supplement') return { code:200, data:{
+      id:'qa-supplement',revision:1,orderNo:'QA-SUPPLEMENT',companyId:'co1',targetDate:'2026-12-20',
+      document:{ date:'2026-12-17',batch:'',remark:'',companyName:'测试公司',lines:[
+        {styleId:'st1',styleCode:'TEST-001',productionMode:'single',specKey:'single:red:s',sizeName:'小码',
+          skuId:'sku1',skuCode:'QA-OLD',quantity:1},
+        {styleId:'st1',styleCode:'TEST-001',productionMode:'single',specKey:'single:red:m',sizeName:'中码',
+          skuId:null,skuCode:null,supplementedSku:{id:'sku2',code:'QA-LATER'},quantity:2},
+        {styleId:'st1',styleCode:'TEST-001',productionMode:'single',specKey:'single:red:l',sizeName:'大码',
+          skuId:null,skuCode:null,quantity:3},
+      ] },
+    } }
     if (url === '/production/plans/order-options') return { code:200, data:{ rows:[{orderId:'order-1',orderNo:'TEST-ORD',customerName:'测试客户',poCount:1}], total:1 } }
     if (url === '/order/material-demand-plans/output-options') return { code:200, data:{ rows:[{id:'order-1',planNo:'TEST-MRP',sourceOrderNo:'TEST-ORD',customerName:'测试客户'}],total:1 } }
     if (url === '/production/plans/order-options/order-1') return { code:200, data:mock.orderSource || {orderId:'order-1',orderNo:'TEST-ORD',customerName:'测试客户',supply:'customer',groups:[{poNumber:'TEST-PO',lines:[]}],stages:[]} }
@@ -58,7 +81,16 @@ vi.mock('../src/api/index.ts', () => ({ default: {
   }),
   post: vi.fn(async (url, body) => { mock.calls.push(['post', url, body]); return { code: 200, data: 'test-id' } }),
   put: vi.fn(async (url, body) => { mock.calls.push(['put', url, body]); return { code: 200, data: 'test-id' } }),
-  request: vi.fn(async ({ method, url, data }) => { mock.calls.push([method, url, data]); return { code: 200, data: 'test-id' } }),
+  request: vi.fn(async ({ method, url, data }) => {
+    mock.calls.push([method, url, data])
+    if (url === '/order/self-orders/demand/preview') return {code:200,data:[
+      {lineKey:'st1/single:red:s',label:'测试款 · 小码',quantity:4,unit:'件',bomCode:'QA-BOM',bomVersion:1,
+        details:[{materialId:'mat1',material:'测试物料',unitId:'u1',unit:'件',quantity:'20',
+          purchaseUnits:[{unitId:'u2',unitName:'盒',mode:'FIXED',inventoryFactor:'10',quantity:'2'}]}]},
+      {lineKey:'st1/single:red:m',label:'测试款 · 中码',quantity:2,unit:'件',issue:'缺少已审核 BOM'},
+    ]}
+    return { code: 200, data: 'test-id' }
+  }),
   delete: vi.fn(async () => ({ code: 200 })),
 } }))
 
@@ -73,6 +105,9 @@ import Size from '../src/views/SizeDataManage.vue'
 import Bom from '../src/views/StyleBomManage.vue'
 import Cut from '../src/views/StyleCutStructureManage.vue'
 import Order from '../src/views/CustomerOrderManage.vue'
+import SelfOrder from '../src/views/SelfOrderManage.vue'
+import OrderStyleSpecificationPicker from '../src/components/OrderStyleSpecificationPicker.vue'
+import OrderSpecificationPickerTable from '../src/components/OrderSpecificationPickerTable.vue'
 import Plan from '../src/views/ProductionPlanManage.vue'
 import StandardTreePanel from '../src/components/StandardTreePanel.vue'
 import ApprovalWorkbench from '../src/views/ApprovalWorkbench.vue'
@@ -242,9 +277,72 @@ test('客户订单分类树保留权限节点，款式规格只添加尚未加�
   const s=await start(Order); s.form={status:'draft',pos:[{lines:[{styleId:'st1',colorId:'red',sizeId:'s'}],deliveries:[]}]}; s.active='0'
   s.options={styles:[{id:'st1',categoryId:'cat',styleCode:'TEST-001',name:'测试款',productionMode:'single'}],categories:{rows:[{id:'cat',schemeId:'sc',schemeName:'分类',name:'测试分类',selectable:true}]},specs:{colors:[],sizes:[]}}
   s.pick(); await settle(); const tree=wrapper.findComponent(StandardTreePanel); expect(tree.exists()).toBe(true)
-  tree.vm.$emit('select','cat'); await settle(); expect(s.category).toBe('cat'); expect(s.styleOptions).toHaveLength(1)
-  await s.selectStyle('st1'); await settle(); expect(s.selected).toEqual(['red/m'])
-  s.addLines(); expect(s.form.pos[0].lines).toHaveLength(2); expect(s.form.pos[0].lines[1]).toMatchObject({styleId:'st1',colorId:'red',sizeId:'m'})
+  tree.vm.$emit('select','cat'); await settle()
+  expect(wrapper.getComponent(OrderStyleSpecificationPicker).vm.$.setupState.visibleStyles).toHaveLength(1)
+  await s.selectStyle('st1'); await settle()
+  expect(s.pickerRows.find(row=>row.key==='red/s').disabledReason).toBe('已加入当前 PO')
+  s.pickedSpecs=['red/s','red/m']
+  s.addLines(); expect(s.form.pos[0].lines).toHaveLength(2); expect(s.form.pos[0].lines[1]).toMatchObject({styleId:'st1',colorId:'red',sizeId:'m',quantity:null})
+})
+
+test('自主订单共用三栏款式选择器，已编码和未编码规格均可加入，再在明细填写数量', async () => {
+  const s=await start(SelfOrder); s.create(); await settle(); s.openPicker(); await settle()
+  const dialog=wrapper.getComponent(OrderStyleSpecificationPicker)
+  dialog.getComponent(StandardTreePanel).vm.$emit('select','cat'); await settle()
+  const cards=document.querySelectorAll('button.style-result')
+  expect(cards).toHaveLength(1)
+  expect(cards[0].textContent).toContain('TEST-001')
+  cards[0].click(); await settle()
+  const table=dialog.getComponent(OrderSpecificationPickerTable)
+  expect(table.props('showSku')).toBe(true)
+  expect(table.props('rows')[1].disabledReason).toBeUndefined()
+  table.vm.$emit('update:selected',['single:red:s','single:red:m','single:red:l']); await settle()
+  dialog.vm.$emit('confirm'); await settle()
+  expect(s.form.lines).toMatchObject([
+    {styleId:'st1',specKey:'single:red:s',skuCode:'000101',quantity:null},
+    {styleId:'st1',specKey:'single:red:m',skuCode:null,quantity:null},
+    {styleId:'st1',specKey:'single:red:l',skuCode:null,quantity:null},
+  ])
+  const removal=vi.spyOn(Modal,'confirm').mockImplementation(()=>({destroy(){},update(){}}))
+  s.removeLine(s.form.lines[1])
+  expect(s.form.lines).toHaveLength(3)
+  expect(removal.mock.calls[0][0].content).toContain('中码')
+  removal.mock.calls[0][0].onOk()
+  removal.mockRestore()
+  expect(s.form.lines.map(line=>line.specKey)).toEqual(['single:red:s','single:red:l'])
+  s.openPicker(); await settle()
+  document.querySelector('button.style-result').click(); await settle()
+  const reopened=dialog.getComponent(OrderSpecificationPickerTable)
+  expect(reopened.props('rows').map(row=>row.disabledReason)).toEqual(['已加入订单',undefined,'已加入订单'])
+})
+
+test('自主订单只为档案补码标注后补，保留原编码及未编码规格的显示', async () => {
+  const s=await start(SelfOrder); s.open('qa-supplement'); await settle()
+  expect(wrapper.get('.self-order-supplemented-sku').text()).toMatch(/QA-LATER\s*后补/)
+  expect(wrapper.findAll('.self-order-supplemented-sku')).toHaveLength(1)
+  expect(wrapper.text()).toContain('QA-OLD')
+  expect(wrapper.text()).toContain('未编码')
+  expect(s.form.lines[1].skuCode).toBeNull()
+})
+
+test('自主订单按当前规格数量只读试算，共用物料汇总并显示缺项和审核版本', async () => {
+  const s=await start(SelfOrder); s.open('qa-supplement'); await settle()
+  s.form.lines[0].quantity=4
+  await wrapper.get('button.self-order-material-preview').trigger('click'); await settle()
+  const trial=mock.calls.find(call=>call[1]==='/order/self-orders/demand/preview')
+  expect(trial[2]).toMatchObject({id:'qa-supplement',revision:1,lines:[
+    {styleId:'st1',specKey:'single:red:s',quantity:4},
+    {styleId:'st1',specKey:'single:red:m',quantity:2},
+    {styleId:'st1',specKey:'single:red:l',quantity:3},
+  ]})
+  expect(trial[2].lines[0]).not.toHaveProperty('skuId')
+  expect(mock.calls.some(call=>call[0]==='post' && call[1]==='/order/self-orders')).toBe(false)
+  const dialog=document.querySelector('.ant-modal')
+  expect(dialog.textContent).toMatch(/测试物料.*20 件.*2 盒/)
+  expect(dialog.textContent).toContain('测试款 · 中码')
+  expect(dialog.textContent).toContain('缺少已审核 BOM')
+  s.demandView='detail'; await settle()
+  expect(dialog.textContent).toContain('QA-BOM · 版本 1')
 })
 
 test('投产来源共用一个弹窗，切换时清空临时选择，确认后读取所选订单的 PO', async () => {
@@ -335,4 +433,62 @@ test('功能模板审核和金额筛选与树、合计联动，重置清除新�
   expect(s.summary.count).toBe(1); s.fAmountMin=s.demoRows[0].amount+1; await settle(); expect(s.summary.count).toBe(0)
   s.fAmountMin=100; s.fAmountMax=10; s.advancedFiltersOpen=true; await settle(); expect(document.body.textContent).toContain('金额下限不能大于上限')
   s.resetFilters(); await settle(); expect(s.fReview).toBeUndefined(); expect(s.fAmountMin).toBeUndefined(); expect(s.summary.count).toBe(23)
+})
+
+test('自主订单按款共用数量矩阵与规格明细，切换时保留数量、后补码与套装配套', async () => {
+  const s=await start(SelfOrder); s.open('qa-supplement'); await settle()
+  s.form.lines.push(...['1','2'].map(id=>({styleId:'kit',styleCode:'KIT',styleName:'套装',productionMode:'separate',
+    specKey:'set:'+id,colorName:'黑白',sizeName:'M',quantity:3,configuration:[
+      {childId:'top',childCode:'TOP',childName:'上衣',colorName:'黑',sizeName:'M',quantity:2},
+    ]})))
+  await settle()
+  const groups=wrapper.findAll('.order-style-groups .ant-collapse-item')
+  expect(groups).toHaveLength(2)
+  await groups[0].findAll('[role=tab]')[0].trigger('click'); await settle()
+  const cell=groups[0].get('.quantity-matrix input')
+  await cell.setValue('12'); await settle()
+  expect(s.form.lines[0].quantity).toBe(12)
+  expect(groups[0].get('tfoot').text()).toContain('17')
+  await groups[0].findAll('[role=tab]')[1].trigger('click'); await settle()
+  expect(groups[0].get('input[aria-label="计划数量"]').element.value).toBe('12')
+  expect(groups[0].text()).toContain('后补')
+  await groups[0].get('input[aria-label="计划数量"]').setValue('9'); await settle()
+  expect(cell.element.value).toBe('9')
+  await groups[1].findAll('[role=tab]')[0].trigger('click'); await settle()
+  const kits=groups[1].findAll('.quantity-matrix input')
+  expect(kits).toHaveLength(2)
+  await kits[1].setValue('5'); await settle()
+  expect(s.form.lines.slice(-2).map(line=>line.quantity)).toEqual([3,5])
+  expect(groups[1].get('.order-style-group-summary').text()).toContain('8 套')
+  expect(groups[1].get('.matrix-set-detail').text()).toContain('共 10 件')
+})
+
+test('自主订单按同一子款筛选、跨筛选勾选和批量确认，整单工艺方案按子款去重',async()=>{
+  const s=await start(SelfOrder); s.open('qa-supplement'); await settle()
+  s.form.lines.push({styleId:'kit',styleCode:'SET',styleName:'套装',productionMode:'separate',
+    specKey:'set:1',colorName:'黑白配',sizeName:'配码',quantity:5,configuration:[
+      {childId:'top',childCode:'TOP',childName:'上衣',colorId:'black',sizeId:'m',colorName:'黑色',sizeName:'M',quantity:1},
+      {childId:'st1',childCode:'TEST-001',childName:'下装',colorId:'white',sizeId:'l',colorName:'白色',sizeName:'L',quantity:1},
+    ]})
+  s.lineColorFilter='black';s.lineSizeFilter='l';await settle()
+  expect(wrapper.text()).toContain('当前筛选条件下没有规格')
+  s.lineSizeFilter='m';await settle()
+  expect(wrapper.findAll('.order-style-group-heading')).toHaveLength(1)
+  const toolbar=wrapper.get('.line-batch-toolbar')
+  await toolbar.get('input[type=checkbox]').setValue(true);await settle()
+  s.lineColorFilter='red';await settle()
+  expect(toolbar.text()).toContain('含筛选外 1 项')
+  await toolbar.get('input[type=checkbox]').setValue(true);await settle()
+  expect(s.batchSelection).toHaveLength(2)
+  const confirm=vi.spyOn(Modal,'confirm').mockImplementation(()=>({destroy(){},update(){}}))
+  await toolbar.get('input[placeholder=计划数量]').setValue('18');await settle()
+  await toolbar.findAll('button').find(b=>b.text()==='设置数量').trigger('click')
+  expect(confirm.mock.calls[0][0].content).toContain('含筛选外 1 项')
+  expect(s.form.lines.map(row=>row.quantity)).toEqual([1,2,3,5])
+  confirm.mock.calls[0][0].onOk();confirm.mockRestore();await settle()
+  expect(s.form.lines.map(row=>row.quantity)).toEqual([1,18,3,18])
+  expect(wrapper.get('.order-spec-summary').text()).toContain('22 件')
+  await wrapper.findAll('footer button').find(b=>b.text()==='工艺方案').trigger('click');await settle()
+  expect(document.querySelectorAll('.order-process-styles button')).toHaveLength(2)
+  expect(document.querySelector('.order-process-styles').textContent).toContain('上衣')
 })

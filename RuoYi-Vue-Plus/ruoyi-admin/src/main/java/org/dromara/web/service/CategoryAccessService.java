@@ -22,6 +22,7 @@ package org.dromara.web.service;
 
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.satoken.utils.LoginHelper;
+import org.dromara.system.domain.DefaultCategoryScheme;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -32,6 +33,19 @@ import java.util.*;
 @RequiredArgsConstructor
 public class CategoryAccessService {
     private final JdbcTemplate jdbc;
+
+    /** 为款式业务选择器提供人员分类范围与默认分类类型。 */
+    public Map<String,Object> styleCategoryOptions() {
+        var options = options();
+        @SuppressWarnings("unchecked")
+        var rows = (List<Map<String,Object>>) options.get("rows");
+        var configs = jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key='rd.style.defaultCategoryScheme'",String.class);
+        String configured = DefaultCategoryScheme.from(configs.isEmpty() ? null : configs.getFirst()).schemeId();
+        boolean invalid = !configured.isEmpty() && rows.stream().noneMatch(row ->
+            configured.equals(Objects.toString(row.get("schemeId"),"")) && Boolean.TRUE.equals(row.get("selectable")));
+        return Map.of("rows",rows,"restricted",Boolean.TRUE.equals(options.get("restricted")),
+            "schemeId",invalid ? "" : configured,"invalid",invalid);
+    }
 
     /** 返回当前人员的可用分类和只用于定位的祖先。 / Return authorized choices with navigation ancestors. */
     public Map<String, Object> options() {

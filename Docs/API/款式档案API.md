@@ -56,7 +56,7 @@
 
 `productionMode` 为 `single`（单款）、`combined`（合并生产套装）或 `separate`（分开生产套装）。`sameHanger` 仅适用于合并生产。套装的 `members` 包含 `childId`、`roleName` 和每套正整数 `quantity`；单款以 `colorIds`、`sizeIds` 和 `excludedPairs`（每项含 `colorId`、`sizeId`）记录规格。详情读取后应保留已有项目，按最终集合提交。
 
-套装配置通过 `setSpecs` 读写。每条含 `id`（新增不传、修改保留）、`colorName`（配色名称）、`sizeName`（套装标称尺码）、`remark`、`items`。明细提交 `childId`、`colorId`、`sizeId`，读取时另带当前组成的每套件数 `quantity`。各 ID 使用十进制字符串。提交最终集合时，遗漏的旧规格会移除；省略字段或传 null 保留旧规格，空数组表示清空。每条规格必须覆盖全部子款，使用其有效颜色尺码组合，且配色名称与标称尺码的组合不可重复。子款超出分类权限时，配置返回 `restricted=true` 和空规格集合，不得据此提交清空。
+套装配置通过 `setSpecs` 读写。每条含 `id`（新增不传、修改保留）、`colorName`（配色名称）、`sizeName`（套装标称尺码）、`remark`、`items` 和可选的 `disabled`。停用的规格仍保留配套和编号，新订单选款、BOM 试算及成品发码使用启用规格。明细提交 `childId`、`colorId`、`sizeId`，读取时另带当前组成的每套件数 `quantity`。各 ID 使用十进制字符串。提交最终集合时，遗漏的旧规格会移除；省略字段或传 null 保留旧规格，空数组表示清空。每条规格必须覆盖全部子款，使用其有效颜色尺码组合，且配色名称与标称尺码的组合不可重复。子款超出分类权限时，配置返回 `restricted=true` 和空规格集合，不得据此提交清空。
 
 现有 MCP 工具 `style_configuration` 返回上述字段，`style_create` 和 `style_update` 通过同一请求对象接收该字段。
 
@@ -124,6 +124,7 @@
 | arguments.body.setSpecs[].colorName | string；"藏青" | 每项必填 | null、空白拒绝 | 套装配色显示名称，最长 120 字 |
 | arguments.body.setSpecs[].sizeName | string；"M" | 每项必填 | null、空白拒绝 | 套装标称尺码，最长 120 字；同一款式内配色与标称尺码组合不可重复 |
 | arguments.body.setSpecs[].remark | string 或 null；"主面料色" | 可选；省略不填写 | null 或空白清空备注 | 套装规格备注，最长 500 字 |
+| arguments.body.setSpecs[].disabled | boolean 或 null；true | 可选 | 省略或 null 时新规格默认启用，已有规格保留状态 | true 停用，false 启用，保留原规格 ID、配套和 SKU 编码 |
 | arguments.body.setSpecs[].items | object 数组；[{"childId":"70001","colorId":"20001","sizeId":"30001"}] | 每条规格必填 | null 或 [] 均会因未覆盖子款而拒绝 | 每条规格最多 100 个子款配套项；必须覆盖套装全部成员且颜色尺码属于子款有效规格 |
 | arguments.body.setSpecs[].items[].childId | string；"70001" | 每个配套项必填 | null、空白、数字拒绝 | 必须是当前套装成员，且一条规格内不能重复 |
 | arguments.body.setSpecs[].items[].colorId | string；"20001" | 每个配套项必填 | null、空白、数字拒绝 | 子款已选的有效颜色 ID；排除组合不可选 |
@@ -168,3 +169,19 @@
 ## MCP
 
 代码提供 `style_list`、`style_category_options`、`style_spec_options`、`style_configuration`、`style_tags`、`style_create`、`style_update`、`style_set_status`、`style_delete`。工具继承当前员工登录态并显式检查对应权限，复用控制器的分类校验、事务及业务审计。每个款式写工具都要求调用前先读取目标，并向员工展示本次实际写入字段/关联及影响，取得本次明确确认后才能调用。文件上传与读取目前使用 REST 接口。2026-11-11 运行时已发现 9 个工具，查询以及临时款式的新增、删除调用成功，临时档案已清理；普通角色授权与撤权尚未实测。
+
+### 成品 SKU
+
+在单款的「可用规格」、套装的「套装规格」中管理。首次发码可以手填，也可按系统设置批量生成。手填编码为 1–160 位字母、数字、点、连字符或下划线，按字符串传输并保留输入大小写和前导零。现用和曾用编码共用一套忽略大小写的查重规则，曾用编码只能由原 SKU 恢复。
+
+系统参数 `rd.style.sku.codeMode` 缺省为 `sequence`（单款和套装共享六位流水）。`styleSpec` 模式下单款采用「款号-颜色编码-尺码编码」，整套采用「套装款号-配套流水」，每套装款式从 001 独立发号。组合编码重复时整批不写入。查询和修改分别使用 GET、POST `/system/config/style-sku-code-mode`，权限为 `system:config:list` 和 `system:config:edit`，保存传 `{"mode":"styleSpec"}`。
+
+| 方法和路径 | 输入与行为 | 附加权限 |
+|---|---|---|
+| GET /{id}/skus | 返回有效候选及历史记录。每项含 specKey、colorName、sizeName、eligible，以及已发码项的 id、code、status 和 previousCodes。status 兼容返回 0 可用、1 不可用，随规格有效性推导 | — |
+| POST /{id}/skus | 提交从查询结果选出的 keys 字符串数组，原子校验并为缺少的规格发码，返回更新后的列表 | rd:style:edit |
+| PUT /{id}/skus/code | 提交 specKey、code、currentCode。首次手填时 currentCode 为 null，改码时传读取到的当前编码。改码保留 SKU 主键与规格关联 | rd:style:edit |
+
+页面「规格状态」用于控制颜色尺码组合或套装配套在新单中的可选性。规格启停通过款式更新提交，单款使用 `excludedPairs`，套装使用 `setSpecs[].disabled`。停用时保留原 SKU，规格恢复时继续使用原编码。历史订单仍读保存时的快照。新自主订单选款及发码候选共用同一有效规格视图。
+
+套装整套 SKU 按档案配套规格发码，固定子款、颜色、尺码和件数。替换配套需新增规格，停用或移除旧规格后其 SKU 留在历史列表中。上述接口沿用款式分类权限及套装子款范围校验，共用款式编辑权限。SKU 写入暂由页面调用。

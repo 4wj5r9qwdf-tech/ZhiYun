@@ -118,30 +118,7 @@ public class OrderMaterialCalculation {
                             throw new ServiceException("PO "+po.number()+" 有物料尚未安排供料方式");
                         material.put("sourceKey",key);
                         material.put("supply",Objects.toString(supply,""));
-                        // 采购单位按物料配置；浮动换算不预估采购件数。
-                        String materialId=Objects.toString(material.get("materialId"),"");
-                        var units=purchaseUnits.computeIfAbsent(materialId, ignored -> jdbc.queryForList("""
-                            SELECT a.unit_id::text AS "unitId",u.unit_name AS "unitName",u.decimal_places AS "unitPlaces",a.conversion_mode AS mode,
-                                   trim_scale(a.inventory_factor)::text AS "inventoryFactor"
-                            FROM inv_material_aux_unit a JOIN base_unit u ON u.unit_id=a.unit_id
-                            WHERE a.material_id=? AND a.purchase_enabled=true AND u.status='0' AND u.del_flag='0'
-                            ORDER BY u.sort_order,u.unit_id
-                            """,Long.valueOf(materialId)));
-                        var suggestions=new ArrayList<Map<String,Object>>();
-                        for (var unit : units) {
-                            var suggestion=new LinkedHashMap<>(unit);
-                            Object factor=unit.get("inventoryFactor");
-                            if ("FIXED".equals(unit.get("mode")) && factor!=null && new BigDecimal(factor.toString()).signum()>0) {
-                                var inventoryQty=new BigDecimal(material.get("quantity").toString());
-                                var unitFactor=new BigDecimal(factor.toString());
-                                // 换算值只作采购参考，保留精度且不按包装取整。
-                                var converted=inventoryQty.divide(unitFactor,8,RoundingMode.HALF_UP);
-                                suggestion.put("quantity",converted.stripTrailingZeros().toPlainString());
-                                suggestion.put("approximate",converted.multiply(unitFactor).compareTo(inventoryQty)!=0);
-                            } else suggestion.put("quantity",null);
-                            suggestions.add(suggestion);
-                        }
-                        material.put("purchaseUnits",suggestions);
+                        addPurchaseUnits(material,purchaseUnits);
                     }
                 }
                 item.put("po",po.number());
@@ -175,5 +152,73 @@ public class OrderMaterialCalculation {
             }
         }
         return result;
+    }
+
+    /** 自主订单预览以订单规格为来源；套装配套由自主订单服务端从快照读取。 */
+    public record SelfOrderLine(Long styleId,String lineKey,String label,int quantity,boolean set,
+                                List<StyleBomController.Selection> selections) {}
+
+    /** 只读试算。某一规格缺 BOM、配套或规则时返回该行缺项，其他规格继续计算。 */
+    public List<Map<String,Object>> previewSelfOrder(List<SelfOrderLine> lines) {
+        var purchaseUnits = new HashMap<String,List<Map<String,Object>>>();
+        var releasedVersions = new HashMap<Long,Optional<Long>>();
+        var result = new ArrayList<Map<String,Object>>();
+        for (var line : lines) {
+            var item = new LinkedHashMap<String,Object>();
+            item.put("lineKey",line.lineKey());
+            item.put("label",line.label());
+            item.put("quantity",line.quantity());
+            item.put("unit",line.set() ? "套" : "件");
+            if (line.selections().isEmpty()) {
+                item.put("issue","订单规格快照不完整，请核对款式色码或套装配套");
+            } else {
+                var bomId = releasedVersions.computeIfAbsent(line.styleId(),boms::latestReleasedBom);
+                if (bomId.isEmpty()) {
+                    item.put("issue","缺少已审核 BOM");
+                } else {
+                    try {
+                        item.putAll(boms.previewFromOrderSnapshot(bomId.get(),line.styleId(),line.quantity(),line.set(),line.selections()));
+                        if (item.get("details") instanceof List<?> details) {
+                            for (Object detail : details) {
+                                @SuppressWarnings("unchecked")
+                                var material = (Map<String,Object>) detail;
+                                addPurchaseUnits(material,purchaseUnits);
+                            }
+                        }
+                    } catch (ServiceException e) {
+                        item.put("issue",e.getMessage());
+                    }
+                }
+            }
+            result.add(item);
+        }
+        return result;
+    }
+
+    private void addPurchaseUnits(Map<String,Object> material, Map<String,List<Map<String,Object>>> purchaseUnits) {
+        // 采购单位按物料配置；浮动换算不预估采购件数。
+        String materialId=Objects.toString(material.get("materialId"),"");
+        var units=purchaseUnits.computeIfAbsent(materialId, ignored -> jdbc.queryForList("""
+            SELECT a.unit_id::text AS "unitId",u.unit_name AS "unitName",u.decimal_places AS "unitPlaces",a.conversion_mode AS mode,
+                   trim_scale(a.inventory_factor)::text AS "inventoryFactor"
+            FROM inv_material_aux_unit a JOIN base_unit u ON u.unit_id=a.unit_id
+            WHERE a.material_id=? AND a.purchase_enabled=true AND u.status='0' AND u.del_flag='0'
+            ORDER BY u.sort_order,u.unit_id
+            """,Long.valueOf(materialId)));
+        var suggestions=new ArrayList<Map<String,Object>>();
+        for (var unit : units) {
+            var suggestion=new LinkedHashMap<>(unit);
+            Object factor=unit.get("inventoryFactor");
+            if ("FIXED".equals(unit.get("mode")) && factor!=null && new BigDecimal(factor.toString()).signum()>0) {
+                var inventoryQty=new BigDecimal(material.get("quantity").toString());
+                var unitFactor=new BigDecimal(factor.toString());
+                // 换算值只作采购参考，保留精度且不按包装取整。
+                var converted=inventoryQty.divide(unitFactor,8,RoundingMode.HALF_UP);
+                suggestion.put("quantity",converted.stripTrailingZeros().toPlainString());
+                suggestion.put("approximate",converted.multiply(unitFactor).compareTo(inventoryQty)!=0);
+            } else suggestion.put("quantity",null);
+            suggestions.add(suggestion);
+        }
+        material.put("purchaseUnits",suggestions);
     }
 }

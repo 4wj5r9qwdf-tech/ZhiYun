@@ -1,6 +1,6 @@
 /*
  * 文件用途：为织云 ERP 的款式档案接口提供服务端 HTTP 接口。
- * 文件版本：1.0.0
+ * 文件版本：1.0.1
  * 功能目的：维护款式档案及单款当前的尺寸规格。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：在档案事务中先保存可用尺码和私有附件，再校验尺寸规格引用并写入审计。
@@ -11,12 +11,15 @@
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
  * 最近修改人员：Codex（智能体）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-16
+ * 最近修改时间：2026-12-19
  * 修改标记：单款档案尺寸规格
- * 最近测试时间：2026-12-07
+ * 修改标记：2026-12-17，款式有效规格生成成品 SKU，保留停用编号和套装配套。
+ * 修改标记：2026-12-17，成品 SKU 支持手填与改码，曾用编码继续归属原规格。
+ * 修改标记：ZY-ERP-20261217-自主订单，保护客户订单与自主订单的历史款式及子款引用。
+ * 最近测试时间：2026-12-19
  * 测试人员：Codex（智能体）
- * 测试状态：后端定向测试及打包通过
- * 测试范围与记录位置：Docs/项目记录/测试与验收清单.md
+ * 测试状态：隔离 PostgreSQL 及 Maven 回归通过
+ * 测试范围与记录位置：StyleOrderSnapshotDeletionTest，Maven Surefire 报告。
  */
 package org.dromara.web.controller;
 
@@ -37,6 +40,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -45,6 +49,7 @@ import java.io.IOException;
 import java.util.*;
 
 import static org.dromara.system.service.ISysOssService.STYLE_COVER_PREFIX;
+import static org.dromara.system.controller.system.SysConfigController.STYLE_SKU_CODE_MODE;
 
 /** 款式统一主档，订单和样衣使用同一稳定标识。 / Shared style master for orders and sampling. / 统一维护款式身份，订单和样衣复用同一稳定主键。 / Maintain one stable style identity for orders and sampling. */
 @RestController
@@ -53,6 +58,7 @@ import static org.dromara.system.service.ISysOssService.STYLE_COVER_PREFIX;
 @SaCheckPermission("rd:style:list")
 public class StyleController {
     private static final String TAG_FEATURE = "rd_style";
+    private static final long COMPOSITION_LOCK_KEY = 1976509041L;
     private static final String SELECT = """
         SELECT s.style_id::text AS id,s.internal_code AS "styleCode",
                s.style_name AS name,s.customer_id::text AS "customerId",c.customer_name AS "customerName",
@@ -123,6 +129,174 @@ public class StyleController {
             "colorIds", specIds(id, COLOR), "sizeIds", specIds(id, SIZE), "excludedPairs", exclusions(id),
             "measurements", "single".equals(style.get("productionMode")) ? measurements(id) : StyleMeasurements.empty()));
     }
+
+    public record SkuSelection(List<String> keys) {}
+    public record SkuCodeInput(String specKey, String code, String currentCode) {}
+
+    /** 返回当前可生成的规格及已发码记录，失效规格继续显示历史名称及编码。 */
+    @GetMapping("/{id}/skus")
+    public R<List<Map<String,Object>>> skuRows(@PathVariable Long id) {
+        checkSkuScope(id, false);
+        return R.ok(readSkuRows(id));
+    }
+
+    /** 在同一事务重新校验已保存规格，重试时跳过已经发过的编号。 */
+    @PostMapping("/{id}/skus")
+    @SaCheckPermission({"rd:style:list","rd:style:edit"})
+    @Transactional
+    public R<List<Map<String,Object>>> generateSkus(@PathVariable Long id, @RequestBody SkuSelection request) {
+        var keys = request.keys();
+        if (keys == null || keys.isEmpty() || keys.size() > 10000 || keys.stream().anyMatch(key ->
+            key == null || !key.matches("(single:[0-9]{1,19}:[0-9]{1,19}|set:[0-9]{1,19})"))) {
+            throw new ServiceException("请选择有效的已保存规格");
+        }
+        lockComposition();
+        checkSkuScope(id, true);
+        var selected = new LinkedHashSet<>(keys);
+        var available = new HashSet<>(jdbc.queryForList(
+            "SELECT spec_key FROM rd_style_sku_candidate WHERE style_id=?", String.class, id));
+        if (!available.containsAll(selected)) throw new ServiceException("部分规格已失效，请重新打开规格列表核对");
+        String mode = jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key=?", String.class, STYLE_SKU_CODE_MODE)
+            .stream().findFirst().orElse("sequence");
+        var created = switch (mode) {
+            case "sequence" -> generateSerialSkus(id, selected);
+            case "styleSpec" -> generateStyleSpecSkus(id, selected);
+            default -> throw new ServiceException("成品 SKU 自动编码规则无效，请检查参数设置");
+        };
+        if (!created.isEmpty()) BusinessAudit.record("批量生成成品SKU",id,"SKU编码",Map.of(),Map.of("SKU编码",created));
+        return R.ok(readSkuRows(id));
+    }
+
+    private List<String> generateSerialSkus(Long id, Set<String> keys) {
+        return jdbc.queryForList("""
+            INSERT INTO rd_style_sku(code,style_id,spec_key,color_name,size_name,set_items)
+            SELECT rd_style_sku_next_code(),c.style_id,c.spec_key,c.color_name,c.size_name,c.set_items
+            FROM rd_style_sku_candidate c
+            WHERE c.style_id=? AND c.spec_key=ANY(string_to_array(?, ','))
+              AND NOT EXISTS (SELECT 1 FROM rd_style_sku s WHERE s.style_id=c.style_id AND s.spec_key=c.spec_key)
+            ORDER BY c.color_sort,c.size_sort,c.spec_key
+            RETURNING code
+            """, String.class, id, String.join(",", keys));
+    }
+
+    /** 组合编码只取档案编码。套装流水按套装款式主键分配，不使用子款编码。 */
+    private List<String> generateStyleSpecSkus(Long styleId, Set<String> keys) {
+        var missing = jdbc.queryForList("""
+            SELECT c.spec_key,s.internal_code,s.production_mode,clr.color_code,z.code AS size_code
+            FROM rd_style_sku_candidate c JOIN rd_style s ON s.style_id=c.style_id
+            LEFT JOIN base_color clr ON c.spec_key LIKE 'single:%' AND clr.color_id::text=split_part(c.spec_key,':',2)
+            LEFT JOIN sys_size z ON c.spec_key LIKE 'single:%' AND z.id::text=split_part(c.spec_key,':',3)
+            WHERE c.style_id=? AND c.spec_key=ANY(string_to_array(?, ','))
+              AND NOT EXISTS (SELECT 1 FROM rd_style_sku h WHERE h.style_id=c.style_id AND h.spec_key=c.spec_key)
+            ORDER BY c.color_sort,c.size_sort,c.spec_key
+            """,styleId,String.join(",",keys));
+        List<String> created = new ArrayList<>();
+        List<Object[]> inserts = new ArrayList<>();
+        for (var row : missing) {
+            String style = (String) row.get("internal_code");
+            if (!validSkuCode(style)) throw new ServiceException("款号含成品 SKU 不支持的字符，请核对款号或手填 SKU");
+            String code;
+            if ("single".equals(row.get("production_mode"))) {
+                String color = (String) row.get("color_code");
+                String size = (String) row.get("size_code");
+                if (!validSkuCode(color) || !validSkuCode(size)) {
+                    throw new ServiceException("颜色或尺码编码含成品 SKU 不支持的字符，请核对档案或手填 SKU");
+                }
+                code = style+"-"+color+"-"+size;
+            } else {
+                code = jdbc.queryForObject("SELECT rd_style_set_sku_next_code(?,?)",String.class,styleId,style);
+            }
+            created.add(code);
+            inserts.add(new Object[]{code,styleId,row.get("spec_key")});
+        }
+        try {
+            int[] counts = jdbc.batchUpdate("""
+                INSERT INTO rd_style_sku(code,style_id,spec_key,color_name,size_name,set_items)
+                SELECT ?,style_id,spec_key,color_name,size_name,set_items FROM rd_style_sku_candidate
+                WHERE style_id=? AND spec_key=?
+                """,inserts);
+            if (Arrays.stream(counts).anyMatch(count -> count == 0)) {
+                throw new ServiceException("规格已变化，请刷新列表后重试");
+            }
+        } catch (DuplicateKeyException e) {
+            throw new ServiceException("生成的 SKU 编码与已用或曾用编码重复，请核对款号、色码或手填 SKU");
+        }
+        return created;
+    }
+
+    private static boolean validSkuCode(String code) {
+        return code != null && code.matches("[A-Za-z0-9_.-]{1,160}");
+    }
+
+    /** 首次手填沿用当前有效规格，改码保留 SKU 主键、配套和状态。 */
+    @PutMapping("/{id}/skus/code")
+    @SaCheckPermission({"rd:style:list","rd:style:edit"})
+    @Transactional
+    public R<List<Map<String,Object>>> saveSkuCode(@PathVariable Long id, @RequestBody SkuCodeInput input) {
+        String code = Objects.toString(input.code(), "").trim();
+        if (!validSkuCode(code)) {
+            throw new ServiceException("SKU 编码请输入 1–160 位字母、数字、点、连字符或下划线");
+        }
+        lockComposition();
+        checkSkuScope(id, true);
+        var row = readSkuRows(id).stream().filter(item -> Objects.equals(input.specKey(),item.get("specKey")))
+            .findFirst().orElseThrow(() -> new ServiceException("规格已变化，请刷新列表"));
+        String previous = (String) row.get("code");
+        if (!Objects.equals(input.currentCode(), previous)) {
+            throw new ServiceException("SKU 编码已变化，请刷新后再编辑");
+        }
+        if (code.equals(previous)) return R.ok(readSkuRows(id));
+        Long skuId = id(row.get("id"));
+        boolean occupied = Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM rd_style_sku_code_registry
+            WHERE lower(code)=lower(?) AND sku_id IS DISTINCT FROM ?)
+            """,Boolean.class,code,skuId));
+        if (occupied) throw new ServiceException("该 SKU 编码已被其他规格使用或保留");
+        try {
+            if (skuId == null) {
+                // 首次录入时仍从候选读取配套快照，选项失效时不会创建 SKU。
+                var inserted = jdbc.queryForList("""
+                    INSERT INTO rd_style_sku(code,style_id,spec_key,color_name,size_name,set_items)
+                    SELECT ?,style_id,spec_key,color_name,size_name,set_items FROM rd_style_sku_candidate
+                    WHERE style_id=? AND spec_key=? RETURNING id
+                    """,Long.class,code,id,input.specKey());
+                if (inserted.isEmpty()) throw new ServiceException("该规格已失效，无法录入 SKU");
+                skuId = inserted.getFirst();
+            } else {
+                jdbc.update("UPDATE rd_style_sku SET code=? WHERE style_id=? AND id=?",code,id,skuId);
+            }
+        } catch (DuplicateKeyException e) {
+            throw new ServiceException("该 SKU 编码已被其他规格使用或保留");
+        }
+        BusinessAudit.record(previous == null ? "手填成品SKU" : "修改成品SKU编码",skuId,"SKU编码",
+            previous == null ? Map.of() : Map.of("SKU编码",previous),Map.of("SKU编码",code));
+        return R.ok(readSkuRows(id));
+    }
+
+    private void checkSkuScope(Long id, boolean lock) {
+        current(id, lock);
+        if (members(id, true).size() != members(id, false).size()) {
+            throw new ServiceException("部分子款超出分类权限，无法查看完整套装 SKU");
+        }
+    }
+
+    /** 兼容返回旧 status 字段，已发码记录的可用性由当前规格推导。 */
+    private List<Map<String,Object>> readSkuRows(Long id) {
+        var result = jdbc.queryForList("""
+            WITH candidates AS (SELECT * FROM rd_style_sku_candidate WHERE style_id=?),
+                 history AS (SELECT * FROM rd_style_sku WHERE style_id=?)
+            SELECT h.id::text AS id,h.code,
+                   CASE WHEN h.id IS NULL THEN NULL WHEN c.spec_key IS NULL THEN '1' ELSE '0' END AS status,
+                   coalesce(c.spec_key,h.spec_key) AS "specKey",
+                   coalesce(c.color_name,h.color_name) AS "colorName",coalesce(c.size_name,h.size_name) AS "sizeName",
+                   (c.spec_key IS NOT NULL) AS eligible,
+                   ARRAY(SELECT r.code::text FROM rd_style_sku_code_registry r
+                         WHERE r.sku_id=h.id AND lower(r.code)<>lower(h.code) ORDER BY r.code) AS "previousCodes"
+            FROM candidates c FULL JOIN history h USING (spec_key)
+            ORDER BY c.color_sort NULLS LAST,c.size_sort NULLS LAST,coalesce(c.spec_key,h.spec_key)
+            """,id,id);
+        return result.stream().map(row -> normalizeIds(row,"previousCodes")).toList();
+    }
     /** 返回当前人员可访问的款式分类选项，保留导航所需祖先节点。 / Return caller-authorized style categories with ancestors needed for navigation. */
 
     @GetMapping("/category-options")
@@ -189,14 +363,16 @@ public class StyleController {
         return R.ok();
     }
 
-    /** 后续业务外键会阻止删除已被引用的款式。 / Downstream foreign keys protect referenced styles. */
+    /** 档案外键和订单历史快照都能阻止删除，引用中的款式可停用。 */
     @DeleteMapping("/{id}")
     @SaCheckPermission({"rd:style:list","rd:style:remove"})
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     @Log(title="款式档案", businessType=BusinessType.DELETE)
     public R<Void> delete(@PathVariable Long id) {
         lockComposition();
         Map<String,Object> before = current(id, true);
+        // 等待共用款式锁后使用新的语句快照，才能看到等待期间提交的订单引用。
+        if (hasOrderSnapshotReference(id)) throw new ServiceException("该款式已有业务引用，请停用");
         Map<String,Object> deletedFields = auditFields(before);
         deletedFields.putAll(configurationAudit(id));
         try {
@@ -207,6 +383,26 @@ public class StyleController {
         }
         BusinessAudit.record("删除款式",id,"款式名称",deletedFields,Map.of("已删除",true));
         return R.ok();
+    }
+
+    /** 自主订单可无 SKU，旧套装子款也可能已移出现行配套。保留包括取消单在内的历史引用。 */
+    private boolean hasOrderSnapshotReference(Long id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+            WITH reference AS (
+                SELECT jsonb_build_object('textId', ?::text, 'numericId', ?::bigint) AS ids
+            )
+            SELECT EXISTS (
+                SELECT 1 FROM biz_self_order o CROSS JOIN reference
+                WHERE jsonb_path_exists(o.document,
+                    '$.lines[*] ? (@.styleId == $textId || @.styleId == $numericId ||
+                        @.configuration[*].childId == $textId || @.configuration[*].childId == $numericId)', ids)
+            ) OR EXISTS (
+                SELECT 1 FROM biz_customer_order o CROSS JOIN reference
+                WHERE jsonb_path_exists(o.document,
+                    '$.pos[*].lines[*] ? (@.styleId == $textId || @.styleId == $numericId ||
+                        @.configuration[*].childId == $textId || @.configuration[*].childId == $numericId)', ids)
+            )
+            """, Boolean.class, id, id));
     }
 
     /** 主图仅接受有签名的 PNG、JPEG，文件保存在现有私有桶。 / Validate image headers before private storage. */
@@ -338,7 +534,11 @@ public class StyleController {
                 members,colorIds,sizeIds,excludedPairs,attachments,setSpecs,measurements,null);
         }
     }
-    public record SetSpec(Long id, String colorName, String sizeName, String remark, List<SetSpecItem> items) {}
+    public record SetSpec(Long id, String colorName, String sizeName, String remark, List<SetSpecItem> items, Boolean disabled) {
+        public SetSpec(Long id, String colorName, String sizeName, String remark, List<SetSpecItem> items) {
+            this(id,colorName,sizeName,remark,items,null);
+        }
+    }
     public record SetSpecItem(Long childId, Long colorId, Long sizeId) {}
     public record Member(Long childId, String roleName, Integer quantity) {}
     public record SpecPair(Long colorId, Long sizeId) {}
@@ -425,6 +625,16 @@ public class StyleController {
         }
         saveConfiguration(savedId, mode, input);
         saveSetSpecs(savedId, mode, input.setSpecs());
+        // 已发码配套允许改显示名和顺序。实际构成变化需新增规格，避免旧码指向另一种成品。
+        if (styleId != null) {
+            if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM rd_style_sku h
+                    JOIN rd_style_sku_set_pairing p ON p.style_id=h.style_id AND h.spec_key='set:'||p.id
+                    WHERE h.style_id=? AND p.items IS DISTINCT FROM h.set_items
+                )
+                """,Boolean.class,styleId))) throw new ServiceException("已生成 SKU 的配套不能改变子款、色码或件数，请新增套装规格");
+        }
         saveAttachments(savedId, input.attachments(), user, id(before.get("coverOssId")));
         saveMeasurements(savedId, mode, input.measurements(),
             (StyleMeasurements.Document)beforeConfig.getOrDefault("尺寸规格", StyleMeasurements.empty()));
@@ -443,9 +653,14 @@ public class StyleController {
         return R.ok(null, String.valueOf(savedId));
     }
 
-    /** 串行化档案写入，避免并发组成调整与模式切换产生互相引用。 / Serialize style writes so concurrent member edits and production-mode switches cannot create cyclic references. */
+    /** 档案写入独占款式锁，与订单保存串行并保护组成与模式切换。 */
     private void lockComposition() {
-        jdbc.query("SELECT pg_advisory_xact_lock(1976509041)", rs -> {});
+        jdbc.query("SELECT pg_advisory_xact_lock(?)", rs -> {}, COMPOSITION_LOCK_KEY);
+    }
+
+    /** 订单事务共享款式锁，快照的校验和写入完成后才允许修改款式档案。 */
+    static void lockOrderComposition(JdbcTemplate jdbc) {
+        jdbc.query("SELECT pg_advisory_xact_lock_shared(?)", rs -> {}, COMPOSITION_LOCK_KEY);
     }
 
     /** 从受控的公共档案表读取颜色或尺码选项，并标记停用的历史值。 / Load color or size options from an allow-listed master table and mark disabled historical values. */
@@ -489,7 +704,7 @@ public class StyleController {
     /** 规格 ID 保留供后续业务引用，配套件数读取当前套装组成。 / Keep specification IDs stable for downstream references and derive member counts from set composition. */
     private List<Map<String,Object>> setSpecs(Long styleId) {
         var specs = jdbc.queryForList("""
-            SELECT id::text AS id,color_name AS "colorName",size_name AS "sizeName",remark
+            SELECT id::text AS id,color_name AS "colorName",size_name AS "sizeName",remark,is_disabled AS disabled
             FROM rd_style_set_spec WHERE style_id=? ORDER BY sort_order,id
             """, styleId);
         for (var spec : specs) {
@@ -555,13 +770,14 @@ public class StyleController {
                 String remark = field(spec.remark(),500,"规格备注");
                 if (specId == null) {
                     specId = jdbc.queryForObject("""
-                        INSERT INTO rd_style_set_spec(style_id,color_name,size_name,remark,sort_order)
-                        VALUES (?,?,?,?,?) RETURNING id
-                        """, Long.class, styleId,color,size,remark,order++);
+                        INSERT INTO rd_style_set_spec(style_id,color_name,size_name,remark,sort_order,is_disabled)
+                        VALUES (?,?,?,?,?,?) RETURNING id
+                        """, Long.class, styleId,color,size,remark,order++,Boolean.TRUE.equals(spec.disabled()));
                 } else {
                     jdbc.update("""
-                        UPDATE rd_style_set_spec SET color_name=?,size_name=?,remark=?,sort_order=? WHERE id=?
-                        """,color,size,remark,order++,specId);
+                        UPDATE rd_style_set_spec SET color_name=?,size_name=?,remark=?,sort_order=?,
+                            is_disabled=coalesce(?::boolean,is_disabled) WHERE id=?
+                        """,color,size,remark,order++,spec.disabled(),specId);
                     jdbc.update("DELETE FROM rd_style_set_spec_item WHERE spec_id=?",specId);
                 }
                 for (var item : spec.items()) {
@@ -686,7 +902,9 @@ public class StyleController {
     /** 替换款式规格并校验订单或 BOM 对既有规格的引用。 / Replace style specifications while validating order and BOM references. */
 
     private void replaceSpec(Long id, SpecReference ref, List<Long> requested) {
-        if (requested.size()>100 || requested.contains(null)) throw new ServiceException("颜色或尺码最多各选择100项");
+        if (requested.size()>100 || requested.stream().anyMatch(Objects::isNull)) {
+            throw new ServiceException("颜色或尺码最多各选择100项");
+        }
         Set<String> previous = new HashSet<>(specIds(id,ref));
         String key = ref == COLOR ? "color_id" : "size_id";
         Set<Long> desired = new TreeSet<>(requested);

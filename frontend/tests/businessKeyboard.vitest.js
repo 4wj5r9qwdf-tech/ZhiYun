@@ -539,6 +539,7 @@ test('客户订单：快捷保存走草稿接口并保留订单与 PO 字段',as
 
 test('客户订单：当前 PO 末项回车进入下一个 PO 而不提前保存',async()=>{
  const s=await start(Order);await s.open();s.form.pos[0].number='PO-1';s.form.pos[0].lines.push({key:'line-1',styleName:'测试款',productionMode:'single',quantity:5,unitPrice:'2'});s.addPo();s.form.pos[1].number='PO-2';s.active='0';await settle()
+ const detail=[...document.querySelectorAll('.order-style-tabs [role="tab"]')].find(item=>item.textContent.trim()==='规格明细');expect(detail).toBeTruthy();detail.click();await settle()
  const inputs=[...document.querySelectorAll('.order-table .ant-input-number-input')];expect(inputs.length).toBeGreaterThan(0);inputs.at(-1).focus();key(inputs.at(-1));await settle()
  expect(s.active).toBe('1');expect(document.activeElement).toBe(document.querySelector('.order-po-fields input'));expect(shared.calls.filter(c=>c[0]==='post')).toHaveLength(0)
 })

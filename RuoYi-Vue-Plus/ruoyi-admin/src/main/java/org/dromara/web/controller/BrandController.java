@@ -158,7 +158,9 @@ public class BrandController {
                 OR EXISTS (SELECT 1 FROM rd_style WHERE brand_id=?)
                 OR EXISTS (SELECT 1 FROM biz_customer_order o WHERE jsonb_path_exists(o.document,
                     '$.pos[*].lines[*] ? (@.brandId == $id)', jsonb_build_object('id',?::text)))
-            """,Boolean.class,id,id,id));
+                OR EXISTS (SELECT 1 FROM biz_self_order o WHERE jsonb_path_exists(o.document,
+                    '$.lines[*] ? (@.brandId == $id)', jsonb_build_object('id',?::text)))
+            """,Boolean.class,id,id,id,id));
         if (used) throw new ServiceException("品牌已有客户、款式或订单引用，可停用");
         jdbc.update("DELETE FROM biz_brand WHERE id=?",id);
         BusinessAudit.record("删除品牌",id,"name",before,Map.of("已删除",true));

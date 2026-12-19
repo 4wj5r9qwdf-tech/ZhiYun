@@ -33,6 +33,7 @@
 // AI辅助工具：Codex（智能体）
 // 最近修改时间：2026-12-14
 // 修改标记：ZY-ERP-20261214-系统日志按操作日志权限显示
+// 修改标记：ZY-ERP-20261216-正式打印模板，标明 pdfme 的默认用途与 hiprint 的对照用途。
 // 既有测试记录（2026-11-20）：注释整理时未执行功能测试；历史测试记录待追溯。
 // 最近测试时间、测试人员及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
 import { canEnter } from '../utils/perms'
@@ -109,6 +110,8 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'company', title: '公司档案', desc: '公司名/logo/登录背景', icon: 'BankOutlined', route: 'Company', module: 'system' , perm: 'system:company:list' },
   { key: 'system_role', title: '角色管理', desc: '权限/数据范围分配', icon: 'SafetyCertificateOutlined', route: 'RoleManage', module: 'system' , perm: 'system:role:list' },
   { key: 'system_template', title: '功能模板', desc: '标准件展览：树/列表/列设置/分页等，后期按需搬', icon: 'LayoutOutlined', route: 'SystemTemplate', module: 'system' , perm: 'system:template:list' },
+  { key: 'print_pdfme_compare', title: '打印模板设计 · pdfme', desc: '默认 PDF 设计器，维护已接入业务的打印模板', icon: 'PrinterOutlined', route: 'PrintPdfmeComparison', module: 'system', perm: 'system:print-template:list' },
+  { key: 'print_hiprint_compare', title: '打印模板设计 · hiprint', desc: '查看和维护 hiprint 模板，供对照试打', icon: 'PrinterOutlined', route: 'PrintHiprintComparison', module: 'system', perm: 'system:print-template:list' },
   { key: 'system_tag', title: '标签管理', desc: '按模块维护标签与常用提示', icon: 'TagsOutlined', route: 'TagManage', module: 'system' , perm: 'system:tag:list' },
   { key: 'system_color', title: '颜色管理', desc: '维护物料和款式共用颜色', icon: 'BgColorsOutlined', route: 'ColorManage', module: 'system', perm: 'system:color:list' },
   { key: 'system_size', title: '尺码管理', desc: '尺码档案与类型标签', icon: 'ColumnWidthOutlined', route: 'SizeManage', module: 'system', perm: 'system:size:list' },
@@ -118,6 +121,7 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'system_country_region', title: '国家/地区', desc: '维护国家和地区基础资料', icon: 'GlobalOutlined', route: 'CountryRegionManage', module: 'system', perm: 'system:country:list' },
   { key: 'brands', title: '品牌档案', desc: '品牌及客户经营关系', icon: 'TagsOutlined', route: 'BrandManage', module: 'system', perm: 'system:brand:list' },
   { key: 'customer_orders', title: '客户订单', desc: '客户 PO、配码、交期和物料需求', icon: 'FileTextOutlined', route: 'CustomerOrderManage', module: 'order', perm: 'order:customer-order:list' },
+  { key: 'self_orders', title: '自主订单', desc: '成品 SKU、生产批次和计划数量', icon: 'FileTextOutlined', route: 'SelfOrderManage', module: 'order', perm: 'order:self-order:list' },
   { key: 'material_demand_plans', title: '物料需求计划', desc: '按客户订单或投产计划算料，调整需求并提交审批', icon: 'FileSearchOutlined', route: 'MaterialDemandPlanManage', module: 'order', perm: 'order:material-demand-plan:list' },
   { key: 'customer_master', title: '客户档案', desc: '客户主档/联系人/地址', icon: 'TeamOutlined', route: 'CustomerManage', module: 'order', perm: 'system:customer:list' },
   // 人员模块

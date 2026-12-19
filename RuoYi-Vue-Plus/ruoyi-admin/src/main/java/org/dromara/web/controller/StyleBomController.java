@@ -25,7 +25,6 @@
  */
 package org.dromara.web.controller;
 
-import org.dromara.system.domain.DefaultCategoryScheme;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.stp.StpUtil;
 import lombok.RequiredArgsConstructor;
@@ -97,15 +96,7 @@ public class StyleBomController {
     /** 复用款式分类权限和业务默认分类，供 BOM 分类树及选款弹窗使用。 / Reuse style category grants and business defaults for the BOM tree and style picker. */
     @GetMapping("/style-categories")
     public R<Map<String,Object>> styleCategories() {
-        var options = categories.options();
-        @SuppressWarnings("unchecked")
-        var rows = (List<Map<String,Object>>) options.get("rows");
-        var configs = jdbc.queryForList("SELECT config_value FROM sys_config WHERE config_key='rd.style.defaultCategoryScheme'",String.class);
-        String configured = DefaultCategoryScheme.from(configs.isEmpty() ? null : configs.getFirst()).schemeId();
-        boolean invalid = !configured.isEmpty() && rows.stream().noneMatch(row ->
-            configured.equals(Objects.toString(row.get("schemeId"),"")) && Boolean.TRUE.equals(row.get("selectable")));
-        return R.ok(Map.of("rows",rows,"restricted",Boolean.TRUE.equals(options.get("restricted")),
-            "schemeId",invalid ? "" : configured,"invalid",invalid));
+        return R.ok(categories.styleCategoryOptions());
     }
 
     /** 按人员分类权限查询全部 BOM 版本，支持直接筛选。 / List BOM versions within the caller category scope and support direct filtering. */
@@ -143,7 +134,7 @@ public class StyleBomController {
         var parts = parts(styleId);
         var specs = jdbc.queryForList("""
             SELECT id::text AS id,color_name AS "colorName",size_name AS "sizeName"
-            FROM rd_style_set_spec WHERE style_id=? ORDER BY sort_order,id
+            FROM rd_style_set_spec WHERE style_id=? AND NOT is_disabled ORDER BY sort_order,id
             """, styleId);
         for (Map<String, Object> spec : specs) {
             spec.put("items", jdbc.queryForList("""
@@ -354,7 +345,7 @@ public class StyleBomController {
                 inspect(rules,pair,pairLabel(parts.getFirst(),pair),issues);
             }
         } else {
-            var specs = jdbc.queryForList("SELECT id,color_name,size_name FROM rd_style_set_spec WHERE style_id=? ORDER BY sort_order,id",styleId);
+            var specs = jdbc.queryForList("SELECT id,color_name,size_name FROM rd_style_set_spec WHERE style_id=? AND NOT is_disabled ORDER BY sort_order,id",styleId);
             if (specs.isEmpty()) issues.add("款式档案尚未维护套装规格");
             var partMap = new HashMap<String,Map<String,Object>>();
             parts.forEach(part -> partMap.put(part.get("id").toString(),part));
@@ -438,6 +429,16 @@ public class StyleBomController {
         if (selections.isEmpty()) {
             return Map.of("details",List.of(),"totals",List.of(),"gaps",List.of(INCOMPLETE_ORDER_SET));
         }
+        return previewFromOrderSnapshot(bomId,styleId,count,true,selections,false);
+    }
+
+    /** 自主订单带回本次匹配的版本信息以供核对，算料和分类校验沿用客户订单规则。 */
+    public Map<String,Object> previewFromOrderSnapshot(Long bomId,Long styleId,int count,boolean set,List<Selection> selections) {
+        return previewFromOrderSnapshot(bomId,styleId,count,set,selections,true);
+    }
+
+    private Map<String,Object> previewFromOrderSnapshot(Long bomId,Long styleId,int count,boolean set,
+                                                        List<Selection> selections,boolean includeBomVersion) {
         checkPreviewCount(count);
         var row = version(bomId);
         // 检查版本归属和发布状态，防止投产锁定版本失效或恰好在查询后被停用。
@@ -447,7 +448,13 @@ public class StyleBomController {
         checkOrderStyleScope(styleId,selections);
         var rules = readRules(row);
         checkStoredScope(rules);
-        return calculatePreview(rules,count,true,selections);
+        var preview = calculatePreview(rules,count,set,selections);
+        if (!includeBomVersion) return preview;
+        var result = new LinkedHashMap<>(preview);
+        result.put("bomId",row.get("id"));
+        result.put("bomCode",row.get("bomCode"));
+        result.put("bomVersion",row.get("version"));
+        return result;
     }
 
     private void checkPreviewCount(int count) {
@@ -488,11 +495,13 @@ public class StyleBomController {
 
     private void checkOrderStyleScope(Long styleId,List<Selection> selections) {
         style(styleId);
-        for (var child : selections) style(child.childId());
+        for (var child : selections) {
+            if (!styleId.equals(child.childId())) style(child.childId());
+        }
     }
 
     /** 旧订单主键可能以数字或文本保存；缺少实际色码、重复子款或件数非法时不能生成推定用量。 */
-    private List<Selection> readOrderSetSnapshot(Long styleId,Object configuration) {
+    static List<Selection> readOrderSetSnapshot(Long styleId,Object configuration) {
         if (!(configuration instanceof List<?> children)) return List.of();
         var selections = new ArrayList<Selection>();
         var childIds = new HashSet<Long>();
@@ -582,7 +591,7 @@ public class StyleBomController {
             for (var pair : pairs) requireDemand(rules,pair);
             return;
         }
-        var specs = jdbc.queryForList("SELECT id FROM rd_style_set_spec WHERE style_id=?",Long.class,styleId);
+        var specs = jdbc.queryForList("SELECT id FROM rd_style_set_spec WHERE style_id=? AND NOT is_disabled",Long.class,styleId);
         if (specs.isEmpty()) throw new ServiceException("审核套装 BOM 前请在款式档案维护套装规格");
         for (Long spec : specs) for (var pair : setSelection(styleId,spec,parts)) requireDemand(rules,pair);
     }
@@ -601,11 +610,11 @@ public class StyleBomController {
             SELECT i.child_id,i.color_id,i.size_id,m.quantity FROM rd_style_set_spec s
             JOIN rd_style_set_spec_item i ON i.spec_id=s.id
             JOIN rd_style_member m ON m.style_id=s.style_id AND m.child_id=i.child_id
-            WHERE s.style_id=? AND s.id=? ORDER BY m.sort_order,m.child_id
+            WHERE s.style_id=? AND s.id=? AND NOT s.is_disabled ORDER BY m.sort_order,m.child_id
             """,(rs,n)->new Selection(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getInt(4)),styleId,specId);
         if (result.isEmpty() || result.size()!=parts.size()
             || result.stream().anyMatch(pair -> !validPair(pair.childId(),pair.colorId(),pair.sizeId()))) {
-            throw new ServiceException("套装规格与当前子款组成或色码不一致");
+            throw new ServiceException("套装规格已停用或与当前子款组成及色码不一致");
         }
         return result;
     }

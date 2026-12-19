@@ -99,6 +99,50 @@ class BrandReferenceContractTest {
                     """,Long.class,com.baomidou.mybatisplus.core.toolkit.IdWorker.getId(),code,name,Long.valueOf(id));
                 var key = UUID.randomUUID();
                 var initial = line(key,style,null);
+                // 旧单没有 brandId，详情回显当前款式品牌，显式留空和快照不受影响。
+                var legacyLine = new LinkedHashMap<String,Object>(Map.of("styleId",style));
+                var emptyLine = new LinkedHashMap<String,Object>(Map.of("styleId",style));
+                emptyLine.put("brandId",null);
+                var rows = List.<Map<String,Object>>of(new LinkedHashMap<>(Map.of(
+                    "document",new LinkedHashMap<>(Map.of("pos",List.of(new LinkedHashMap<>(Map.of(
+                        "lines",List.of(legacyLine,emptyLine)))))))));
+                ReflectionTestUtils.invokeMethod(orders,"enrichOrderDisplayNames",rows,true);
+                assertEquals(id,legacyLine.get("currentStyleBrandId"));
+                assertEquals(name,legacyLine.get("currentStyleBrandName"));
+                assertFalse(emptyLine.containsKey("currentStyleBrandId"));
+                // 档案配套变化后，旧订单保存仍沿用自己的套装配套和每套件数。
+                Long setStyle=jdbc.queryForObject("""
+                    INSERT INTO rd_style(style_id,internal_code,style_name,category_id,brand_id,production_mode,status,create_by)
+                    VALUES (?, ?, ?, (SELECT category_id FROM base_category ORDER BY category_id LIMIT 1), ?, 'combined','0',-1)
+                    RETURNING style_id
+                    """,Long.class,com.baomidou.mybatisplus.core.toolkit.IdWorker.getId(),code+"-SET",name,Long.valueOf(id));
+                UUID setKey=UUID.randomUUID();
+                var oldConfiguration=List.of(Map.<String,Object>of("childId",style.toString(),"colorId","11","sizeId","21","quantity",2));
+                var oldSet=new LinkedHashMap<String,Object>(Map.of("key",setKey.toString(),"styleId",setStyle.toString(),"setSpecId","71","configuration",oldConfiguration));
+                var beforeSet=Map.<String,Object>of("document",Map.of("pos",List.of(Map.of("number","QA-SNAPSHOT-PO","lines",List.of(oldSet)))));
+                var setLine=new CustomerOrderController.Line(setKey,setStyle,null,null,71L,5,null,null,null);
+                assertEquals(oldConfiguration,snapshot(ReflectionTestUtils.<List<Map<String,Object>>>invokeMethod(
+                    orders,"validate",List.of(new CustomerOrderController.Po("QA-SNAPSHOT-PO",null,null,null,null,null,null,
+                        List.of(setLine),List.of(),null)),-1L,null,false,beforeSet)).get("configuration"));
+                verify(bom).checkOrderSnapshotAccess(eq(setStyle),eq(oldConfiguration));
+                verify(bom,never()).orderSelection(eq(setStyle),eq(71L),isNull(),isNull());
+                var submitPo=new CustomerOrderController.Po("QA-SNAPSHOT-PO",LocalDate.now(),LocalDate.now(),null,"","",null,
+                    List.of(setLine),List.of(new CustomerOrderController.Delivery(LocalDate.now(),"",Map.of(setKey,5),null)),null);
+                when(bom.checkOrderSnapshotAccess(setStyle,oldConfiguration)).thenReturn(true);
+                List<Map<String,Object>> submitted=ReflectionTestUtils.invokeMethod(orders,"validate",List.of(submitPo),-1L,null,true,beforeSet);
+                assertEquals(oldConfiguration,snapshot(submitted).get("configuration"));
+                verify(bom,times(2)).checkOrderSnapshotAccess(eq(setStyle),eq(oldConfiguration));
+                var actualBom=new StyleBomController(jdbc,categories);
+                when(categories.categoryAllowed(anyLong())).thenReturn(true);
+                assertDoesNotThrow(()->actualBom.checkOrderSnapshotAccess(setStyle,oldConfiguration));
+                when(categories.categoryAllowed(anyLong())).thenReturn(false);
+                assertThrows(ServiceException.class,()->actualBom.checkOrderSnapshotAccess(setStyle,oldConfiguration));
+                // 不完整的旧快照不能用当前档案悄悄补写。
+                oldSet.remove("configuration");
+                assertFalse(snapshot(ReflectionTestUtils.<List<Map<String,Object>>>invokeMethod(orders,"validate",
+                    List.of(submitPo),-1L,null,false,beforeSet)).containsKey("configuration"));
+                assertThrows(ServiceException.class,()->ReflectionTestUtils.invokeMethod(orders,"validate",
+                    List.of(submitPo),-1L,null,true,beforeSet));
                 var saved = validate(orders,initial,Map.of());
                 assertEquals(name,snapshot(saved).get("brandName"));
                 assertEquals(id,snapshot(saved).get("brandId"));
@@ -315,6 +359,31 @@ class BrandReferenceContractTest {
                 Long customer = jdbc.queryForObject("""
                     INSERT INTO customer_master(customer_name,sales_representative_id) VALUES (?,?) RETURNING customer_id
                     """, Long.class, "【测试】订单品牌客户 " + suffix, sales);
+                // 在回滚事务中实际保存并重开一张套装测试订单，再模拟套装档案配码变化。
+                Long setStyle=jdbc.queryForObject("""
+                    INSERT INTO rd_style(style_id,internal_code,style_name,category_id,brand_id,production_mode,status,create_by)
+                    VALUES (?, ?, ?, (SELECT category_id FROM base_category ORDER BY category_id LIMIT 1), ?, 'combined','0',-1)
+                    RETURNING style_id
+                    """,Long.class,com.baomidou.mybatisplus.core.toolkit.IdWorker.getId(),"QA-SET-"+suffix,"【测试】套装",Long.valueOf(first));
+                UUID setKey=UUID.randomUUID();
+                var setLine=new CustomerOrderController.Line(setKey,setStyle,null,null,71L,10,null,null,null);
+                var setDelivery=new CustomerOrderController.Delivery(LocalDate.now(),"",Map.of(setKey,4),null);
+                var setPo=new CustomerOrderController.Po("QA-SET-PO-"+suffix,LocalDate.now(),LocalDate.now(),null,"","",null,List.of(setLine),List.of(setDelivery),null);
+                String setOrderNo="QA-SET-ORDER-"+suffix;
+                var setInput=new CustomerOrderController.Input(null,null,setOrderNo,null,customer,company,sales,null,LocalDate.now(),"","","","customer",List.of(setPo),Map.of(),null);
+                when(bom.orderSelection(setStyle,71L,null,null)).thenReturn(List.of(new StyleBomController.Selection(style,11L,21L,2)));
+                var setSaved=orders.save(setInput).getData();
+                long setOrderId=Long.parseLong(setSaved.get("id").toString());
+                var setBefore=orders.detail(setOrderId).getData();
+                var originalConfiguration=orderLine(setBefore).get("configuration");
+                when(bom.orderSelection(setStyle,71L,null,null)).thenReturn(List.of(new StyleBomController.Selection(style,12L,22L,1)));
+                var setEdit=new CustomerOrderController.Input(setOrderId,((Number)setBefore.get("revision")).intValue(),setOrderNo,null,customer,company,sales,null,LocalDate.now(),"","","","customer",List.of(setPo),Map.of(),null);
+                orders.save(setEdit);
+                var setAfter=orders.detail(setOrderId).getData();
+                assertEquals(originalConfiguration,orderLine(setAfter).get("configuration"));
+                var savedSetPos=(List<?>)((Map<?,?>)setAfter.get("document")).get("pos");
+                var savedDeliveries=(List<?>)((Map<?,?>)savedSetPos.getFirst()).get("deliveries");
+                assertEquals(4,((Map<?,?>)((Map<?,?>)savedDeliveries.getFirst()).get("allocations")).get(setKey.toString()));
                 UUID key = UUID.randomUUID();
                 String orderNo = "QA-ORDER-BRAND-" + suffix;
                 var saved = orders.save(orderInput(null, null, orderNo, customer, company, sales, line(key, style, null))).getData();

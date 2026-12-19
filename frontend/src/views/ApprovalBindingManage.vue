@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP ApprovalBindingManage的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP ApprovalBindingManage的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,12 +11,11 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
+最近修改时间：2026-12-18
+修改标记：ZY-ERP-20261217-自主订单，接入自主订单正审和反审核流程绑定。
 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近测试时间：2026-12-18；测试人员：待确认；测试状态：DOM 回归和构建通过
+测试范围与记录位置：见自主订单任务记录。
 -->
 <script setup lang="ts">
 /** 维护业务单据与已发布审批流程的绑定关系。 / Configure which published workflow handles each supported business document. */
@@ -26,6 +25,7 @@ import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import api from '../api'
 import { can } from '../utils/perms'
+import { isApprovalBusinessType } from '../utils/approvalBusiness'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
 type Flow = { flowCode: string; flowName: string; version: string; businessType: string }
@@ -35,7 +35,7 @@ const loading = ref(false), saving = ref(false), editing = ref(''), selection = 
 const rows = computed(() => Object.entries(types.value).map(([id, name]) => {
   const binding = bindings.value.find(item => item.businessType === id)
   const flow = flows.value.find(item => item.flowCode === binding?.flowCode)
-  const available = ['customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove'].includes(id)
+  const available = isApprovalBusinessType(id)
   const mandatory = false
   return { id, name, available, mandatory, flowCode: binding?.flowCode || '', flowName: flow?.flowName || (binding ? '流程不可用，请重新配置' : mandatory ? '必须绑定反审核审批流程' : available ? '未绑定（按对应操作权限处理）' : '待接入'), updateTime: binding?.updateTime || '—' }
 }))
@@ -77,7 +77,7 @@ onMounted(load)
 </script>
 <template>
   <StandardListLayout>
-    <template #filters><a-alert type="info" show-icon message="客户订单、物料需求计划及其反审核分别绑定流程。未绑定流程时按对应审核或反审核权限操作。生产任务单将在对应功能实施时接入。" /></template>
+    <template #filters><a-alert type="info" show-icon message="客户订单、自主订单、物料需求计划及其反审核分别绑定流程。未绑定流程时按对应审核或反审核权限操作。生产任务单将在对应功能实施时接入。" /></template>
     <FoundationTable storage-key="approval_binding_list" :columns="columns" :rows="rows" :loading="loading" :action-width="120">
       <template #actions><a-button @click="load">刷新</a-button></template>
       <template #cell="{ column, row }">{{ row[column.key] || '—' }}</template>

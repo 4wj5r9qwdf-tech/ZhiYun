@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP 审批工作台的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP 审批工作台的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,13 +11,12 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
+最近修改时间：2026-12-18
+修改标记：ZY-ERP-20261217-自主订单；接入待办、已办、抄送、穿透及流程定义。
 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
 本次业务选择器统一：JY（Codex 辅助），2026-12-09；测试与范围见 Docs/功能任务/ZY-ERP-20261209-业务选择器统一.md
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近测试时间：2026-12-18；测试人员：待确认；测试状态：DOM 回归和构建通过
+测试范围与记录位置：见自主订单任务记录。
 -->
 <script setup lang="ts">
 import StandardStatusAction from '../components/StandardStatusAction.vue'
@@ -32,6 +31,8 @@ import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
 import ReferenceSelectField from '../components/ReferenceSelectField.vue'
 import StandardPicker from '../components/StandardPicker.vue'
+import SelfOrderApprovalSummary from '../components/SelfOrderApprovalSummary.vue'
+import { approvalBusinessName, approvalBusinessOptions, approvalBusinessType as rowBusinessType, approvalDocument, documentBusinessType } from '../utils/approvalBusiness'
 import { useRoute, useRouter } from 'vue-router'
 const props = defineProps<{ kind: 'definition' | 'waiting' | 'finished' | 'copy' }>()
 const route = useRoute()
@@ -40,23 +41,37 @@ const loading = ref(false), rows = ref<any[]>([]), total = ref(0), page = ref(1)
 const definitionView = ref<'published'|'draft'>('published')
 const definitions = computed(() => props.kind === 'definition')
 const taskColumns = computed(() => [{key:'businessTypeLabel',title:'单据类型',width:120},{key:'businessCodeLabel',title:'单据编号',width:180},{key:'createByName',title:'发起人',width:120},{key:'flowName',title:'流程名称',width:160},{key:'nodeName',title:'审批节点',width:160},{key:'flowStatusName',title:'流程状态',width:120},{key:'createTime',title:'节点到达时间',width:180},...(props.kind==='finished'?[{key:'updateTime',title:'办理时间',width:180}]:[])])
-function rowBusinessType(row:any){if(['customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove'].includes(row.businessType))return row.businessType;const title=String(row.businessTitle||'');for(const [prefix,type] of [['客户订单反审核 ','customer_order_unapprove'],['物料需求计划反审核 ','material_demand_plan_unapprove'],['客户订单 ','customer_order'],['物料需求计划 ','material_demand_plan']])if(title.startsWith(prefix))return type;return ''}
 /** 待办办理按单据类型授予审核或反审核权限。 */
 function canHandleBusiness(type: string) {
-  const permissions: Record<string, string> = {
-    customer_order: 'order:customer-order:review',
-    material_demand_plan: 'order:material-demand-plan:review',
-    customer_order_unapprove: 'order:customer-order:unapprove',
-    material_demand_plan_unapprove: 'order:material-demand-plan:unapprove',
-  }
-  return !!permissions[type] && can(permissions[type]!)
+  const document = approvalDocument(type)
+  return !!document && can(document.permission + (type.endsWith('_unapprove') ? ':unapprove' : ':review'))
 }
-function documentBusinessType(type:any){return String(type||'').replace('_unapprove','')}
-const businessTypeNames:Record<string,string>={customer_order:'客户订单',material_demand_plan:'物料需求计划',customer_order_unapprove:'客户订单反审核',material_demand_plan_unapprove:'物料需求计划反审核'}
-const businessTypePrefixes:Record<string,string>={customer_order:'客户订单 ',material_demand_plan:'物料需求计划 ',customer_order_unapprove:'客户订单反审核 ',material_demand_plan_unapprove:'物料需求计划反审核 '}
-const taskRows = computed(() => rows.value.map(row => {const type=rowBusinessType(row),title=String(row.businessTitle||'');return {...row,businessType:type,businessTypeLabel:businessTypeNames[type]||'其他单据',businessCodeLabel:row.businessCode || (type ? title.slice((businessTypePrefixes[type]||'').length) : title) || '—'}}))
+const taskRows = computed(() => rows.value.map(row => {
+  const type = rowBusinessType(row)
+  const label = approvalBusinessName(type)
+  const title = String(row.businessTitle || '')
+  const number = label && title.startsWith(label + ' ') ? title.slice(label.length + 1) : title
+  return {...row, businessType:type, businessTypeLabel:label || '其他单据', businessCodeLabel:row.businessCode || number || '—'}
+}))
+const taskEndpoint = () => '/approval/customer-orders/' + (props.kind === 'finished' ? 'finished/' : props.kind === 'copy' ? 'copies/by-history/' : 'tasks/')
 /** 从审批任务跳转到对应业务单据并处理无效关联。 / Navigate from an approval task to its business document and handle stale links. */
-async function openDocument(row:any) { try { const type=documentBusinessType(rowBusinessType(row));const perm=type==='material_demand_plan'?'order:material-demand-plan:list':'order:customer-order:list';if(!can(perm)){message.warning(`您没有${businessTypeNames[type]||'该单据'}查看权限，请联系管理员授权`);return}const res:any=await api.get('/approval/customer-orders/' + (props.kind === 'finished' ? 'finished/' : props.kind === 'copy' ? 'copies/by-history/' : 'tasks/') + row.id);if(res.code!==200)throw Error(res.msg);if(type==='material_demand_plan'){const plan:any=await api.get('/order/material-demand-plans/'+res.data.businessId);if(plan.code!==200)throw Error(plan.msg||'需求计划不存在或超出访问范围');await router.push({name:'MaterialDemandPlanManage',query:{planId:res.data.businessId}});return}const document:any=await api.get('/order/customer-orders/'+res.data.businessId);if(document.code!==200)throw Error(document.msg || '订单不存在或超出访问范围');await router.push({name:'CustomerOrderManage',query:{orderId:res.data.businessId}}) } catch(e:any){message.error(e?.response?.data?.msg || e.message || '无法查看单据')} }
+async function openDocument(row:any) {
+  const document = approvalDocument(rowBusinessType(row))
+  if (!document) return
+  if (!can(document.permission + ':list')) {
+    message.warning(`您没有${document.name}查看权限，请联系管理员授权`)
+    return
+  }
+  try {
+    const res:any = await api.get(taskEndpoint() + row.id)
+    if (res.code !== 200) throw Error(res.msg)
+    // 审批快照的授权只覆盖办理详情，穿透前仍须核对原单访问范围。
+    const id = String(res.data.businessId)
+    const target:any = await api.get(`${document.endpoint}/${encodeURIComponent(id)}`)
+    if (target.code !== 200) throw Error(target.msg || `${document.name}不存在或超出访问范围`)
+    await router.push({name:document.route,query:{[document.idParam]:id}})
+  } catch (error:any) { message.error(error?.response?.data?.msg || error.message || '无法查看单据') }
+}
 const columns = computed(() => definitions.value ? [
   { title: '流程名称', dataIndex: 'flowName', key: 'flowName' }, { title: '流程编码', dataIndex: 'flowCode', key: 'flowCode' },
   { title: '版本', dataIndex: 'version', key: 'version', width: 100 }, { title: '发布状态', dataIndex: 'isPublish', key: 'isPublish', width: 120 },
@@ -259,7 +274,7 @@ async function submitRuntimeAction() {
 /** 打开办理页面并加载审批单据及时间轴。 / Open the handling view with the business document and workflow timeline. */
 async function openTask(row:any) {
   try {
-    const result:any = await api.get('/approval/customer-orders/' + (props.kind === 'finished' ? 'finished/' : props.kind === 'copy' ? 'copies/by-history/' : 'tasks/') + row.id)
+    const result:any = await api.get(taskEndpoint() + row.id)
     if (result.code !== 200) throw new Error(result.msg)
     const nodes:any = props.kind === 'waiting' ? await api.get('/workflow/task/getBackTaskNode/' + row.id + '/' + encodeURIComponent(row.nodeCode || result.data.nodeCode)) : {code:200,data:[]}
     if (props.kind === 'waiting') {
@@ -360,7 +375,7 @@ onMounted(load)
   </a-modal>
   <a-modal :open="setupOpen" title="新增审批流程" :width="760" ok-text="进入流程设计" cancel-text="取消" :confirm-loading="setupBusy" :mask-closable="false" @ok="publishSetup" @cancel="!setupBusy && (setupOpen = false)">
     <a-form layout="vertical">
-      <a-form-item label="单据功能" required><a-select v-model:value="businessType" placeholder="请选择单据功能" :options="[{value:'customer_order',label:'客户订单'},{value:'customer_order_unapprove',label:'客户订单反审核'},{value:'material_demand_plan',label:'物料需求计划'},{value:'material_demand_plan_unapprove',label:'物料需求计划反审核'}]" /></a-form-item>
+      <a-form-item label="单据功能" required><a-select v-model:value="businessType" placeholder="请选择单据功能" :options="approvalBusinessOptions" /></a-form-item>
       <a-form-item label="流程名称" required><a-input v-model:value="flowName" placeholder="请输入流程名称" :maxlength="40" /></a-form-item>
       <a-form-item label="设计器模型" required>
         <a-radio-group v-model:value="designerModel">
@@ -372,14 +387,14 @@ onMounted(load)
     </a-form>
   </a-modal>
   <a-modal :open="!!runtimeAction" :title="runtimeActions.find(item=>item.value===runtimeAction)?.label || '选择抄送人'" :confirm-loading="processing" @cancel="runtimeAction=''" @ok="submitRuntimeAction">
-    <p v-if="runtimeAction==='termination'">{{ String(order?.businessType||'').endsWith('_unapprove') ? '终止后反审核申请将取消，原单继续保持已审核。' : `终止后当前审批将结束，${businessTypeNames[order?.businessType] || '业务单据'}退回草稿。` }}请确认审批意见已填写终止原因。</p>
+    <p v-if="runtimeAction==='termination'">{{ String(order?.businessType||'').endsWith('_unapprove') ? '终止后反审核申请将取消，原单继续保持已审核。' : `终止后当前审批将结束，${approvalBusinessName(order?.businessType) || '业务单据'}退回草稿。` }}请确认审批意见已填写终止原因。</p>
     <a-form-item v-else label="人员"><ReferenceSelectField label="审批人员" :items="runtimeRefs" :multiple="runtimePickerMultiple" :disabled="processing" field-clickable placeholder="请选择人员" @choose="openRuntimePicker" @remove="id=>runtimeUsers=runtimeUsers.filter(userId=>userId!==id)" /></a-form-item>
   </a-modal>
   <StandardPicker v-model:open="runtimePickerOpen" v-model="runtimePickerSelected" title="选择审批人员"
     :width="'min(760px, calc(100vw - 32px))'" :tree="[]" :items="runtimePickerItems" :multiple="runtimePickerMultiple"
     hide-tree allow-empty row-select show-selected-filter search-placeholder="搜索人员名称或编号"
     description="确认后仅回填当前操作；仍需在外层确认才能执行。" @confirm="ids=>runtimeUsers=[...ids]" />
-  <a-modal :open="!!current" :title="(kind === 'copy' ? '抄送的' : kind === 'waiting' ? '审批' : '查看') + (businessTypeNames[order?.businessType] || '业务单据') + ' ' + (order?.orderNo || order?.planNo || '')" :width="'min(1600px, 96vw)'" :closable="!processing" :mask-closable="false" :footer="null" @cancel="current = undefined">
+  <a-modal :open="!!current" :title="(kind === 'copy' ? '抄送的' : kind === 'waiting' ? '审批' : '查看') + (approvalBusinessName(order?.businessType) || '业务单据') + ' ' + (order?.orderNo || order?.planNo || '')" :width="'min(1600px, 96vw)'" :closable="!processing" :mask-closable="false" :footer="null" @cancel="current = undefined">
     <div class="approval-layout"><section class="approval-history"><h3>审批进度</h3>
       <a-timeline><a-timeline-item v-for="(item,index) in order?.history || []" :key="index" :color="item.action === 'REJECT' ? 'red' : 'green'"><strong>{{ item.nodeName || '审批节点' }}</strong><div>{{ item.approver || '系统' }} · {{ item.action === 'REJECT' ? '退回' : item.nodeName === '申请人' ? '提交审批' : item.action === 'PASS' ? '通过' : '记录' }}</div><small>{{ item.updateTime ? new Date(item.updateTime).toLocaleString('zh-CN',{hour12:false}) : '' }}</small><div v-if="item.message" class="approval-opinion">{{ item.message }}</div></a-timeline-item>
         <a-timeline-item v-if="kind === 'waiting' && canHandleBusiness(String(order?.businessType || current?.businessType || ''))" color="blue"><strong>{{ order?.nodeName || '当前节点' }} · 待处理</strong><a-form layout="vertical"><a-form-item label="审批意见"><a-textarea v-model:value="opinion" :maxlength="500" /></a-form-item><a-form-item v-if="backOptions.length && taskActionEnabled('back')" label="退回节点"><a-select v-model:value="backNode" :options="backOptions" placeholder="选择退回节点" /></a-form-item><a-form-item v-if="taskActionEnabled('copy')" label="通过时抄送">
@@ -388,7 +403,7 @@ onMounted(load)
         </a-form-item>
         <a-space wrap><a-button v-for="action in runtimeActions.filter(item => taskActionEnabled(item.rule) && (!['addSign','subSign'].includes(item.rule) || taskRatio > 0))" :key="action.value" :danger="action.value==='termination'" :disabled="processing" @click="chooseRuntimeAction(action.value)">{{ action.label }}</a-button></a-space>
         <a-space wrap><a-button :disabled="processing" @click="current = undefined">取消办理</a-button><a-button v-if="backOptions.length && taskActionEnabled('back')" danger :disabled="processing" @click="decide(true)">退回</a-button><a-button type="primary" :loading="processing" @click="decide(false)">通过</a-button></a-space></a-form></a-timeline-item>
-    </a-timeline></section><section class="approval-document"><h3>{{ businessTypeNames[String(order?.businessType || '')] || '业务单据' }}详情</h3>
+    </a-timeline></section><section class="approval-document"><h3>{{ approvalBusinessName(order?.businessType) || '业务单据' }}详情</h3>
     <a-alert v-if="order?.reversal?.reason" class="approval-opinion" type="warning" show-icon message="反审核申请原因" :description="order.reversal.reason" />
     <template v-if="documentBusinessType(order?.businessType)==='material_demand_plan'">
       <a-descriptions v-if="order" bordered size="small" :column="3">
@@ -399,6 +414,7 @@ onMounted(load)
       <a-table class="approval-po-list" size="small" bordered :pagination="{pageSize:10}" :scroll="{x:1200}" :data-source="order?.items || []" row-key="itemId" :columns="[{title:'客户 PO',dataIndex:'poNumber',key:'poNumber'},{title:'款号 / 子款',key:'style'},{title:'款式颜色 / 尺码',key:'styleSpec'},{title:'物料分类',dataIndex:'categoryName',key:'categoryName'},{title:'物料编码',dataIndex:'materialCode',key:'materialCode'},{title:'物料名称',dataIndex:'materialName',key:'materialName'},{title:'规格 / 颜色',key:'materialSpec'},{title:'供料方式',key:'supplyMode'},{title:'原始需求',key:'original'},{title:'计划需求',key:'planned'}]"><template #bodyCell="{column,record}"><span v-if="column.key==='style'">{{ record.childStyleCode || record.sourceStyleCode }}<span v-if="record.childStyleName"> · {{ record.childStyleName }}</span></span><span v-else-if="column.key==='styleSpec'">{{ [record.colorName,record.sizeName].filter(Boolean).join(' / ') || '—' }}</span><span v-else-if="column.key==='materialSpec'">{{ [record.materialSpec,record.materialColorName].filter(Boolean).join(' / ') || '—' }}</span><span v-else-if="column.key==='supplyMode'">{{ ({customer:'客供',purchase:'自采',mixed:'客供＋自采'} as Record<string,string>)[record.supplyMode] || '—' }}</span><span v-else-if="column.key==='original'">{{ record.originalQuantity }} {{ record.inventoryUnitName }}</span><span v-else-if="column.key==='planned'">{{ record.plannedQuantity }} {{ record.inventoryUnitName }}</span><span v-else>{{ record[String(column.key || '')] || '—' }}</span></template></a-table>
       <a-alert v-if="order?.reviewNote" class="approval-opinion" type="info" show-icon message="最近审核意见" :description="order.reviewNote" />
     </template>
+    <SelfOrderApprovalSummary v-else-if="documentBusinessType(order?.businessType) === 'self_order'" :order="order" />
     <template v-else>
     <a-descriptions v-if="order" bordered size="small" :column="3">
       <a-descriptions-item label="客户">{{ order.document?.customerName || '—' }}</a-descriptions-item>

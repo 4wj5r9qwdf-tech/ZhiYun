@@ -17,6 +17,7 @@
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 修改标记：2026-12-18，JY（Codex 辅助），在共享反审核回调处理自主订单。
  */
 package org.dromara.web.service;
 
@@ -52,7 +53,8 @@ public class BusinessDocumentReversalApprovalService {
             FROM biz_document_reversal_request r
             JOIN sys_approval_business_instance a ON a.instance_id=r.instance_id
             WHERE a.business_key=? AND a.instance_id=? AND a.flow_code=?
-              AND a.business_type IN ('customer_order_unapprove','material_demand_plan_unapprove')
+              AND a.business_type IN ('customer_order_unapprove','material_demand_plan_unapprove','self_order_unapprove')
+              AND r.business_type=a.business_type AND r.business_id=a.business_id AND r.business_revision=a.business_revision
               AND a.state='pending' AND r.state='pending'
             FOR UPDATE OF r,a
             """,event.getBusinessId(),event.getInstanceId(),event.getFlowCode());
@@ -71,6 +73,8 @@ public class BusinessDocumentReversalApprovalService {
         if(approved){
             if("customer_order_unapprove".equals(type))reverseCustomerOrder(businessId,revision,reason,opinion);
             else if("material_demand_plan_unapprove".equals(type))reverseMaterialDemandPlan(businessId,revision,reason,opinion);
+            else if(SelfOrderApprovalService.REVERSAL_TYPE.equals(type))
+                SelfOrderApprovalService.updateStatus(jdbc,businessId,revision,"approved","draft",opinion);
             else throw new ServiceException("不支持的反审核业务类型");
         }
         int changed=jdbc.update("""

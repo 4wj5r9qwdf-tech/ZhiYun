@@ -1,6 +1,6 @@
 /*
  * 文件用途：为织云 ERP 的客户订单审批接口提供服务端 HTTP 接口。
- * 文件版本：1.0.0
+ * 文件版本：1.0.1
  * 功能目的：为织云 ERP 的客户订单审批接口提供服务端 HTTP 接口。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：校验参数和权限范围后调用服务/持久层，并通过项目统一响应返回。
@@ -9,14 +9,16 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：Codex（整合）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
+ * 最近修改时间：2026-12-19
  * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近测试时间：2026-12-19
+ * 测试人员：Codex（整合）
+ * 测试状态：隔离 PostgreSQL 及 Maven 回归通过
+ * 测试范围与记录位置：SelfOrderApprovalContractTest，Maven Surefire 报告。
+ * 修改标记：2026-12-18，JY（Codex 辅助），审批中心查询接入自主订单审核与反审核。
+ * 修改标记：ZY-ERP-20261217-自主订单，限定跨单反审核的读取权限和适用版本。
  */
 package org.dromara.web.controller;
 
@@ -46,23 +48,26 @@ import java.util.Map;
 import java.util.List;
 import java.util.Objects;
 
-/** 客户订单与物料需求计划共用的审批详情、催审及单据穿透接口。 / Shared approval detail, reminder, and business-document resolution endpoints. */
+/** 客户订单、自主订单与物料需求计划共用的审批详情、催审及单据穿透接口。 */
 @RestController
 @RequestMapping("/approval/customer-orders")
 @RequiredArgsConstructor
 public class CustomerOrderApprovalController {
     private static final String BUSINESS_DOCUMENTS = """
-        SELECT 'customer_order'::text AS business_type,id,order_no AS document_no,document::text AS document,status
+        SELECT 'customer_order'::text AS business_type,id,order_no AS document_no,document::text AS document,status,NULL::date AS target_date
         FROM biz_customer_order
         UNION ALL
-        SELECT 'material_demand_plan'::text AS business_type,id,plan_no AS document_no,document::text AS document,status
+        SELECT 'material_demand_plan'::text AS business_type,id,plan_no AS document_no,document::text AS document,status,NULL::date
         FROM biz_material_demand_plan
         UNION ALL
-        SELECT 'customer_order_unapprove'::text AS business_type,id,order_no AS document_no,document::text AS document,status
+        SELECT 'customer_order_unapprove'::text AS business_type,id,order_no AS document_no,document::text AS document,status,NULL::date
         FROM biz_customer_order
         UNION ALL
-        SELECT 'material_demand_plan_unapprove'::text AS business_type,id,plan_no AS document_no,document::text AS document,status
+        SELECT 'material_demand_plan_unapprove'::text AS business_type,id,plan_no AS document_no,document::text AS document,status,NULL::date
         FROM biz_material_demand_plan
+        UNION ALL
+        SELECT approval_type.business_type,d.id,d.order_no,d.document::text,d.status,d.target_date
+        FROM biz_self_order d CROSS JOIN (VALUES ('self_order'::text),('self_order_unapprove'::text)) approval_type(business_type)
         """;
     private final JdbcTemplate jdbc;
     private final ISysMessageService messages;
@@ -73,7 +78,16 @@ public class CustomerOrderApprovalController {
     private String businessDocumentsCte(){return "WITH business_documents AS ("+BUSINESS_DOCUMENTS+") ";}
 
     /** 返回审批业务类型的中文显示名，用于提醒标题及日志动作。 / Resolve a Chinese business label for reminders and audit action names. */
-    private String businessName(String type){return switch(type){case "material_demand_plan"->"物料需求计划";case "customer_order_unapprove"->"客户订单反审核";case "material_demand_plan_unapprove"->"物料需求计划反审核";default->"客户订单";};}
+    private String businessName(String type) {
+        return switch (type) {
+            case "material_demand_plan" -> "物料需求计划";
+            case "customer_order_unapprove" -> "客户订单反审核";
+            case "material_demand_plan_unapprove" -> "物料需求计划反审核";
+            case "self_order" -> "自主订单";
+            case "self_order_unapprove" -> "自主订单反审核";
+            default -> "客户订单";
+        };
+    }
 
     /** 催审和记录在同一事务提交；相同实例限频并只通知仍有待办的人员。 / Commit the reminder and its audit record together; rate-limit each instance and notify only current pending assignees. */
     @SaCheckPermission("approval:initiated:list")
@@ -85,7 +99,7 @@ public class CustomerOrderApprovalController {
         var instances=jdbc.queryForList(businessDocumentsCte()+"""
             SELECT a.business_type AS "businessType",d.document_no AS "documentNo"
             FROM sys_approval_business_instance a JOIN business_documents d ON d.id=a.business_id AND d.business_type=a.business_type
-            WHERE a.instance_id=? AND a.business_type IN ('customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove') AND a.initiator_id=? AND a.state='pending' FOR UPDATE OF a
+            WHERE a.instance_id=? AND a.initiator_id=? AND a.state='pending' FOR UPDATE OF a
             """,instanceId,userId);
         if (instances.isEmpty()) throw new ServiceException("审批不存在、已结束或您不是发起人");
         Boolean recent=jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM sys_approval_reminder WHERE instance_id=? AND create_time > now()-interval '30 minutes')",Boolean.class,instanceId);
@@ -120,7 +134,7 @@ public class CustomerOrderApprovalController {
               COALESCE((SELECT string_agg(DISTINCT u.nick_name,'、') FROM flow_task t JOIN flow_user fu ON fu.associated=t.id AND fu.type IN ('1','2','3') AND fu.del_flag='0' JOIN sys_user u ON u.user_id::text=fu.processed_by WHERE t.instance_id=a.instance_id AND t.del_flag='0'),'') AS "currentAssignees",
               COALESCE((SELECT r.reason FROM biz_document_reversal_request r WHERE r.instance_id=a.instance_id LIMIT 1),'') AS "reversalReason"
             FROM sys_approval_business_instance a JOIN business_documents d ON d.id=a.business_id AND d.business_type=a.business_type
-            WHERE a.business_type IN ('customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove') AND a.initiator_id=? ORDER BY a.create_time DESC
+            WHERE a.initiator_id=? ORDER BY a.create_time DESC
             """, LoginHelper.getUserId()));
     }
     /** 读取发起人有权查看的审批进度和时间轴，并只返回已关联的业务单据摘要。 / Return the initiator-visible workflow timeline and linked business summary. */
@@ -128,7 +142,11 @@ public class CustomerOrderApprovalController {
     @SaCheckPermission("approval:initiated:list")
     @GetMapping("/initiated/{instanceId}")
     public R<Map<String,Object>> initiatedDetail(@PathVariable Long instanceId) {
-        Boolean owns=jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM sys_approval_business_instance WHERE instance_id=? AND business_type IN ('customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove') AND initiator_id=?)",Boolean.class,instanceId,LoginHelper.getUserId());
+        Boolean owns=jdbc.queryForObject(businessDocumentsCte()+"""
+            SELECT EXISTS (SELECT 1 FROM sys_approval_business_instance a
+              JOIN business_documents d ON d.id=a.business_id AND d.business_type=a.business_type
+              WHERE a.instance_id=? AND a.initiator_id=?)
+            """,Boolean.class,instanceId,LoginHelper.getUserId());
         if (!Boolean.TRUE.equals(owns)) throw new ServiceException("审批不存在或无权查看");
         var history=jdbc.queryForList("""
             SELECT h.node_name AS "nodeName",COALESCE(u.nick_name,h.approver) AS approver,h.skip_type AS action,h.message,h.update_time AS "updateTime"
@@ -167,17 +185,16 @@ public class CustomerOrderApprovalController {
     public R<Map<String,Object>> initiatedDocument(@PathVariable Long instanceId) {
         var rows=jdbc.queryForList(businessDocumentsCte()+"""
             SELECT a.business_type AS "businessType",a.business_id::text AS "businessId",
-                   d.document_no AS "orderNo",d.document,i.id::text AS "instanceId",
+                   d.document_no AS "orderNo",d.document,d.status,to_char(d.target_date,'YYYY-MM-DD') AS "targetDate",i.id::text AS "instanceId",
                    COALESCE((SELECT t.node_code FROM flow_task t WHERE t.instance_id=i.id AND t.del_flag='0' ORDER BY t.id LIMIT 1),'') AS "nodeCode",
                    COALESCE((SELECT t.node_name FROM flow_task t WHERE t.instance_id=i.id AND t.del_flag='0' ORDER BY t.id LIMIT 1),'') AS "nodeName"
             FROM sys_approval_business_instance a
             JOIN flow_instance i ON i.id=a.instance_id
             JOIN business_documents d ON d.id=a.business_id AND d.business_type=a.business_type
             WHERE a.instance_id=? AND a.initiator_id=?
-              AND a.business_type IN ('customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove')
             """,instanceId,LoginHelper.getUserId());
         if(rows.isEmpty())throw new ServiceException("审批不存在或您不是发起人");
-        return R.ok(enrichBusinessDocument(rows.getFirst()));
+        return R.ok(enrichBusinessDocument(rows.getFirst(), false));
     }
 
     /** 仅当前待办办理人可通过任务入口查看对应订单。 / Allow only the current task assignee to open its linked order through the task endpoint. */
@@ -185,19 +202,21 @@ public class CustomerOrderApprovalController {
     @GetMapping("/tasks/{taskId}")
     public R<Map<String, Object>> detail(@PathVariable Long taskId) {
         var orders = jdbc.queryForList(businessDocumentsCte()+"""
-            SELECT d.document_no AS "orderNo",d.business_type AS "businessType",d.document,t.node_code AS "nodeCode",t.node_name AS "nodeName",i.id::text AS "instanceId",d.id::text AS "businessId"
+            SELECT d.document_no AS "orderNo",d.business_type AS "businessType",d.document,d.status,to_char(d.target_date,'YYYY-MM-DD') AS "targetDate",
+                   t.node_code AS "nodeCode",t.node_name AS "nodeName",i.id::text AS "instanceId",d.id::text AS "businessId"
             FROM flow_task t JOIN flow_instance i ON i.id=t.instance_id
             JOIN sys_approval_business_instance a ON a.instance_id=i.id
             JOIN business_documents d ON d.id=a.business_id AND d.business_type=a.business_type
             WHERE t.id=? AND t.del_flag='0' AND i.del_flag='0' AND i.flow_status='waiting'
-              AND a.business_type IN ('customer_order','material_demand_plan','customer_order_unapprove','material_demand_plan_unapprove') AND a.state='pending'
-              AND ((a.business_type IN ('customer_order','material_demand_plan') AND d.status='submitted')
-                OR (a.business_type IN ('customer_order_unapprove','material_demand_plan_unapprove') AND d.status='approved'))
+              AND a.state='pending'
+              AND d.status=CASE WHEN right(a.business_type,10)='_unapprove' THEN 'approved' ELSE 'submitted' END
+              AND (a.business_type NOT IN ('self_order','self_order_unapprove') OR EXISTS (
+                  SELECT 1 FROM biz_self_order so WHERE so.id=a.business_id AND so.revision=a.business_revision))
               AND (? OR EXISTS (SELECT 1 FROM flow_user u WHERE u.associated=t.id
                   AND u.processed_by=? AND u.type IN ('1','2','3') AND u.del_flag='0'))
             """, taskId, LoginHelper.isSuperAdmin(), LoginHelper.getUserIdStr());
         if (orders.isEmpty()) throw new ServiceException("审批待办不存在或已处理");
-        return R.ok(enrichBusinessDocument(orders.getFirst()));
+        return R.ok(enrichBusinessDocument(orders.getFirst(), true));
     }
 
     /** 仅向当前办理人提供审批候选人员的编号和名称。 / Expose only candidate IDs and names to the current approver. */
@@ -216,14 +235,15 @@ public class CustomerOrderApprovalController {
     @GetMapping("/finished/{taskId}")
     public R<Map<String, Object>> finishedDetail(@PathVariable Long taskId) {
         var orders = jdbc.queryForList(businessDocumentsCte()+"""
-            SELECT d.document_no AS "orderNo",d.business_type AS "businessType",d.document,h.node_code AS "nodeCode",h.node_name AS "nodeName",i.id::text AS "instanceId",d.id::text AS "businessId"
+            SELECT d.document_no AS "orderNo",d.business_type AS "businessType",d.document,d.status,to_char(d.target_date,'YYYY-MM-DD') AS "targetDate",
+                   h.node_code AS "nodeCode",h.node_name AS "nodeName",i.id::text AS "instanceId",d.id::text AS "businessId"
             FROM flow_his_task h JOIN flow_instance i ON i.id=h.instance_id
             JOIN sys_approval_business_instance a ON a.instance_id=i.id
             JOIN business_documents d ON d.id=a.business_id AND d.business_type=a.business_type
             WHERE h.id=? AND h.del_flag='0' AND h.node_type=1 AND h.flow_status <> 'copy' AND (? OR h.approver=?)
             """, taskId, LoginHelper.isSuperAdmin(), LoginHelper.getUserIdStr());
         if (orders.isEmpty()) throw new ServiceException("已办记录不存在或无权查看");
-        return R.ok(enrichBusinessDocument(orders.getFirst()));
+        return R.ok(enrichBusinessDocument(orders.getFirst(), false));
     }
 
     /** 仅向抄送记录的实际接收人展示订单及审批历史。 / Restrict copied order details to the recorded recipient. */
@@ -231,14 +251,15 @@ public class CustomerOrderApprovalController {
     @GetMapping("/copies/{taskId}")
     public R<Map<String,Object>> copiedDetail(@PathVariable Long taskId) {
         var orders=jdbc.queryForList(businessDocumentsCte()+"""
-            SELECT d.document_no AS "orderNo",d.business_type AS "businessType",d.document,h.node_name AS "nodeName",h.instance_id::text AS "instanceId",d.id::text AS "businessId"
+            SELECT d.document_no AS "orderNo",d.business_type AS "businessType",d.document,d.status,to_char(d.target_date,'YYYY-MM-DD') AS "targetDate",
+                   h.node_name AS "nodeName",h.instance_id::text AS "instanceId",d.id::text AS "businessId"
             FROM flow_his_task h JOIN flow_user f ON f.associated=h.task_id AND f.type='4' AND f.del_flag='0'
             JOIN sys_approval_business_instance a ON a.instance_id=h.instance_id
             JOIN business_documents d ON d.id=a.business_id AND d.business_type=a.business_type
             WHERE h.task_id=? AND h.flow_status='copy' AND h.del_flag='0' AND f.processed_by=?
             """,taskId,LoginHelper.getUserIdStr());
         if (orders.isEmpty()) throw new ServiceException("抄送记录不存在或无权查看");
-        return R.ok(enrichBusinessDocument(orders.getFirst()));
+        return R.ok(enrichBusinessDocument(orders.getFirst(), false));
     }
 
     /** 根据历史记录定位本人收到的抄送。 / Resolve a copy history row only for its actual recipient. */
@@ -255,7 +276,7 @@ public class CustomerOrderApprovalController {
     }
 
     /** 按审批实例类型返回关联业务详情，并再次校验对应业务菜单和物料分类权限。 / Resolve the linked document by type and recheck its business and material-category permissions. */
-    private Map<String,Object> enrichBusinessDocument(Map<String,Object> row) {
+    private Map<String,Object> enrichBusinessDocument(Map<String,Object> row, boolean activeTask) {
         String type=Objects.toString(row.get("businessType"),"");
         boolean reversal=type.endsWith("_unapprove");
         String documentType=reversal?type.substring(0,type.length()-"_unapprove".length()):type;
@@ -273,6 +294,21 @@ public class CustomerOrderApprovalController {
             if(reversal)order.put("reversal",reversalInfo(Objects.toString(row.get("instanceId"),"")));
             return order;
         }
+        if ("self_order".equals(documentType)) {
+            StpUtil.checkPermission("order:self-order:list");
+            Long orderId = Long.valueOf(row.get("businessId").toString());
+            // 待办入口已校验当前分派、状态和版本。反审核办理权仅允许读这笔待办，其他入口沿用当前订单权限。
+            boolean reviewScope = LoginHelper.isSuperAdmin() || StpUtil.hasPermission("order:self-order:review")
+                || (activeTask && reversal && StpUtil.hasPermission("order:self-order:unapprove"));
+            Boolean accessible = jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM biz_self_order WHERE id=? AND (created_by=? OR ?))
+                """, Boolean.class, orderId, LoginHelper.getUserId(), reviewScope);
+            if (!Boolean.TRUE.equals(accessible)) throw new ServiceException("自主订单不存在或超出访问范围");
+            row.put("document", JsonUtils.parseMap(row.get("document").toString()));
+            if (reversal) row.put("reversal", reversalInfo(row.get("instanceId").toString()));
+            row.put("history", instanceHistory(row.get("instanceId").toString()));
+            return row;
+        }
         if(!"material_demand_plan".equals(documentType))throw new ServiceException("该审批单据类型暂不支持查看");
         StpUtil.checkPermission("order:material-demand-plan:list");
         Long id=Long.valueOf(row.get("businessId").toString());
@@ -281,11 +317,7 @@ public class CustomerOrderApprovalController {
         plan.put("businessType",type);plan.put("businessId",row.get("businessId"));plan.put("orderNo",row.get("orderNo"));
         plan.put("instanceId",row.get("instanceId"));plan.put("nodeCode",row.get("nodeCode"));plan.put("nodeName",row.get("nodeName"));
         if(reversal)plan.put("reversal",reversalInfo(Objects.toString(row.get("instanceId"),"")));
-        plan.put("history",jdbc.queryForList("""
-            SELECT h.node_name AS "nodeName",COALESCE(u.nick_name,h.approver) AS approver,h.skip_type AS action,h.message,h.update_time AS "updateTime"
-            FROM flow_his_task h LEFT JOIN sys_user u ON u.user_id::text=h.approver
-            WHERE h.instance_id::text=? AND h.del_flag='0' ORDER BY h.update_time,h.id
-            """,Objects.toString(row.get("instanceId"),"")));
+        plan.put("history",instanceHistory(row.get("instanceId").toString()));
         return plan;
     }
 
@@ -337,12 +369,17 @@ public class CustomerOrderApprovalController {
         }
         order.put("document", document);
         CustomerOrderPriceAccess.filter(order);
-        order.put("history",jdbc.queryForList("""
+        order.put("history",instanceHistory(order.get("instanceId").toString()));
+        return order;
+    }
+
+    /** 统一读取审批工作台展示的节点历史，从真实办理记录取姓名、意见和时间。 */
+    private List<Map<String,Object>> instanceHistory(String instanceId) {
+        return jdbc.queryForList("""
             SELECT h.node_name AS "nodeName",COALESCE(u.nick_name,h.approver) AS approver,h.skip_type AS action,h.message,h.update_time AS "updateTime"
             FROM flow_his_task h LEFT JOIN sys_user u ON u.user_id::text=h.approver
             WHERE h.instance_id::text=? AND h.del_flag='0' ORDER BY h.update_time,h.id
-            """,order.get("instanceId").toString()));
-        return order;
+            """,instanceId);
     }
 
     /** 按当前可见档案补齐审批详情中的款式、颜色和尺码名称；无法解析时保留快照文本。 / Hydrate style, color and size labels in approval details while retaining saved text when references are unavailable. */

@@ -1,6 +1,6 @@
 <!--
 文件用途：提供织云 ERP ApprovalInitiated的查询、编辑、状态展示和用户操作界面。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：提供织云 ERP ApprovalInitiated的查询、编辑、状态展示和用户操作界面。
 设计思路：使用 Vue 3 响应式状态与项目公共布局；页面编排交互，服务端负责业务规则和最终授权。
 实现方法：加载选项/列表，按当前状态驱动表单和弹窗，调用业务 API 后刷新并反馈结果。
@@ -11,19 +11,19 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
+最近修改时间：2026-12-18
+修改标记：ZY-ERP-20261217-自主订单，增加提审和反审核进度及原单穿透。
 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近测试时间：2026-12-18；测试人员：待确认；测试状态：DOM 回归和构建通过
+测试范围与记录位置：见自主订单任务记录。
 -->
 <script setup lang="ts">
 /** 展示本人发起的业务审批、办理时间轴、抄送状态及催审入口。 / Show initiated business approvals, their timeline, copy status and reminder action. */
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import message from 'ant-design-vue/es/message'
 import api from '../api'
 import { useRoute, useRouter } from 'vue-router'
+import { approvalBusinessName, approvalBusinessOptions, approvalDocument } from '../utils/approvalBusiness'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
 import ApprovalTimeline from '../components/ApprovalTimeline.vue'
@@ -36,26 +36,70 @@ const states:Record<string,string>={starting:'发起中',pending:'审批中',app
 function formatTime(value:any) { if (!value) return '—'; const d=new Date(value); return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString('zh-CN',{hour12:false}) }
 const keyword=ref(''), stateFilter=ref<string>(), typeFilter=ref<string>(), applied=ref({keyword:'',state:undefined as string|undefined,type:undefined as string|undefined})
 const columns=[{title:'单据类型',key:'typeLabel',width:120},{title:'单据编号',key:'orderNo',width:180},{title:'审批状态',key:'stateLabel',width:120},{title:'当前节点',key:'currentNode',width:160},{title:'当前处理人',key:'currentAssignees',width:160},{title:'提交时间',key:'submittedAt',width:180},{title:'上次催审',key:'lastReminder',width:180}]
-const businessTypes=[{value:'customer_order',label:'客户订单'},{value:'customer_order_unapprove',label:'客户订单反审核'},{value:'material_demand_plan',label:'物料需求计划'},{value:'material_demand_plan_unapprove',label:'物料需求计划反审核'}]
-const typeNames=Object.fromEntries(businessTypes.map(item=>[item.value,item.label])) as Record<string,string>
-const filteredRows=computed(()=>rows.value.filter(row=>(!applied.value.keyword || String(row.businessNo||row.orderNo||'').toLowerCase().includes(applied.value.keyword.toLowerCase())) && (!applied.value.state || row.state===applied.value.state) && (!applied.value.type || row.businessType===applied.value.type)).map(row=>({...row,id:row.instanceId,orderNo:row.businessNo||row.orderNo,typeLabel:typeNames[row.businessType]||row.businessType,stateLabel:states[row.state] || row.state,submittedAt:formatTime(row.createTime),lastReminder:formatTime(row.lastRemindedAt)})))
+const filteredRows=computed(()=>rows.value.filter(row=>(!applied.value.keyword || String(row.businessNo||row.orderNo||'').toLowerCase().includes(applied.value.keyword.toLowerCase())) && (!applied.value.state || row.state===applied.value.state) && (!applied.value.type || row.businessType===applied.value.type)).map(row=>({...row,id:row.instanceId,orderNo:row.businessNo||row.orderNo,typeLabel:approvalBusinessName(row.businessType)||row.businessType,stateLabel:states[row.state] || row.state,submittedAt:formatTime(row.createTime),lastReminder:formatTime(row.lastRemindedAt)})))
 /** 按当前筛选条件重新查询我发起的审批。 / Reload initiated approvals using the current filters. */
 function query() { applied.value={keyword:keyword.value.trim(),state:stateFilter.value,type:typeFilter.value} }
 /** 清空筛选条件并恢复默认查询结果。 / Clear filters and restore the default initiated-approval query. */
 function reset() { keyword.value='';stateFilter.value=undefined;typeFilter.value=undefined;query() }
 /** 穿透打开审批关联的业务单据，无法穿透时显示原因。 / Open the linked business document and report when navigation is unavailable. */
-function openDocument(row:any) { const type=String(row.businessType||'').replace('_unapprove','');if(type==='customer_order'){if(!can('order:customer-order:list')){message.warning('您没有客户订单查看权限，请联系管理员授权');return}void router.push({name:'CustomerOrderManage',query:{orderId:row.businessId}});return}if(type==='material_demand_plan'){if(!can('order:material-demand-plan:list')){message.warning('您没有物料需求计划查看权限，请联系管理员授权');return}void router.push({name:'MaterialDemandPlanManage',query:{planId:row.businessId}});return}message.warning('该单据暂不支持跳转') }
+async function openDocument(row:any) {
+  const document = approvalDocument(row.businessType)
+  if (!document) { message.warning('该单据暂不支持跳转'); return }
+  if (!can(document.permission + ':list')) {
+    message.warning(`您没有${document.name}查看权限，请联系管理员授权`)
+    return
+  }
+  const failed = await router.push({name:document.route,query:{[document.idParam]:String(row.businessId)}})
+  if (!failed) selected.value=undefined
+}
 /** 读取我发起的审批列表及其当前办理进度。 / Load approvals initiated by the caller with current progress. */
-async function load() { loading.value=true; try { const r:any=await api.get('/approval/customer-orders/initiated'); if(r.code!==200) throw Error(r.msg); rows.value=r.data||[] } catch(e:any){message.error(e.message||'加载失败')} finally{loading.value=false} }
+let listRequest=0
+async function load() {
+  const current=++listRequest
+  loading.value=true
+  try {
+    const result:any=await api.get('/approval/customer-orders/initiated')
+    if (result.code!==200) throw Error(result.msg)
+    if (listRequest===current) rows.value=result.data || []
+  } catch (error:any) {
+    if (listRequest===current) message.error(error?.response?.data?.msg || error.message || '加载失败')
+  } finally { if (listRequest===current) loading.value=false }
+}
 /** 加载选中审批的时间轴和抄送状态。 / Load the selected approval timeline and carbon-copy status. */
-async function open(row:any) { try { const r:any=await api.get('/approval/customer-orders/initiated/'+row.instanceId); if(r.code!==200) throw Error(r.msg); history.value=r.data.history||[]; copies.value=r.data.copies||[]; business.value=r.data.business||{}; selected.value=row } catch(e:any){message.error(e.message||'加载失败')} }
+let detailRequest=0
+async function open(row:any, active=()=>true) {
+  const current=++detailRequest
+  try {
+    const result:any=await api.get('/approval/customer-orders/initiated/'+row.instanceId)
+    if (result.code!==200) throw Error(result.msg)
+    // 快速打开另一个流程时只显示最近选择的办理记录。
+    if (detailRequest!==current || !active()) return
+    history.value=result.data.history || []
+    copies.value=result.data.copies || []
+    business.value=result.data.business || {}
+    selected.value=row
+  } catch (error:any) {
+    if (detailRequest===current && active()) message.error(error?.response?.data?.msg || error.message || '加载失败')
+  }
+}
 /** 重新确认当前待办人后提交催审并更新记录。 / Revalidate current assignees before sending and recording a reminder. */
 async function remind(row:any) { try { const r:any=await api.post('/approval/customer-orders/initiated/'+row.instanceId+'/remind'); if(r.code!==200) throw Error(r.msg); message.success('已发送催审提醒'); await load() } catch(e:any){message.error(e?.response?.data?.msg || e.message || '催审失败')} }
-onMounted(async () => { await load(); const id=String(route.query.instanceId || ''); if (/^\d+$/.test(id)) { const row=rows.value.find(item=>String(item.instanceId)===id); if (row) await open(row); else message.warning('审批记录不存在或无权查看') } })
+// 审批标签可能已经打开。每次进入或更换进度链接都重新核对发起记录归属。
+watch([()=>route.name,()=>route.query.instanceId], async ([name,id],_,onCleanup) => {
+  if (name !== 'ApprovalInitiated') return
+  if (typeof id === 'string' && String(selected.value?.instanceId || '') !== id) selected.value=undefined
+  let current=true
+  onCleanup(()=>{ current=false })
+  await load()
+  if (!current || typeof id !== 'string' || !/^\d+$/.test(id)) return
+  const row=rows.value.find(item=>String(item.instanceId)===id)
+  if (row) await open(row, ()=>current)
+  else message.warning('审批记录不存在或无权查看')
+}, {immediate:true})
 </script>
 <template>
   <StandardListLayout>
-    <template #filters><label class="zy-filter-field"><span>单据编号</span><a-input v-model:value="keyword" allow-clear placeholder="搜索单据编号" @press-enter="query" /></label><label class="zy-filter-field"><span>单据类型</span><a-select v-model:value="typeFilter" allow-clear placeholder="全部类型" style="width:160px" :options="businessTypes" /></label><label class="zy-filter-field"><span>审批状态</span><a-select v-model:value="stateFilter" allow-clear placeholder="全部状态" style="width:140px" :options="Object.entries(states).map(([value,label])=>({value,label}))" /></label></template>
+    <template #filters><label class="zy-filter-field"><span>单据编号</span><a-input v-model:value="keyword" allow-clear placeholder="搜索单据编号" @press-enter="query" /></label><label class="zy-filter-field"><span>单据类型</span><a-select v-model:value="typeFilter" allow-clear placeholder="全部类型" style="width:160px" :options="approvalBusinessOptions" /></label><label class="zy-filter-field"><span>审批状态</span><a-select v-model:value="stateFilter" allow-clear placeholder="全部状态" style="width:140px" :options="Object.entries(states).map(([value,label])=>({value,label}))" /></label></template>
     <FoundationTable page-toolbar storage-key="approval_initiated_list" :columns="columns" :rows="filteredRows" :loading="loading" :action-width="160">
       <template #actions><a-button type="primary" @click="query">查询</a-button><a-button @click="reset">重置</a-button></template>
       <template #cell="{column,row}"><a v-if="column.key==='orderNo'" @click="openDocument(row)">{{ row.orderNo }}</a><a-tag v-else-if="column.key==='stateLabel'" :color="row.state==='approved'?'green':row.state==='rejected'?'red':row.state==='pending'?'blue':'default'">{{ row.stateLabel }}</a-tag><span v-else>{{ row[column.key] || '—' }}</span></template>
