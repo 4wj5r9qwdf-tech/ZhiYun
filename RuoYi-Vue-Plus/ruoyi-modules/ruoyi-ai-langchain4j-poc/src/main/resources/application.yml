@@ -1,0 +1,32 @@
+# 文件用途：本机模型样例参数
+# 功能目的：在 ERP 以外验证单轮对话
+# 设计思路：显式启用独立模块，默认只监听回环
+# 实现方法：使用环境配置、静态页面和独立 REST 服务
+# 文件版本：1.0.0
+# 关键约束：仅本机验证，禁用业务数据，禁止提交密钥
+# 依赖与引用：RuoYi-Vue-Plus/ruoyi-modules/ruoyi-ai-langchain4j-poc/README.md
+# 初始开发人员：JY
+# 当前责任人：JY
+# 初始开发时间：待追溯
+# 最近修改人员：待确认（Codex 辅助）
+# 最近修改时间：2026-12-19
+# 最近测试时间：2026-12-19
+# 修改标记：ZY-ERP-20261219-独立模型样例
+# 测试人员：Codex 辅助验证
+# 测试状态：本机独立运行，未连接云模型
+# 测试范围与记录位置：RuoYi-Vue-Plus/ruoyi-modules/ruoyi-ai-langchain4j-poc/README.md
+server:
+  address: 127.0.0.1
+  port: 8914
+
+spring:
+  application:
+    name: zhiyun-langchain4j-poc
+
+langchain4j:
+  open-ai:
+    chat-model:
+      base-url: ${LANGCHAIN4J_BASE_URL:https://api.openai.com/v1}
+      model-name: ${LANGCHAIN4J_MODEL_NAME:gpt-4o-mini}
+      temperature: 0.2
+      timeout: 60s
