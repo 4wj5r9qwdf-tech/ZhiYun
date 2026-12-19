@@ -22,12 +22,15 @@ AI辅助工具：Codex
 import argparse
 import codecs
 from dataclasses import dataclass
+from functools import partial
 import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 
 HEADER_CHECKER = Path('.agents/skills/zhiyun-review/scripts/check_headers.py')
@@ -60,33 +63,34 @@ class Change:
     oid: str
 
 
-def git(root, *args, allowed=(0,)):
+def git(root, *args, allowed=(0,), env=None):
     # Git 诊断可能包含待检测文本，错误时只对外给出所执行的子命令及退出码。
-    result = subprocess.run(['git', *args], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    result = subprocess.run(['git', *args], cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            check=False)
     if result.returncode not in allowed:
         command = args[2] if args[0] == '-c' else args[0]
         raise GateError(f'Git {command} 执行失败，退出码 {result.returncode}')
     return result
 
 
-def compare(root, comparison, *options, allowed=(0,)):
+def compare(run_git, comparison, *options, allowed=(0,)):
     # 显式设置补丁格式，避免个人 Git 配置改变行前缀、路径引号、二进制转换或子模块输出。
-    return git(root, '-c', 'core.quotePath=true', 'diff', '--no-ext-diff', '--no-textconv', '--no-color',
-               '--src-prefix=a/', '--dst-prefix=b/', '--line-prefix=', '--submodule=short',
-               '--ignore-submodules=none', '--find-renames', '--ita-invisible-in-index',
-               *options, *comparison, '--', allowed=allowed)
+    return run_git('-c', 'core.quotePath=true', 'diff', '--no-ext-diff', '--no-textconv', '--no-color',
+                   '--src-prefix=a/', '--dst-prefix=b/', '--line-prefix=', '--submodule=short',
+                   '--ignore-submodules=none', '--find-renames', '--ita-invisible-in-index',
+                   *options, *comparison, '--', allowed=allowed)
 
 
-def comparison_range(root, base, head):
+def comparison_range(run_git, base, head):
     if base is not None:
         # 固定提交对象，防止比较过程中分支移动，目标分支独有的提交不算入候选改动。
-        base_id = git(root, 'rev-parse', '--verify', '--end-of-options', f'{base}^{{commit}}').stdout.decode().strip()
-        head_id = git(root, 'rev-parse', '--verify', '--end-of-options', f'{head}^{{commit}}').stdout.decode().strip()
-        ancestor = git(root, 'merge-base', base_id, head_id).stdout.decode().strip()
+        base_id = run_git('rev-parse', '--verify', '--end-of-options', f'{base}^{{commit}}').stdout.decode().strip()
+        head_id = run_git('rev-parse', '--verify', '--end-of-options', f'{head}^{{commit}}').stdout.decode().strip()
+        ancestor = run_git('merge-base', base_id, head_id).stdout.decode().strip()
         return ancestor, (ancestor, head_id)
 
     # 固定暂存比较的基线。首个提交没有 HEAD 时，Git 的 --cached 自动与空树比较。
-    prior_tree = git(root, 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}', allowed=(0, 1)).stdout.decode().strip()
+    prior_tree = run_git('rev-parse', '--verify', '--quiet', 'HEAD^{tree}', allowed=(0, 1)).stdout.decode().strip()
     return prior_tree, ('--cached', prior_tree) if prior_tree else ('--cached',)
 
 
@@ -139,7 +143,7 @@ def display_path(path):
     return ''.join(char if char.isprintable() else f'\\u{ord(char):04x}' for char in os.fsdecode(data))
 
 
-def header_issues(root, prior_tree, changes):
+def header_issues(run_git, prior_tree, changes):
     # 只把新增普通文件交给结构检查，原地修改、真实重命名和历史缺失由既有审查流程处理。
     new_files = [change for change in changes if change.status in ('A', 'C', 'T') and change.mode.startswith(b'100')]
     if not new_files:
@@ -151,12 +155,14 @@ def header_issues(root, prior_tree, changes):
     if spec is None or spec.loader is None or not checker_path.is_file():
         raise GateError('无法加载织云审查文件头检查器')
     checker = importlib.util.module_from_spec(spec)
+    # 调用共享检查器只读代码，避免在检查时生成仓库内的 Python 缓存。
+    sys.dont_write_bytecode = True
     spec.loader.exec_module(checker)
 
     # 用基线树及差异构造待检文件集合，不把未跟踪或仅 intent-to-add 的文件当成伴随文件或引用。
     known = set()
     if prior_tree:
-        names = git(root, 'ls-tree', '-r', '--name-only', '-z', prior_tree).stdout
+        names = run_git('ls-tree', '-r', '--name-only', '-z', prior_tree).stdout
         known = {os.fsdecode(path) for path in names.split(b'\0') if path}
     changed_objects = {}
     for change in changes:
@@ -169,7 +175,7 @@ def header_issues(root, prior_tree, changes):
     def read(path):
         oid = changed_objects.get(path, f'{prior_tree}:{path}')
         try:
-            return git(root, 'cat-file', 'blob', oid).stdout.decode('utf-8-sig')
+            return run_git('cat-file', 'blob', oid).stdout.decode('utf-8-sig')
         except UnicodeDecodeError:
             raise GateError(f'{display_path(path)}：文件头无法按 UTF-8 读取') from None
 
@@ -182,10 +188,10 @@ def header_issues(root, prior_tree, changes):
             yield f'{display_path(change.path)}：{display_path(issue)}'
 
 
-def inspect(root, base, head):
-    prior_tree, comparison = comparison_range(root, base, head)
-    changes = list(changes_from_raw(compare(root, comparison, '--raw', '--no-abbrev', '-z').stdout))
-    checked = compare(root, comparison, '--check', allowed=(0, 2))
+def inspect(run_git, base, head):
+    prior_tree, comparison = comparison_range(run_git, base, head)
+    changes = list(changes_from_raw(compare(run_git, comparison, '--raw', '--no-abbrev', '-z').stdout))
+    checked = compare(run_git, comparison, '--check', allowed=(0, 2))
     if checked.returncode:
         yield 'git diff --check 发现空白错误或冲突标记。'
 
@@ -195,7 +201,8 @@ def inspect(root, base, head):
         if change.status in ('A', 'C', 'R', 'T') and sensitive_path(change.path):
             yield f'{display_path(change.path)}：新增敏感文件路径'
 
-    patch = compare(root, comparison, '--patch', '--unified=0', '--inter-hunk-context=0',
+    # 凭据与冲突扫描强制显示差异，避免未暂存的 .gitattributes 或 -diff 路径属性隐藏待提交文本。
+    patch = compare(run_git, comparison, '--patch', '--text', '--unified=0', '--inter-hunk-context=0',
                     '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ').stdout
     for path, line_number, line in added_lines(patch):
         if MARKER.match(line):
@@ -204,7 +211,22 @@ def inspect(root, base, head):
             if pattern.search(line):
                 yield f'{display_path(path)}:{line_number}：疑似凭据（{label}）'
 
-    yield from header_issues(root, prior_tree, changes)
+    yield from header_issues(run_git, prior_tree, changes)
+
+
+def inspect_index(root):
+    # 保留 Git hook 提供的备选索引。复制后，三次 diff 使用同一份快照，不在仓库内写入索引或对象。
+    index = git(None, 'rev-parse', '--path-format=absolute', '--git-path', 'index').stdout
+    index_path = Path(os.fsdecode(index[:-1]))
+    with tempfile.TemporaryDirectory(prefix='zhiyun-quality-') as temp:
+        snapshot = Path(temp) / 'index'
+        try:
+            shutil.copyfile(index_path, snapshot)
+        except FileNotFoundError:
+            # 全新仓库尚无索引时，Git 把一个尚未创建的替代索引解释为空索引。
+            pass
+        env = dict(os.environ, GIT_INDEX_FILE=str(snapshot), GIT_OPTIONAL_LOCKS='0')
+        return list(inspect(partial(git, root, env=env), None, None))
 
 
 def main():
@@ -216,7 +238,10 @@ def main():
         parser.error('--base 和 --head 必须同时指定')
     try:
         root = os.fsdecode(git(None, 'rev-parse', '--show-toplevel').stdout[:-1])
-        issues = list(inspect(root, args.base, args.head))
+        if args.base is None:
+            issues = inspect_index(root)
+        else:
+            issues = list(inspect(partial(git, root), args.base, args.head))
     except (GateError, OSError) as error:
         print(f'质量检查未完成：{error}', file=sys.stderr)
         return 2

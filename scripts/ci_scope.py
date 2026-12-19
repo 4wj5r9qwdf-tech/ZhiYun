@@ -26,8 +26,9 @@ import re
 import subprocess
 
 
-# ruoyi-admin 的默认 Maven 项目依赖覆盖这些业务模块及 ruoyi-api。
+# ruoyi-admin 的默认依赖覆盖这些业务模块。员工 Skill 是 ruoyi-ai 运行和测试读取的数据。
 ERP_PATHS = (
+    "Docs/Skills/",
     "sql/",
     "RuoYi-Vue-Plus/ruoyi-admin/",
     "RuoYi-Vue-Plus/ruoyi-api/",

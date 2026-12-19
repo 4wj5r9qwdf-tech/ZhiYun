@@ -20,6 +20,7 @@ AI辅助工具：Codex
 测试范围与记录位置：`scripts/test_ci_scope.py`
 """
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -37,6 +38,7 @@ class RequiredLayersTest(unittest.TestCase):
         cases = (
             ([], (False, "none")),
             (["Docs/规范/开发规范.md", "README.md"], (False, "none")),
+            (["Docs/Skills/款式档案/SKILL.md"], (False, "admin")),
             (["frontend/pnpm-lock.yaml", "Docs/任务.md"], (True, "none")),
             (["RuoYi-Vue-Plus/ruoyi-modules/ruoyi-workflow/src/Test.java"], (False, "admin")),
             (["RuoYi-Vue-Plus/ruoyi-admin/pom.xml"], (False, "reactor")),
@@ -58,6 +60,9 @@ class GitScopeTest(unittest.TestCase):
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
         self.repo = Path(temporary_directory.name)
+        # 隔离调用方的仓库、暂存区、全局钩子和签名配置。
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         self.git("init", "--quiet", "--initial-branch=main")
         self.git("config", "user.email", "quality@example.test")
         self.git("config", "user.name", "Quality Test")
@@ -71,7 +76,7 @@ class GitScopeTest(unittest.TestCase):
         self.git("checkout", "--quiet", "feature")
 
     def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
+        return subprocess.check_output(["git", *args], cwd=self.repo, env=self.env, text=True).strip()
 
     def write(self, name):
         path = self.repo / name
@@ -82,11 +87,12 @@ class GitScopeTest(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--base", base, "--head", head],
             cwd=self.repo,
+            env=self.env,
             text=True,
             capture_output=True,
         )
 
-    def test_excludes_target_branch_changes_and_includes_both_rename_paths(self):
+    def test_excludes_target_branch_changes(self):
         base = self.git("rev-parse", "main")
         self.write("frontend/本轮 新增.txt")
         self.git("add", "--all")
@@ -95,6 +101,8 @@ class GitScopeTest(unittest.TestCase):
         self.assertEqual(frontend_only.returncode, 0, frontend_only.stderr)
         self.assertEqual(frontend_only.stdout, "frontend=true\nbackend=none\n")
 
+    def test_includes_both_rename_paths(self):
+        base = self.git("rev-parse", "main")
         (self.repo / "sql").mkdir()
         self.git("mv", "frontend/旧 文件.txt", "sql/移动后\n文件.txt")
         self.git("commit", "--quiet", "-m", "move between layers")

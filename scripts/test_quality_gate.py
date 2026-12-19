@@ -109,6 +109,15 @@ class QualityGateTest(unittest.TestCase):
         self.assertIn('冲突.txt:6：新增冲突标记', output)
         self.assertNotIn(opening, output)
 
+    def test_worktree_attributes_cannot_hide_a_staged_credential(self):
+        token = 'gh' + 'p_' + 'Z' * 36
+        self.write('note.txt', f'TOKEN={token}\n')
+        self.git('add', 'note.txt')
+        self.write('.gitattributes', '*.txt -diff\n')
+        output = self.gate(code=1)
+        self.assertIn('note.txt:1：疑似凭据', output)
+        self.assertNotIn(token, output)
+
     def test_existing_defects_and_plain_rename_do_not_block(self):
         token = 'gh' + 'p_' + 'X' * 36
         self.write('legacy.py', f'token = "{token}"\nprint("旧脚本")\n')
@@ -180,6 +189,16 @@ class QualityGateTest(unittest.TestCase):
         self.git('add', '.env.local', env=alternate)
         self.gate()
         self.assertIn('.env.local：新增敏感文件路径', self.gate(env=alternate, code=1))
+
+    def test_split_index_is_read_from_the_temporary_snapshot(self):
+        self.write('shared.txt', '旧库\n')
+        self.commit('共同祖先')
+        self.git('update-index', '--split-index')
+        self.write('.env.local', '分离索引测试\n')
+        self.git('add', '.env.local')
+        before = (self.root / '.git' / 'index').read_bytes()
+        self.assertIn('.env.local：新增敏感文件路径', self.gate(code=1))
+        self.assertEqual((self.root / '.git' / 'index').read_bytes(), before)
 
     def test_half_specified_or_invalid_range_fails(self):
         self.gate('--base', 'HEAD', code=2)
