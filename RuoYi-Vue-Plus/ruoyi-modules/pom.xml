@@ -24,4 +24,13 @@
         <module>ruoyi-ai</module>
     </modules>
 
+    <!-- 本机样例显式启用，常规 ERP 构建不引入实验模型依赖。 -->
+    <profiles>
+        <profile>
+            <id>langchain4j-poc</id>
+            <modules>
+                <module>ruoyi-ai-langchain4j-poc</module>
+            </modules>
+        </profile>
+    </profiles>
 </project>

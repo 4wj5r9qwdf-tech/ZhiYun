@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+文件用途：LangChain4j 与织云现有 Spring Boot 工程的隔离验证模块。
+功能目的：构建可运行的云端模型对话样例，观察 LangChain4j 接入后的代码、配置和打包形态。
+设计思路：继承织云 Maven 根工程的 Java 与 Spring Boot 版本，但仅在显式启用时参与模块聚合。
+实现方法：引入 LangChain4j Spring Boot 4 OpenAI 兼容模型及 AI Service 启动器，单独打包可执行 JAR。
+关键约束：只用于本机验证；密钥通过环境变量提供；不包含本地大模型、ERP 工具或生产授权配置。
+文件版本：1.0.0
+关键约束：仅本机验证，禁用业务数据，禁止提交密钥
+依赖与引用：RuoYi-Vue-Plus/ruoyi-modules/ruoyi-ai-langchain4j-poc/README.md
+初始开发人员：JY
+当前责任人：JY
+初始开发时间：待追溯
+最近修改人员：待确认（Codex 辅助）
+最近修改时间：2026-12-19
+最近测试时间：2026-12-19
+修改标记：ZY-ERP-20261219-独立模型样例
+测试人员：Codex 辅助验证
+测试状态：本机独立运行，未连接云模型
+测试范围与记录位置：RuoYi-Vue-Plus/ruoyi-modules/ruoyi-ai-langchain4j-poc/README.md
+责任人与 AI 辅助工具：JY；Codex（智能体）
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.dromara</groupId>
+        <artifactId>ruoyi-modules</artifactId>
+        <version>${revision}</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>ruoyi-ai-langchain4j-poc</artifactId>
+    <name>ZhiYun LangChain4j POC</name>
+    <description>Isolated LangChain4j integration prototype for ZhiYun ERP</description>
+
+    <properties>
+        <langchain4j.version>1.24.1</langchain4j.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>dev.langchain4j</groupId>
+                <artifactId>langchain4j-bom</artifactId>
+                <version>${langchain4j.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-open-ai-spring-boot4-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-spring-boot4-starter</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>ruoyi-ai-langchain4j-poc</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <version>${spring-boot.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
