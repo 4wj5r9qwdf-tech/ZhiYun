@@ -1,17 +1,23 @@
 #!/bin/sh
-# 文件版本：1.1.0
+# 文件版本：1.2.0
 # 文件用途：本地 Git 提交前检查
 # 功能目的：检查本次所选内容及对应独立审查证据
 # 设计思路：本地和 PR 共用静态检查及审查判定规则
 # 实现方法：从工作树根先运行静态检查，再核验 Git 提供的索引对应的证据
 # 关键约束：不自动暂存，不修改文件，不访问网络
-# 依赖与引用：scripts/quality_gate.py、scripts/review_gate.py
-# 初始开发人员、当前责任人、最近修改人员：待确认（Codex 辅助）
+# 依赖与引用：scripts/internal_docs_gate.py、scripts/quality_gate.py、scripts/review_gate.py
+# 初始开发人员：待确认
+# 当前责任人：待确认
+# 最近修改人员：JY
+# AI辅助工具：Codex
 # 初始开发时间、最近修改时间、最近测试时间：2026-12-19
 # 修改标记：ZY-ERP-20261219-正式提交审查门禁
-# 测试人员：Codex 辅助核对
-# 测试状态：见隔离提交记录
+# 修改标记：ZY-ERP-20261219-内部资料防误提交
+# 测试人员：JY（测试责任，Codex 辅助执行）
+# 测试状态：Codex 在隔离仓库执行真实提交和拒绝用例，通过
 # 测试范围与记录位置：scripts/test_pre_commit.sh、scripts/test_review_gate.py
 set -eu
+# 先拦截内部分级和受限路径，后续检查继续验证合法候选。
+python3 -I -B scripts/internal_docs_gate.py
 python3 -B scripts/quality_gate.py
 exec python3 -B scripts/review_gate.py verify

@@ -1,6 +1,6 @@
 """检查织云正式提交的独立审查证据。
 
-文件版本：1.1.0
+文件版本：1.1.1
 文件用途：暂存风险分级、审查证据登记、Git 钩子及 PR 复核。
 功能目的：使每次正式提交对应实际审阅、已测且无阻断问题的候选树。
 设计思路：本机以 HEAD 和暂存树定位证据，PR 以提交父节点和树重算。
@@ -11,7 +11,8 @@
 初始开发人员：待确认（Codex 辅助）
 初始开发时间：2026-12-19
 当前责任人：待确认
-最近修改人员：待确认（Codex 辅助）
+最近修改人员：JY（Codex 辅助）
+修改标记：ZY-ERP-20261219-内部资料，分级检查器与测试纳入关键门禁
 最近修改时间：2026-12-19
 修改标记：ZY-ERP-20261219-正式提交审查门禁
 修改标记：ZY-ERP-20261219-推送与整合检查，引用事务拦截本机新合并提交。
@@ -40,6 +41,7 @@ COMMIT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 CRITICAL_PREFIXES = (
     '.github/', '.githooks/', '.gitmodules', 'scripts/review_gate.py', 'scripts/quality_gate.py',
     'scripts/delivery_gate.py', 'scripts/test_delivery_gate.py', 'scripts/test_quality_gate.py',
+    'scripts/internal_docs_gate.py', 'scripts/test_internal_docs_gate.py',
     'scripts/ci_scope.py', '.agents/skills/zhiyun-review/', 'sql/', 'ruoyi-vue-plus/script/sql/',
 )
 HIGH_PREFIXES = ('docs/api/', 'docs/skills/', '.agents/skills/', 'ruoyi-vue-plus/ruoyi-api/')
