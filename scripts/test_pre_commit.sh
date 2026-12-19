@@ -1,17 +1,17 @@
 #!/bin/sh
-# 文件版本：1.0.0
+# 文件版本：1.1.0
 # 文件用途：验证真实 Git 提交能否触发本地检查
 # 功能目的：避免仅单测脚本而遗漏钩子路径、可执行权限和暂存隔离
 # 设计思路：复制本次检出的钩子与依赖，在临时仓库提交正常与异常数据
 # 实现方法：保留原执行权限，用提交结果、拒绝原因和提交树共同断言
 # 关键约束：不操作业务仓库索引，不读取开发人员身份配置
-# 依赖与引用：scripts/quality_gate.py、.agents/skills/zhiyun-review/scripts/check_headers.py
+# 依赖与引用：scripts/quality_gate.py、scripts/review_gate.py、.agents/skills/zhiyun-review/scripts/check_headers.py
 # 初始开发人员、当前责任人、最近修改人员：待确认（Codex 辅助）
 # 初始开发时间、最近修改时间、最近测试时间：2026-12-19
-# 修改标记：ZY-ERP-20261219-提交与PR检查
+# 修改标记：ZY-ERP-20261219-正式提交审查门禁
 # 测试人员：Codex 辅助核对
 # 测试状态：见项目记录
-# 测试范围与记录位置：Docs/项目记录/2026-12-19-提交与PR检查.md
+# 测试范围与记录位置：scripts/test_pre_commit.sh
 set -eu
 # 清除继承的 Git 仓库定位信息，防止从钩子中调用时写入调用方暂存区。
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
@@ -20,15 +20,33 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/.agents/skills/zhiyun-review/scripts"
 cp -R .githooks "$tmp/"
-cp scripts/quality_gate.py "$tmp/scripts/"
+cp scripts/quality_gate.py scripts/review_gate.py "$tmp/scripts/"
 cp .agents/skills/zhiyun-review/scripts/check_headers.py "$tmp/.agents/skills/zhiyun-review/scripts/"
 cd "$tmp"
 git init -q
 git config user.name QualityTest
 git config user.email quality@example.invalid
 git config core.hooksPath .githooks
+record_fixture_review() {
+    python3 - <<'PYCODE'
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import subprocess
+
+review = json.loads(subprocess.check_output(["python3", "-B", "scripts/review_gate.py", "inspect"]))
+review.pop("paths")
+review.update(implementer="Fixture Developer", reviewer="Fixture Reviewer",
+              reviewed_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              verdict="pass", blocking_findings=[],
+              tests=[{"command": "scripts/test_pre_commit.sh (fixture)", "result": "pass"}])
+Path("review-fixture.json").write_text(json.dumps(review), encoding="utf-8")
+PYCODE
+    python3 -B scripts/review_gate.py record --file review-fixture.json
+}
 printf '初始\n' > '中文 文件.txt'
 git add -- '中文 文件.txt'
+record_fixture_review
 git commit -qm init
 # 暂存区有冲突，即使工作区已修好也不能提交。
 printf '%s HEAD\n' '<<<<<<<' >> '中文 文件.txt'
@@ -39,6 +57,7 @@ grep -q '冲突标记' log
 # 反向验证，未暂存的冲突不能阻止干净的提交，也不得混入提交树。
 git add -- '中文 文件.txt'
 printf '%s HEAD\n' '<<<<<<<' >> '中文 文件.txt'
+record_fixture_review
 git commit -qm accepted
 test "$(git show 'HEAD:中文 文件.txt')" = '正常'
 test -n "$(git diff --name-only)"

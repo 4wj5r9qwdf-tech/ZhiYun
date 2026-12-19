@@ -1,0 +1,208 @@
+"""用临时 Git 仓库验证织云审查证据的正反例。
+
+文件版本：1.0.0
+文件用途：覆盖风险、证据绑定、Git 钩子、独立备份及 PR 复核。
+功能目的：验证有效证据能够完成提交，缺失、过期、阻断或错绑会被拒绝。
+设计思路：独立创建的 Git 仓库执行真实 Git 操作并读取提交对象。
+实现方法：保存合成审查证据，模拟正常提交、临时快照和绕过本机检查后的远端复核。
+关键约束：不接触项目内容、现有提交、用户 Git 配置或业务服务。
+依赖与引用：scripts/review_gate.py、scripts/test_pre_commit.sh
+初始开发人员：待确认（Codex 辅助）
+初始开发时间：2026-12-19
+当前责任人：待确认
+最近修改人员：待确认（Codex 辅助）
+最近修改时间：2026-12-19
+修改标记：ZY-ERP-20261219-正式提交审查门禁
+最近测试时间：2026-12-19
+测试人员：Codex 辅助
+测试状态：本地隔离测试，未运行 GitHub Actions。
+测试范围与记录位置：scripts/test_review_gate.py
+"""
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReviewGateTests(unittest.TestCase):
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='zhiyun-review-test-')
+        self.addCleanup(temp.cleanup)
+        self.repo = Path(temp.name)
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        self.git('init', '-q')
+        self.git('config', 'user.name', 'Review Gate Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.stage('README.md', 'fixture baseline')
+        self.git('commit', '-qm', 'fixture baseline')
+        self.base = self.git('rev-parse', 'HEAD').strip()
+        self.git('config', 'core.hooksPath', '.githooks')
+        shutil.copytree(ROOT / '.githooks', self.repo / '.githooks')
+        (self.repo / 'scripts').mkdir()
+        for name in ('quality_gate.py', 'review_gate.py'):
+            shutil.copy2(ROOT / 'scripts' / name, self.repo / 'scripts' / name)
+        checker = Path('.agents/skills/zhiyun-review/scripts/check_headers.py')
+        (self.repo / checker.parent).mkdir(parents=True)
+        shutil.copy2(ROOT / checker, self.repo / checker)
+
+    def run_command(self, *arguments, error=None):
+        result = subprocess.run(arguments, cwd=self.repo, env=self.env, capture_output=True, text=True, check=False)
+        if error is None:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(error, result.stderr)
+        return result.stdout
+
+    def git(self, *arguments, **kwargs):
+        return self.run_command('git', *arguments, **kwargs)
+
+    def gate(self, *arguments, **kwargs):
+        return self.run_command(sys.executable, '-B', 'scripts/review_gate.py', *arguments, **kwargs)
+
+    def stage(self, path, contents):
+        file = self.repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(contents + '\n', encoding='utf-8')
+        self.git('add', '--', path)
+
+    def evidence(self):
+        value = json.loads(self.gate('inspect'))
+        value.pop('paths')
+        value.update(
+            implementer='Fixture Developer', reviewer='Fixture Reviewer', verdict='pass',
+            reviewed_at=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+            blocking_findings=[], tests=[{'command': 'fixture test', 'result': 'pass'}],
+        )
+        return value
+
+    def record(self, evidence, error=None):
+        path = self.repo / 'review-fixture.json'
+        path.write_text(json.dumps(evidence), encoding='utf-8')
+        return self.gate('record', '--file', str(path), error=error)
+
+    def verified_commit(self, message):
+        self.record(self.evidence())
+        self.git('commit', '-qm', message)
+        return self.git('rev-parse', 'HEAD').strip()
+
+    def verify_pr(self, head='HEAD', error=None):
+        commit = self.git('rev-parse', head).strip()
+        return self.gate('verify-pr', '--base', self.base, '--head', commit, error=error)
+
+    def test_missing_staged_head_and_index_bound_evidence(self):
+        self.stage('README.md', 'first candidate')
+        self.git('commit', '-qm', 'missing', error='缺少本机审查证据')
+        self.record(self.evidence())
+        # 未暂存的更改不影响核验，暂存的更改必须重新审查。
+        (self.repo / 'README.md').write_text('unstaged\n', encoding='utf-8')
+        self.gate('verify')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'stale tree', error='HEAD / tree 不一致')
+        self.record(self.evidence())
+        self.git('-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '--only', '-qm', 'different parent')
+        self.git('commit', '-qm', 'stale parent', error='HEAD / tree 不一致')
+
+    def test_expired_rejected_self_review_and_missing_tests(self):
+        self.stage('README.md', 'candidate')
+        evidence = self.evidence()
+        stale = (datetime.now(timezone.utc) - timedelta(days=8)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        self.record(dict(evidence, reviewed_at=stale), error='已过期')
+        self.record(dict(evidence, reviewer='fixture developer'), error='不同的实施者')
+        self.record(dict(evidence, blocking_findings=['pending']), error='未解决的阻断问题')
+        self.record(dict(evidence, tests=[]), error='测试命令及结果')
+        self.record(dict(evidence, tests=[{'command': 'fixture test', 'result': 'fail'}]), error='测试命令及结果')
+
+    def test_classifies_contract_business_permission_and_critical(self):
+        self.stage('Docs/reference.md', 'document')
+        self.assertEqual(self.evidence()['risk'], 'low')
+        self.stage('components/widget.txt', 'changed display')
+        self.assertEqual(self.evidence()['risk'], 'medium')
+        self.stage('components/widget.txt', '@PreAuthorize("read")')
+        self.assertEqual(self.evidence()['risk'], 'high')
+        self.git('rm', '--cached', 'components/widget.txt')
+        self.stage('Docs/API/reference.md', 'public contract')
+        evidence = self.evidence()
+        self.assertEqual(evidence['risk'], 'high')
+        self.record(dict(evidence, risk='low'), error='低于扫描结果')
+        self.record(evidence, error='隔离验证')
+        isolation = {'environment': 'fixture sandbox', 'command': 'fixture isolation', 'result': 'pass'}
+        self.record(dict(evidence, isolation=isolation))
+        self.stage('sql/migration.sql', 'SELECT 1;')
+        evidence = self.evidence()
+        self.assertEqual(evidence['risk'], 'critical')
+        self.record(dict(evidence, isolation=isolation), error='回滚验证')
+        rollback = {'command': 'fixture rollback', 'result': 'pass'}
+        self.record(dict(evidence, isolation=isolation, rollback=rollback))
+
+    def test_pr_accepts_all_reviewed_commits_and_rejects_unreviewed_intermediate(self):
+        self.stage('README.md', 'first')
+        first = self.verified_commit('first')
+        self.stage('README.md', 'second')
+        second = self.verified_commit('second')
+        self.assertNotEqual(first, second)
+        self.assertIn('共 2 个提交', self.verify_pr())
+        self.assertIn('Zhiyun-Review:', self.git('show', '-s', '--format=%B', first))
+
+        self.stage('README.md', 'unguarded')
+        self.git('commit', '--no-verify', '-qm', 'no evidence')
+        self.stage('README.md', 'end')
+        self.verified_commit('reviewed head')
+        self.verify_pr(error='只提供一个 Zhiyun-Review')
+
+    def test_pr_rejects_copied_and_duplicate_trailers(self):
+        self.stage('README.md', 'reviewed')
+        reviewed = self.verified_commit('reviewed')
+        trailer = next(line for line in self.git('show', '-s', '--format=%B', reviewed).splitlines()
+                       if line.startswith('Zhiyun-Review:'))
+        self.stage('README.md', 'different')
+        self.record(self.evidence())
+        self.git('commit', '-qm', 'manual trailer', '-m', trailer, error='请删除旧 trailer')
+        self.git('commit', '--no-verify', '-qm', 'copied', '-m', trailer)
+        self.verify_pr(error='HEAD / tree 不一致')
+        self.git('commit', '--no-verify', '--allow-empty', '-qm', 'duplicate', '-m', trailer + '\n' + trailer)
+        self.verify_pr(error='只提供一个 Zhiyun-Review')
+
+    def test_amend_cannot_bypass_parent_binding(self):
+        self.stage('README.md', 'reviewed')
+        previous = self.verified_commit('reviewed')
+        self.stage('README.md', 'amend attempt')
+        self.record(self.evidence())
+        self.git('commit', '--amend', '-qm', 'replacement', error='HEAD / tree 不一致')
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), previous)
+
+    def test_old_commit_time_cannot_extend_evidence_at_pr_check(self):
+        self.stage('README.md', 'expired evidence')
+        evidence = self.evidence()
+        old = (datetime.now(timezone.utc) - timedelta(days=8)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        evidence['reviewed_at'] = old
+        self.env['GIT_COMMITTER_DATE'] = old
+        commit = self.git('commit-tree', evidence['tree'], '-p', self.base, '-m',
+                          'old review\n\nZhiyun-Review: ' + json.dumps(evidence)).strip()
+        self.verify_pr(head=commit, error='已过期')
+
+    def test_backup_records_only_index_and_keeps_formal_branch_unchanged(self):
+        self.stage('README.md', 'staged')
+        (self.repo / 'README.md').write_text('unstaged\n', encoding='utf-8')
+        self.gate('backup', 'handoff')
+        ref = 'refs/zhiyun-backup/handoff'
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.git('show', f'{ref}:README.md').strip(), 'staged')
+        self.assertEqual(self.git('diff', '--cached', '--name-only').strip(), 'README.md')
+        self.gate('backup', 'handoff', error='update-ref 执行失败')
+        self.verify_pr(head=ref, error='只提供一个 Zhiyun-Review')
+
+
+if __name__ == '__main__':
+    unittest.main()
