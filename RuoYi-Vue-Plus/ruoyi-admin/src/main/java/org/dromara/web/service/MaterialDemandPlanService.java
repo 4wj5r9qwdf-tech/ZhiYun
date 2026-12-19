@@ -1,6 +1,6 @@
 /*
  * 文件用途：按已审核客户订单和有效 BOM 编制可调整、可审批的物料需求，并保留来源修订。
- * 文件版本：1.0.3
+ * 文件版本：1.0.4
  * 功能目的：按已审核客户订单和有效 BOM 编制可调整、可审批的物料需求，并保留来源修订。
  * 设计思路：用来源订单修订号、计划修订号、数据库锁和状态机保护人工调整与审批回调，防止旧数据静默覆盖。
  * 实现方法：订单审核幂等建单。需求单可独立算料，历史草稿仍可同步订单预算；审批回调只更新对应提交版本。
@@ -9,9 +9,11 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：Codex（智能体）
+ * 最近修改人员：待确认
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-12
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-投产算料依据，需求沿用已保存的 BOM 版本并修正套装规格名称查询。
+ * 本次测试记录：2026-12-19，人员待确认（Codex 辅助），参见 Docs/项目记录/2026-12-19-投产算料依据.md。
  * 修改标记：ZY-ERP-20261212-复用需求单的整单分类授权
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
@@ -166,7 +168,7 @@ public class MaterialDemandPlanService {
         return planId;
     }
 
-    /** 锁单顺序与订单审批一致。直接使用订单规格和发布 BOM，完整通过后才更换需求明细。 */
+    /** 锁单顺序与订单审批一致。按来源规格和适用 BOM 算料，完整通过后才更换需求明细。 */
     @Transactional(propagation = Propagation.MANDATORY)
     public void calculateFromOrder(Long planId,Long orderId,Integer revision) {
         calculateFromOrder(planId,orderId,revision,null);
@@ -255,7 +257,8 @@ public class MaterialDemandPlanService {
     /** 预览和正式算料共用来源数量、BOM 就绪校验和用料明细生成。 */
     private List<Map<String,Object>> calculateItems(Map<String,Object> source,Map<String,Object> document,Map<String,Object> output) {
         var input=JsonUtils.parseObject(source.get("document").toString(),org.dromara.web.controller.CustomerOrderController.Input.class);
-        var calculated=materialCalculation.calculate(input,false,output==null?null:outputQuantities(output));
+        var calculated=output==null ? materialCalculation.calculate(input,false)
+            : materialCalculation.calculate(input,false,outputQuantities(output),outputBomVersions(output));
         // 试算返回来源行键；用订单快照中的款式名称补充缺项，不依赖款式管理权限。
         calculated=describeMissingBoms(calculated,document);
         if (!"ready".equals(calculationStatus(calculated))) throw new ServiceException(calculationMessage(calculated));
@@ -344,6 +347,50 @@ public class MaterialDemandPlanService {
     private List<Map<String,Object>> outputGroups(Map<String,Object> output) {
         var document=(Map<?,?>)output.get("document");
         return document.containsKey("groups")?listOfMaps(document.get("groups")):List.of(JsonUtils.parseMap(JsonUtils.toJsonString(document)));
+    }
+
+    /** 已保存的到料用料行汇总了版本主键。按其对应款式恢复采用版本，兼容早于 bomReferences 的快照。 */
+    private Map<Long,Long> outputBomVersions(Map<String,Object> output) {
+        var document=(Map<?,?>)output.get("document");
+        Object basis=document.get("materialBasis");
+        // 排期可让到料依据待核对。投产范围未变时，先前采用的独立算料依据仍可用于正式需求。
+        if (basis==null) basis=document.get("demandBomBasis");
+        Object snapshot=document.get("materialPlan");
+        // 旧单及独立投产入口可以没有任何用料记录，首次算料沿用已发布版本选择规则。
+        if (basis==null && snapshot==null) return null;
+        // 变更投产范围后旧明细仍供对照，只有匹配的依据标记才允许据此生成正式需求。
+        if (!(basis instanceof String savedBasis) || savedBasis.isBlank()
+            || !(snapshot instanceof Map<?,?> materialPlan) || !savedBasis.equals(materialPlan.get("basis"))) {
+            throw new ServiceException("投产用料依据已失效，请从投产计划重新带出用料并保存");
+        }
+        String incomplete="投产用料依据缺少有效 BOM 版本，请从投产计划重新带出用料并保存";
+        if (!(materialPlan.get("rows") instanceof Collection<?> rows) || rows.isEmpty()) {
+            throw new ServiceException(incomplete);
+        }
+        var ids=new LinkedHashSet<Long>();
+        for (var row:rows) {
+            if (!(row instanceof Map<?,?> material) || !(material.get("bomVersions") instanceof Collection<?> versions)
+                || versions.isEmpty()) {
+                throw new ServiceException(incomplete);
+            }
+            for (var value:versions) {
+                Long id=longValue(value);
+                if (id==null || id<=0) throw new ServiceException(incomplete);
+                ids.add(id);
+            }
+        }
+        // 汇总明细可能包括多个款式。版本归属以数据库为准，同一款式的快照只允许一个已发布版本。
+        String placeholders=String.join(",", Collections.nCopies(ids.size(),"?"));
+        var released=jdbc.queryForList("SELECT id,style_id FROM rd_style_bom WHERE status='released' AND id IN ("
+            +placeholders+")", ids.toArray());
+        if (released.size()!=ids.size()) throw new ServiceException(incomplete);
+        var byStyle=new HashMap<Long,Long>();
+        for (var row:released) {
+            if (byStyle.putIfAbsent(longValue(row.get("style_id")),longValue(row.get("id")))!=null) {
+                throw new ServiceException("投产用料依据包含同一款式的多个 BOM 版本，请从投产计划重新带出用料并保存");
+            }
+        }
+        return byStyle;
     }
 
     /** 单头只展示本次投产纳入的 PO，先用完整订单快照匹配规格，再缩小展示范围。 */
@@ -1018,7 +1065,7 @@ public class MaterialDemandPlanService {
                 row.put("supplyMode",supply(detail.get("supply"),po,orderDocument));
                 row.put("sourceLineKey",lineKey);row.put("sourceStyleId",longValue(styleId));row.put("sourceStyleCode",sourceStyle[0]);row.put("sourceStyleName",sourceStyle[1]);
                 row.put("setSpecId",longValue(orderLine.get("setSpecId")));
-                row.put("setSpecName",lookupName(setSpecCache,"set:"+Objects.toString(orderLine.get("setSpecId"),""),"SELECT spec_name FROM rd_style_set_spec WHERE id=?",orderLine.get("setSpecId")));
+                row.put("setSpecName",setSpecName(orderLine,setSpecCache));
                 row.put("childStyleId",null);row.put("childStyleCode","");row.put("childStyleName","");
                 row.put("colorId",longValue(orderLine.get("colorId")));row.put("colorName",lookupName(colorCache,"color:"+Objects.toString(orderLine.get("colorId"),""),"SELECT color_name FROM base_color WHERE color_id=?",orderLine.get("colorId")));
                 row.put("sizeId",longValue(orderLine.get("sizeId")));row.put("sizeName",lookupName(sizeCache,"size:"+Objects.toString(orderLine.get("sizeId"),""),"SELECT name FROM sys_size WHERE id=?",orderLine.get("sizeId")));
@@ -1117,6 +1164,20 @@ public class MaterialDemandPlanService {
             WHERE m.material_id=? AND m.del_flag='0'
             """, Long.valueOf(materialId));
         return rows.isEmpty() ? Map.of() : rows.getFirst();
+    }
+
+    /** 优先保留订单快照的配色和配码显示名。缺少名称的旧行按规格主键回查，并遵循需求快照的 200 字符上限。 */
+    private String setSpecName(Map<String,Object> line,Map<String,String> cache) {
+        Object specId=line.get("setSpecId");
+        if (specId==null) return "";
+        String color=Objects.toString(line.get("setSpecColorName"),"");
+        String size=Objects.toString(line.get("setSpecSizeName"),"");
+        if (color.isBlank() || size.isBlank()) {
+            return lookupName(cache,"set:"+specId,
+                "SELECT left(color_name || ' / ' || size_name,200) FROM rd_style_set_spec WHERE id=?",specId);
+        }
+        String label=color+" / "+size;
+        return label.codePointCount(0,label.length())<=200 ? label : label.substring(0,label.offsetByCodePoints(0,200));
     }
 
     /** 从缓存或数据库解析只读名称快照，缓存键按业务 ID 隔离。 / Resolve a display snapshot through an ID-keyed cache to avoid repeated reference queries. */

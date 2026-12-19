@@ -1,6 +1,6 @@
 /*
  * 文件用途：为织云 ERP 的客户订单接口提供服务端 HTTP 接口。
- * 文件版本：1.0.0
+ * 文件版本：1.0.1
  * 功能目的：为织云 ERP 的客户订单接口提供服务端 HTTP 接口。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：校验参数和权限范围后调用服务/持久层，并通过项目统一响应返回。
@@ -9,16 +9,21 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：Codex（智能体）
+ * 最近修改人员：待确认
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-09
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-历史代码首轮审查，记录首次预算保存前的空快照。
+ * 最近测试时间：2026-12-19
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 定向回归通过。
+ * 测试范围与记录位置：OrderBudgetDemandBasisTest；Docs/项目记录/2026-12-19-投产算料依据.md。
  * 修改标记：ZY-ERP-20261207-订单反审核只检查仍占承接量的生产计划
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
  *   测试人员：本次整理未执行
  *   测试状态：待功能回归；历史测试记录待追溯
  *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
- * 最近测试时间、测试人员及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
+ * 既有生产计划测试记录：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
  * 修改标记：ZY-ERP-20261217-PR1修复，订单品牌来源与历史快照。
  */
 package org.dromara.web.controller;
@@ -676,7 +681,8 @@ public class CustomerOrderController {
         if (!"approved".equals(before.get("status"))) throw new ServiceException("仅已审核订单可在审核后算料");
         if (Boolean.TRUE.equals(before.get("reverseApprovalPending"))) throw new ServiceException("订单反审核审批中，暂不能重新算料");
         if (!Objects.equals(request.revision(),before.get("revision"))) throw new ServiceException("订单版本已变化，请重新加载");
-        boolean hasExisting=before.get("demand") instanceof Collection<?> existing && !existing.isEmpty();
+        Object previousDemand=before.get("demand");
+        boolean hasExisting=previousDemand instanceof Collection<?> existing && !existing.isEmpty();
         if (hasExisting && !Boolean.TRUE.equals(request.recalculate())) throw new ServiceException("该订单已有用料快照，请明确选择重新算料");
         // 只有依赖订单快照的历史需求单需要检查覆盖边界，独立算料的计划保留自身结果。
         var linkedPlans=jdbc.queryForList("""
@@ -691,7 +697,11 @@ public class CustomerOrderController {
         var result=materialCalculation.calculate(storedInput(before),false);
         boolean incomplete=result.isEmpty() || result.stream().anyMatch(item -> item.containsKey("issue") || item.get("gaps") instanceof Collection<?> gaps && !gaps.isEmpty());
         if (incomplete) return R.ok(Map.of("saved",false,"plans",result));
-        if (hasExisting) jdbc.update("INSERT INTO biz_order_demand_history(order_id,order_revision,demand,replaced_by) VALUES(?,?,?::jsonb,?)",id,before.get("revision"),JsonUtils.toJsonString(before.get("demand")),LoginHelper.getUserId());
+        // 首次保存也保留替换前的空快照。预算历史和订单修订在同一事务提交，供投产区分预算保存与订单变更。
+        jdbc.update("""
+            INSERT INTO biz_order_demand_history(order_id,order_revision,demand,replaced_by)
+            VALUES (?,?,?::jsonb,?)
+            """,id,before.get("revision"),JsonUtils.toJsonString(hasExisting?previousDemand:List.of()),LoginHelper.getUserId());
         jdbc.update("UPDATE biz_customer_order SET demand=?::jsonb,revision=revision+1,updated_at=now() WHERE id=?",JsonUtils.toJsonString(result),id);
         demandPlans.synchronizeApprovedOrder(id);
         var after=load(id,false).getData();

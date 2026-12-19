@@ -1,6 +1,6 @@
 /*
- * 文件版本：1.0.0
- * 文件用途：订单及订单口径需求单共用的 BOM 算料。
+ * 文件版本：1.0.1
+ * 文件用途：客户订单与物料需求计划共用的 BOM 算料。
  * 功能目的：从已审核 BOM 和订单规格生成用量、供料及采购单位参考。
  * 设计思路：只计算并返回快照，订单与需求计划各自决定是否保存及执行审批。
  * 实现方法：只计算并返回快照，订单与需求计划各自决定是否保存及执行审批。
@@ -9,14 +9,14 @@
  * 初始开发人员：待追溯
  * 初始开发时间：待追溯
  * 当前责任人：待确认
- * 最近修改人员：JY（Codex 辅助）
- * 最近修改时间：2026-12-17
- * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
- * 最近测试时间：2026-12-17
+ * 最近修改人员：待确认
+ * AI辅助工具：Codex（智能体）
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-投产算料依据，按投产快照的 BOM 版本展开。
+ * 最近测试时间：2026-12-19
  * 测试人员：待确认（Codex 辅助）
- * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
- * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
- * 既有文件头记录（仅供追溯）
+ * 测试状态：隔离 PostgreSQL 定向回归。
+ * 测试范围与记录位置：Docs/项目记录/2026-12-19-投产算料依据.md
  */
 /*
  * 文件用途：订单及订单口径需求单共用的 BOM 算料。
@@ -62,11 +62,12 @@ public class OrderMaterialCalculation {
 
     /** 复用已审核 BOM 的规格匹配与库存单位换算，并记录每行计划来源。 */
     public List<Map<String,Object>> calculate(Input input,boolean complete) {
-        return calculate(input,complete,null);
+        return calculate(input,complete,null,null);
     }
 
-    /** 同一订单行可分多批投产，共用 BOM 规则但按每次承接的数量保存来源。 */
-    public List<Map<String,Object>> calculate(Input input,boolean complete,Map<SourceLine,List<DemandQuantity>> quantities) {
+    /** 按各批承接数量展开。投产快照已指定版本时，每个参与算料的款式必须有对应的已发布版本。 */
+    public List<Map<String,Object>> calculate(Input input,boolean complete,Map<SourceLine,List<DemandQuantity>> quantities,
+                                              Map<Long,Long> outputBomVersions) {
         var result = new ArrayList<Map<String,Object>>();
         var purchaseUnits = new HashMap<String,List<Map<String,Object>>>();
         var releasedVersions = new HashMap<Long,Optional<Long>>();
@@ -76,9 +77,12 @@ public class OrderMaterialCalculation {
                 :quantities.getOrDefault(new SourceLine(po.number(),Objects.toString(line.key(),"")),List.of());
             if (scopes.isEmpty()) continue;
             matchedScopes+=scopes.size();
-            // 同款不同 PO 或颜色复用已查到的审核版本，仍按各自规格数量展开。
-            var version = releasedVersions.computeIfAbsent(line.styleId(), boms::latestReleasedBom);
+            // 同款不同 PO 或颜色共享版本。已有投产依据的款式缺项时阻断，防止同一需求混入新版本。
+            var version = outputBomVersions==null ? releasedVersions.computeIfAbsent(line.styleId(), boms::latestReleasedBom)
+                : Optional.ofNullable(outputBomVersions.get(line.styleId()));
             if (version.isEmpty()) {
+                if (outputBomVersions!=null)
+                    throw new ServiceException("PO "+po.number()+" 的款式 "+line.styleId()+" 缺少投产 BOM 版本，请从投产计划重新带出用料并保存");
                 if (complete) throw new ServiceException("PO "+po.number()+" 有款式缺少已审核 BOM");
                 result.add(Map.of("po",po.number(),"lineKey",line.key(),"issue","缺少已审核 BOM"));
                 continue;
