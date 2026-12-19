@@ -1,4 +1,4 @@
-# 文件版本：1.0.0
+# 文件版本：1.2.0
 # 文件用途：枚举待审 Git 变更及关注点
 # 功能目的：枚举待审 Git 变更及关注点
 # 设计思路：以 NUL 分隔路径，分别打印暂存、工作区、新增或提交范围
@@ -9,15 +9,15 @@
 # 初始开发时间：待追溯
 # 当前责任人：待确认
 # 最近修改人员：JY（Codex 辅助）
-# 最近修改时间：2026-12-17
-# 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
-# 最近测试时间：2026-12-17
+# 最近修改时间：2026-12-19
+# 修改标记：ZY-ERP-20261219-提交与PR检查，固定审查版本和复测证据
+# 最近测试时间：2026-12-19
 # 测试人员：待确认（Codex 辅助）
 # 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
-# 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+# 测试范围与记录位置：`Docs/项目记录/2026-12-19-提交与PR检查.md`
 """织云审查范围清单。只读 Git 路径，区分提交、暂存、未暂存及新增文件。
-版本 1.0.0 | JY · Codex 辅助 | 2026-12-16 | ZY-ERP-20261216-开发技能
-依赖 Git。测试记录见 Docs/项目记录/2026-12-16-智能体协作优化.md。
+版本 1.2.0 | Codex 辅助 | 2026-12-19
+依赖 Git。测试记录见 Docs/项目记录/2026-12-19-提交与PR检查.md。
 """
 import argparse
 import os
@@ -51,15 +51,25 @@ def concerns(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base', help='只列出指定基线与 HEAD 分叉后的提交')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--base', help='与待审版本比较的基线')
+    modes.add_argument('--staged', action='store_true', help='只列出本次提交的暂存文件')
+    parser.add_argument('--head', help='指定待审提交，配合 --base 使用')
     parser.add_argument('paths', nargs='*', help='相对仓库根目录的文件或目录')
     args = parser.parse_args()
     os.chdir(os.fsdecode(git('rev-parse', '--show-toplevel')).rstrip('\n'))
     diff = ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z']
+    if args.head and not args.base:
+        parser.error('--head 必须与 --base 一起使用')
     if args.base:
         # 限定到提交快照，不混入未提交文件，也不拉取远端。
         base = git('rev-parse', '--verify', '--end-of-options', args.base + '^{commit}').decode().strip()
-        groups = {'已提交': [*diff, base + '...HEAD']}
+        head = git('rev-parse', '--verify', '--end-of-options', (args.head or 'HEAD') + '^{commit}').decode().strip()
+        ancestor = git('merge-base', base, head).decode().strip()
+        print('共同祖先', ancestor, '待审提交', head)
+        groups = {'已提交': [*diff, ancestor, head]}
+    elif args.staged:
+        groups = {'暂存': [*diff, '--cached']}
     else:
         groups = {'暂存': [*diff, '--cached'], '工作区': diff,
                   '未跟踪': ['ls-files', '--others', '--exclude-standard', '-z']}
