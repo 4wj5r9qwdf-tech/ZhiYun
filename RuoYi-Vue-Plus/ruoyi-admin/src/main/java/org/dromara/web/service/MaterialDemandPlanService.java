@@ -1,6 +1,6 @@
 /*
  * 文件用途：按已审核客户订单和有效 BOM 编制可调整、可审批的物料需求，并保留来源修订。
- * 文件版本：1.0.4
+ * 文件版本：1.0.5
  * 功能目的：按已审核客户订单和有效 BOM 编制可调整、可审批的物料需求，并保留来源修订。
  * 设计思路：用来源订单修订号、计划修订号、数据库锁和状态机保护人工调整与审批回调，防止旧数据静默覆盖。
  * 实现方法：订单审核幂等建单。需求单可独立算料，历史草稿仍可同步订单预算；审批回调只更新对应提交版本。
@@ -9,22 +9,22 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：待确认
- * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-19
- * 修改标记：ZY-ERP-20261219-投产算料依据，需求沿用已保存的 BOM 版本并修正套装规格名称查询。
  * 本次测试记录：2026-12-19，人员待确认（Codex 辅助），参见 Docs/项目记录/2026-12-19-投产算料依据.md。
- * 修改标记：ZY-ERP-20261212-复用需求单的整单分类授权
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
  *   测试人员：本次整理未执行
  *   测试状态：相关定向测试及开发环境流程验证通过，验收见生产计划任务文档。
  *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
- * 最近测试时间：2026-12-11
- * 测试人员：Codex
- * 测试状态：开发库验证首次改量保存、调整历史回读、过期试算及错误行号整体回滚
- * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261117-物料需求计划.md
- * 修改标记：ZY-ERP-20261217-PR1修复，提审与通过复核投产来源。
+ * 最近修改人员：待确认
+ * AI辅助工具：Codex（智能体）
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-套装历史配套，正式需求沿用来源订单快照和投产采用的 BOM 版本。
+ * 修改标记：ZY-ERP-20261219-审批实例与套装历史配套，订单预算同步保留独立需求备注，覆盖投产引用删除保护回归。
+ * 联合测试记录：Docs/项目记录/2026-12-19-审批实例与套装历史配套.md
+ * 最近测试时间：2026-12-19
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
+ * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
  */
 package org.dromara.web.service;
 
@@ -149,7 +149,7 @@ public class MaterialDemandPlanService {
         if (Boolean.TRUE.equals(adjusted)) throw new ServiceException("需求计划已有人工作量调整；请先取消旧计划，再重新算料并生成新计划，避免覆盖调整记录");
 
         var document = snapshot(order);
-        preserveLegacyPurchase(JsonUtils.parseMap(plan.get("currentDocument").toString()),document);
+        preservePlanDocumentFields(JsonUtils.parseMap(plan.get("currentDocument").toString()),document);
         var source = demands(order.get("demand"));
         String calculationStatus = calculationStatus(source);
         String calculationMessage = calculationMessage(source);
@@ -192,18 +192,14 @@ public class MaterialDemandPlanService {
         // 订单口径取下单数量，投产口径取已确认的实际色码、PO 批次及加放后的净投产量。
         var output=outputPlanId==null?null:outputSource(outputPlanId,orderId,true);
         var document=snapshot(source);
-        var items=calculateItems(source,document,output);
+        var items=calculateItems(document,output);
         if (calculationBasis!=null) {
             // 试算行号只有在整份有序明细一致时才可用于定位正式行。校验失败会回滚本次建单。
             applyInventoryPrecision(items);
             assertCalculationBasis(calculationBasis,calculationBasis(source,outputPlanId,output,items));
         }
         document.put("calculationSource","plan");
-        if (before.get("document") instanceof Map<?,?> previous) {
-            preserveLegacyPurchase(previous,document);
-            // 重算只替换来源快照，需求单自身备注不能被订单抬头覆盖。
-            if (previous.containsKey("demandRemark")) document.put("demandRemark",previous.get("demandRemark"));
-        }
+        if (before.get("document") instanceof Map<?,?> previous) preservePlanDocumentFields(previous,document);
         if(output!=null) {
             retainOutputPos(document,output);
             document.put("outputRevision",output.get("revision"));
@@ -219,7 +215,7 @@ public class MaterialDemandPlanService {
         if (!"approved".equals(source.get("status"))) throw new ServiceException("仅已审核客户订单可以计算需求");
         assertOrderNotReversing(orderId);
         var output=outputPlanId==null?null:outputSource(outputPlanId,orderId,true);
-        var items=calculateItems(source,snapshot(source),output);
+        var items=calculateItems(snapshot(source),output);
         applyInventoryPrecision(items);
         String basis=calculationBasis(source,outputPlanId,output,items);
         for (var item:items) {
@@ -255,10 +251,10 @@ public class MaterialDemandPlanService {
     }
 
     /** 预览和正式算料共用来源数量、BOM 就绪校验和用料明细生成。 */
-    private List<Map<String,Object>> calculateItems(Map<String,Object> source,Map<String,Object> document,Map<String,Object> output) {
-        var input=JsonUtils.parseObject(source.get("document").toString(),org.dromara.web.controller.CustomerOrderController.Input.class);
-        var calculated=output==null ? materialCalculation.calculate(input,false)
-            : materialCalculation.calculate(input,false,outputQuantities(output),outputBomVersions(output));
+    private List<Map<String,Object>> calculateItems(Map<String,Object> document,Map<String,Object> output) {
+        // 使用和需求行来源一致的订单快照，保留套装原色码和每套子款件数。
+        var calculated=output==null ? materialCalculation.calculate(document,false)
+            : materialCalculation.calculate(document,false,outputQuantities(output),outputBomVersions(output));
         // 试算返回来源行键；用订单快照中的款式名称补充缺项，不依赖款式管理权限。
         calculated=describeMissingBoms(calculated,document);
         if (!"ready".equals(calculationStatus(calculated))) throw new ServiceException(calculationMessage(calculated));
@@ -820,9 +816,10 @@ public class MaterialDemandPlanService {
         return value;
     }
 
-    // 旧单据可能有采购安排快照，重建需求快照时保留原记录供历史追溯。
-    private void preserveLegacyPurchase(Map<?,?> previous,Map<String,Object> document) {
-        for (String key:List.of("purchasePreparation","purchaseCalculationRevision"))
+    /** 替换订单来源快照时保留需求人员独立填写的备注及旧采购安排。 */
+    private void preservePlanDocumentFields(Map<?,?> previous,Map<String,Object> document) {
+        // 按键是否存在复制，保留已清空的空字符串。订单抬头备注仍随来源快照刷新。
+        for (String key:List.of("demandRemark","purchasePreparation","purchaseCalculationRevision"))
             if (previous.containsKey(key)) document.put(key,previous.get(key));
     }
 

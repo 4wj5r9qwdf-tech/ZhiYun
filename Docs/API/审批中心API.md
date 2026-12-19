@@ -1,5 +1,5 @@
 <!--
-文件版本：1.0.0
+文件版本：1.0.1
 文件用途：定义审批 REST 和员工 MCP 契约
 功能目的：定义审批 REST 和员工 MCP 契约
 设计思路：按待办、发起、已办与审批绑定记录权限、参数和副作用
@@ -10,12 +10,15 @@
 初始开发时间：待追溯
 当前责任人：待确认
 最近修改人员：JY（Codex 辅助）
-最近修改时间：2026-12-17
+最近修改时间：2026-12-19
 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
-最近测试时间：2026-12-17
+既有测试时间：2026-12-17
 测试人员：待确认（Codex 辅助）
 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+修改标记：ZY-ERP-20261219-审批实例与套装历史配套，通过 zhiyun-review Skill 复审发现并更新业务边界。
+最近测试时间：2026-12-19
+测试范围与记录位置：Docs/项目记录/2026-12-19-审批实例与套装历史配套.md
 -->
 # 审批中心 API 与 MCP 契约
 
@@ -31,11 +34,23 @@
 | 我的已办列表、详情及来源单据 | `approval:finished:list` | 普通员工只能查看本人实际办理的历史任务；业务详情再次检查业务权限和分类范围 |
 | 我发起的列表、进度及来源单据 | `approval:initiated:list` | 只能查询当前登录员工发起的审批；来源业务详情再次检查对应业务权限和分类范围 |
 | 审批对象配置读取 | `approval:binding:list` | 仅返回已接入业务类型、现有绑定和已发布的匹配流程 |
-| 审批对象配置修改 | `approval:binding:edit` | 只允许绑定与业务类型匹配的已发布流程；解除绑定仅支持常规客户订单和物料需求计划 |
+| 审批对象配置修改 | `approval:binding:edit` | 只允许绑定与业务类型匹配的已发布流程；客户订单与物料需求计划均支持解除审核和反审核绑定 |
 
 主键在 MCP JSON 参数中一律用十进制字符串，避免 bigint 被转成浮点数后失真。MCP 每次使用当前员工自己的会话；禁止使用超管 token 代办。
 
 ## REST 接口
+
+### 管理端删除流程实例
+
+以下接口仍要求 `workflow:instance:remove`，并保留原有发起人和管理员校验。
+
+| DELETE 路径 | 目标 |
+|---|---|
+| `/workflow/instance/deleteByBusinessIds/{businessIds}` | 按业务 ID 查找实例 |
+| `/workflow/instance/deleteByInstanceIds/{instanceIds}` | 按实例 ID 删除运行记录 |
+| `/workflow/instance/deleteHisByInstanceIds/{instanceIds}` | 按实例 ID 删除历史记录 |
+
+只要批次中有实例已关联业务审批，整批拒绝。普通审批、反审核、运行中和已结束的关联均受保护，管理员也适用。拒绝时不发送删除事件、不清理待办、抄送或历史。需要中止审批时按原单状态和权限办理撤回或终止。未关联实例沿用原规则。此限制不自动恢复此前已删除的实例。
 
 ### 我的待办与我的已办
 
@@ -67,7 +82,7 @@
 |---|---|---|
 | `GET /system/approval-bindings` | 返回业务类型、当前绑定和可选已发布流程 | `approval:binding:list` |
 | `PUT /system/approval-bindings/{businessType}` | 设置流程；请求体 `{"flowCode":"order_..."}` | `approval:binding:edit` |
-| `DELETE /system/approval-bindings/{businessType}` | 解除常规业务流程绑定，仅支持 `customer_order`、`material_demand_plan` | `approval:binding:edit` |
+| `DELETE /system/approval-bindings/{businessType}` | 解除下列四种业务类型的流程绑定 | `approval:binding:edit` |
 
 业务类型：`customer_order`、`material_demand_plan`、`customer_order_unapprove`、`material_demand_plan_unapprove`。客户订单及物料需求计划反审核均可解除绑定，未绑定时按反审核权限直接执行。设置绑定只影响之后提交的单据，既有流程实例继续使用原流程定义。可选流程必须已发布、启用且与业务类型前缀匹配。
 
@@ -89,7 +104,7 @@
 | `approval_task_return` | 将当前待办退回到有效节点；超管可处理他人待办 | `approval:waiting:list` 和对应单据审核或反审核权限（非关联业务流程使用 `approval:waiting:handle`） |
 | `approval_binding_list` | 查询审批对象与已发布流程 | `approval:binding:list` |
 | `approval_binding_set` | 设置业务流程绑定 | `approval:binding:edit` |
-| `approval_binding_remove` | 解除支持的常规流程绑定 | `approval:binding:edit` |
+| `approval_binding_remove` | 解除客户订单或物料需求计划的审核或反审核绑定 | `approval:binding:edit` |
 
 ### MCP 参数示例
 
@@ -181,7 +196,7 @@
 | `approval_task_return.opinion` | string；`"请补充交期依据"` | 必填；省略、空串或纯空格拒绝 | `null`/空白拒绝；数组/对象不适用 | trim 后须非空，最长 2000 字符；连同当前节点和目标节点在调用前展示确认 |
 | `approval_binding_set.businessType` | string 枚举；`"customer_order"` | 必填；省略或其他值拒绝 | `null`/空白拒绝；数组/对象不适用 | 仅 `customer_order`、`material_demand_plan`、`customer_order_unapprove`、`material_demand_plan_unapprove`；必须与已发布流程类型匹配 |
 | `approval_binding_set.flowCode` | string；`"order_example"` | 必填；省略、空白或超过 40 字符拒绝 | `null`/空白拒绝；数组/对象不适用 | 从同业务类型 `approval_binding_list.flows[].flowCode` 原样复制；必须已发布、启用且未删除。设置只影响之后提交的单据 |
-| `approval_binding_remove.businessType` | string 枚举；`"customer_order"` | 必填；仅 `customer_order`、`material_demand_plan` 可解绑 | `null`/空白/其他枚举拒绝；数组/对象不适用 | 先从 `approval_binding_list` 核对当前绑定；反审核类型不可解绑。解除只影响之后提交的单据 |
+| `approval_binding_remove.businessType` | string 枚举；`"customer_order"` | 必填；与设置绑定使用相同的四种业务类型 | `null`/空白/其他枚举拒绝；数组/对象不适用 | 先从 `approval_binding_list` 核对当前绑定。解除只影响之后提交的单据 |
 
 所有 `ID` 均为 JSON 字符串；不要将 bigint 转成数字或科学计数法。工具示例必须使用实际查询返回的 ID/节点/流程编码，表内值只示范格式。审批写工具不提供幂等键，连接中断后先重新查询任务或绑定状态，再决定是否重试；重复审批可能因任务已流转而被拒。
 

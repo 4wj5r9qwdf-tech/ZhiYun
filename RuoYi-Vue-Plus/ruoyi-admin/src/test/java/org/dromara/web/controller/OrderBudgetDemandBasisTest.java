@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.0.0
+ * 文件版本：1.0.1
  * 文件用途：验证订单预算与独立需求的投产来源版本
  * 功能目的：允许仅预算保存后的独立需求继续参与投产，拦截真实订单变化和过期提交。
  * 设计思路：在独立初始化的 PostgreSQL 内执行订单、需求和投产控制器及服务。
@@ -10,13 +10,15 @@
  * 初始开发时间：2026-12-19
  * 当前责任人：待确认
  * 最近修改人员：待确认
+ * AI辅助工具：Codex（智能体）
  * 最近修改时间：2026-12-19
- * AI辅助工具：Codex
- * 修改标记：ZY-ERP-20261219-历史代码首轮审查，验证订单预算保存后的投产来源版本。
+ * 修改标记：ZY-ERP-20261219-套装历史配套，切换为接收已保存订单文档的预算算料入口。
+ * 修改标记：ZY-ERP-20261219-审批实例与套装历史配套，订单预算同步保留独立需求备注，覆盖投产引用删除保护回归。
+ * 联合测试记录：Docs/项目记录/2026-12-19-审批实例与套装历史配套.md
  * 最近测试时间：2026-12-19
  * 测试人员：待确认
- * 测试状态：隔离 PostgreSQL 定向回归通过。
- * 测试范围与记录位置：本类；Docs/项目记录/2026-12-19-投产算料依据.md。
+ * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
+ * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
  */
 package org.dromara.web.controller;
 
@@ -135,6 +137,107 @@ class OrderBudgetDemandBasisTest {
         });
     }
 
+    @Test
+    void orderBudgetUpdatesPreserveTheOwnRemarkAndAnExplicitEmptyRemark() {
+        inRollbackTransaction(f -> {
+            f.jdbc.update("""
+                UPDATE biz_customer_order SET document=jsonb_set(document,'{remark}',to_jsonb(?::text)) WHERE id=?
+                """, "【测试】订单原备注", f.orderId);
+            long planId = f.plans.ensureDraftForApprovedOrder(f.orderId);
+            var initial = f.demands.detail(planId).getData();
+            assertEquals("【测试】订单原备注", document(initial).get("remark"));
+            assertFalse(document(initial).containsKey("demandRemark"));
+
+            f.plans.saveRemark(planId, 1, "【测试】需求独立备注");
+            f.saveBudget(1, false);
+            var reopened = f.demands.detail(planId).getData();
+            assertEquals(Long.toString(planId), reopened.get("id"));
+            assertEquals(2, reopened.get("orderRevision"));
+            assertEquals(3, reopened.get("revision"));
+            assertEquals("【测试】需求独立备注", document(reopened).get("demandRemark"));
+            assertEquals("【测试】订单原备注", document(reopened).get("remark"));
+
+            // 空字符串表示经办人明确清空。上游准备新快照后，不能用订单备注填回或丢掉该清空值。
+            f.plans.saveRemark(planId, 3, "");
+            f.jdbc.update("""
+                UPDATE biz_customer_order SET document=jsonb_set(document,'{remark}',to_jsonb(?::text)) WHERE id=?
+                """, "【测试】订单新备注", f.orderId);
+            f.saveBudget(2, true);
+            var cleared = f.demands.detail(planId).getData();
+            assertEquals(Long.toString(planId), cleared.get("id"));
+            assertEquals(3, cleared.get("orderRevision"));
+            assertEquals(5, cleared.get("revision"));
+            assertEquals("", document(cleared).get("demandRemark"));
+            assertEquals("【测试】订单新备注", document(cleared).get("remark"));
+        });
+    }
+
+    @Test
+    void savedOutputBasisBlocksDemandDeletionUntilProductionIsCancelled() {
+        inRollbackTransaction(f -> {
+            var reference = f.approvedDemand();
+            long outputId = f.outputId(reference);
+            long planId = Long.parseLong(reference.id());
+            int cancelledRevision = f.cancelDemand(reference);
+            assertEquals(reference.id(), f.outputBasis(outputId));
+            assertNull(f.scheduledDemand(outputId));
+
+            f.assertDemandRemovalBlocked(planId, cancelledRevision);
+            var cancelled = f.production.cancel(outputId, new ProductionPlanController.Action(1, "【测试】释放投产")).getData();
+            assertEquals("cancelled", cancelled.get("status"));
+            assertEquals(reference.id(), f.outputBasis(outputId));
+            f.assertDemandRemoved(planId, cancelledRevision);
+        });
+    }
+
+    @Test
+    void schedulingSelectionStillBlocksDemandDeletionUntilCleared() {
+        inRollbackTransaction(f -> {
+            var reference = f.approvedDemand();
+            long outputId = f.outputId(null);
+            long planId = Long.parseLong(reference.id());
+            assertEquals(200, f.demands.selectForProduction(outputId,
+                new MaterialDemandPlanController.DemandSelection(1, reference.id())).getCode());
+            assertEquals(planId, f.scheduledDemand(outputId));
+            assertNull(f.outputBasis(outputId));
+            int cancelledRevision = f.cancelDemand(reference);
+
+            f.assertDemandRemovalBlocked(planId, cancelledRevision);
+            assertEquals(200, f.demands.selectForProduction(outputId,
+                new MaterialDemandPlanController.DemandSelection(2, null)).getCode());
+            assertNull(f.scheduledDemand(outputId));
+            f.assertDemandRemoved(planId, cancelledRevision);
+        });
+    }
+
+    @Test
+    void clearingSchedulingSelectionDoesNotReleaseTheSavedOutputBasis() {
+        inRollbackTransaction(f -> {
+            var reference = f.approvedDemand();
+            long outputId = f.outputId(reference);
+            long planId = Long.parseLong(reference.id());
+            assertEquals(200, f.demands.selectForProduction(outputId,
+                new MaterialDemandPlanController.DemandSelection(1, reference.id())).getCode());
+            int cancelledRevision = f.cancelDemand(reference);
+
+            f.assertDemandRemovalBlocked(planId, cancelledRevision);
+            assertEquals(200, f.demands.selectForProduction(outputId,
+                new MaterialDemandPlanController.DemandSelection(2, null)).getCode());
+            assertNull(f.scheduledDemand(outputId));
+            assertEquals(reference.id(), f.outputBasis(outputId));
+            f.assertDemandRemovalBlocked(planId, cancelledRevision);
+
+            // 生产草稿已移出业务列表后，保留的投产快照只供追溯。
+            assertEquals(200, f.production.delete(outputId, 3).getCode());
+            assertEquals(reference.id(), f.outputBasis(outputId));
+            f.assertDemandRemoved(planId, cancelledRevision);
+        });
+    }
+
+    private static Map<?,?> document(Map<String,Object> detail) {
+        return (Map<?,?>)detail.get("document");
+    }
+
     private static ProductionPlanController.OutputInput outputInput(Integer revision, ProductionDemandBasisService.Reference reference) {
         var group = new ProductionPlanController.OutputGroup("QA", null, "2027-01-05",
             List.of(new ProductionPlanController.Quantity(LINE, 30, 0)));
@@ -169,6 +272,49 @@ class OrderBudgetDemandBasisTest {
             return production.createOutput(orderId, outputInput(null, reference)).getData();
         }
 
+        long outputId(ProductionDemandBasisService.Reference reference) {
+            return Long.parseLong(createOutput(reference).get("id").toString());
+        }
+
+        int cancelDemand(ProductionDemandBasisService.Reference reference) {
+            long planId = Long.parseLong(reference.id());
+            var draft = demands.transition(planId, new MaterialDemandPlanController.Action(reference.revision(),
+                "request_unapprove", "【测试】反审核")).getData();
+            assertEquals("draft", draft.get("status"));
+            var cancelled = demands.transition(planId, new MaterialDemandPlanController.Action((Integer) draft.get("revision"),
+                "cancel", "【测试】取消需求")).getData();
+            assertEquals("cancelled", cancelled.get("status"));
+            return (Integer)cancelled.get("revision");
+        }
+
+        String outputBasis(long outputId) {
+            return jdbc.queryForObject("SELECT document #>> '{demandBasis,id}' FROM biz_production_plan WHERE id=?",
+                String.class, outputId);
+        }
+
+        Long scheduledDemand(long outputId) {
+            return jdbc.queryForObject("SELECT selected_demand_id FROM biz_production_plan WHERE id=?", Long.class, outputId);
+        }
+
+        void assertDemandRemovalBlocked(long planId, int revision) {
+            assertTrue(assertThrows(ServiceException.class, () -> demands.delete(planId, revision))
+                .getMessage().contains("引用"));
+            var retained = demands.detail(planId).getData();
+            assertEquals(revision, retained.get("revision"));
+            assertEquals("cancelled", retained.get("status"));
+        }
+
+        void assertDemandRemoved(long planId, int revision) {
+            assertEquals(200, demands.delete(planId, revision).getCode());
+            assertThrows(ServiceException.class, () -> demands.detail(planId));
+            assertEquals(1, jdbc.queryForObject("""
+                SELECT count(*) FROM biz_material_demand_plan
+                WHERE id=? AND revision=? AND status='cancelled' AND deleted_at IS NOT NULL AND deleted_by=?
+                """, Integer.class, planId, revision + 1, userId));
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM biz_material_demand_plan_item WHERE plan_id=?",
+                Integer.class, planId));
+        }
+
         boolean inOutputOptions(ProductionDemandBasisService.Reference reference) {
             var options = demands.outputOptions(reference.planNo(), 1, 10).getData();
             return ((List<?>) options.get("rows")).stream().anyMatch(row -> reference.id().equals(((Map<?, ?>) row).get("id")));
@@ -198,7 +344,7 @@ class OrderBudgetDemandBasisTest {
             + "/" + env.get("DB_NAME"), env.get("DB_USER"), env.get("DB_PASSWORD"));
         var jdbc = new JdbcTemplate(dataSource);
         var calculation = mock(OrderMaterialCalculation.class);
-        when(calculation.calculate(any(CustomerOrderController.Input.class), eq(false)))
+        when(calculation.calculate(anyMap(), eq(false)))
             .thenReturn(List.of(Map.of("poNumber", "QA")));
         var plans = new MaterialDemandPlanService(jdbc, calculation);
         var workflows = mock(BusinessApprovalWorkflowService.class);

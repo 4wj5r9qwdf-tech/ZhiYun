@@ -1,6 +1,6 @@
 /*
  * 文件用途：为织云 ERP 的物料需求计划接口提供服务端 HTTP 接口。
- * 文件版本：1.1.1
+ * 文件版本：1.1.2
  * 功能目的：从客户订单定位现行需求单，提供计划算料、数量调整和审批接口。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：通过统一响应返回计划；事务内复核重新算料前后的物料分类权限。
@@ -12,11 +12,12 @@
  * 最近修改人员：待确认
  * AI辅助工具：Codex（智能体）
  * 最近修改时间：2026-12-19
- * 修改标记：ZY-ERP-20261219-历史代码首轮审查，投产候选复用独立需求来源校验。
+ * 修改标记：ZY-ERP-20261219-审批实例与套装历史配套，需求删除同时保护活动投产编制依据及调度引用。
  * 最近测试时间：2026-12-19
  * 测试人员：待确认
- * 测试状态：隔离 PostgreSQL 定向回归通过。
- * 测试范围与记录位置：OrderBudgetDemandBasisTest、MaterialDemandPlanControllerTest；Docs/项目记录/2026-12-19-投产算料依据.md。
+ * 测试状态：隔离 PostgreSQL 投产与调度引用保护、取消和删除释放回归通过。
+ * 测试范围与记录位置：Docs/项目记录/2026-12-19-审批实例与套装历史配套.md
+ * 修改标记：ZY-ERP-20261219-历史代码首轮审查，投产候选复用独立需求来源校验；旧验证见 Docs/项目记录/2026-12-19-投产算料依据.md。
  * 修改标记：ZY-ERP-20261217-PR1修复，审核前复核投产状态。
  */
 package org.dromara.web.controller;
@@ -154,11 +155,15 @@ public class MaterialDemandPlanController {
         assertCategories(before);
         if (!Objects.equals(revision,before.get("revision"))) throw new ServiceException("计划版本已变化，请刷新后重试");
         if (!"cancelled".equals(before.get("status"))) throw new ServiceException("只有已取消的物料需求计划可以删除");
+        // 活动计划可以在调度台另选需求，也可以直接保存投产编制所用的需求依据。
+        // 两种引用均必须保护；已取消或删除的计划保留快照供回查，已释放业务引用。
         Boolean referenced=jdbc.queryForObject("""
             SELECT EXISTS(SELECT 1 FROM biz_production_plan
-              WHERE selected_demand_id=? AND deleted_at IS NULL AND status<>'cancelled')
-            """,Boolean.class,id);
-        if (Boolean.TRUE.equals(referenced)) throw new ServiceException("此需求计划仍被生产计划引用，请先在生产计划解除引用");
+              WHERE deleted_at IS NULL AND status<>'cancelled'
+                AND (selected_demand_id=? OR document #>> '{demandBasis,id}'=?))
+            """,Boolean.class,id,id.toString());
+        if (Boolean.TRUE.equals(referenced))
+            throw new ServiceException("此需求计划仍被生产计划引用，请先解除调度引用或取消关联的投产计划");
 
         Long actor=LoginHelper.getUserId();
         // 只标记删除人和时间，保留取消状态、单号及用料数据，最后修改信息随修订一起更新。

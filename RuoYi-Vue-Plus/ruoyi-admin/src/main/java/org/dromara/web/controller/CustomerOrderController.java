@@ -1,6 +1,6 @@
 /*
  * 文件用途：为织云 ERP 的客户订单接口提供服务端 HTTP 接口。
- * 文件版本：1.0.1
+ * 文件版本：1.0.2
  * 功能目的：为织云 ERP 的客户订单接口提供服务端 HTTP 接口。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：校验参数和权限范围后调用服务/持久层，并通过项目统一响应返回。
@@ -9,22 +9,21 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：待确认
- * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-19
- * 修改标记：ZY-ERP-20261219-历史代码首轮审查，记录首次预算保存前的空快照。
- * 最近测试时间：2026-12-19
- * 测试人员：待确认
- * 测试状态：隔离 PostgreSQL 定向回归通过。
- * 测试范围与记录位置：OrderBudgetDemandBasisTest；Docs/项目记录/2026-12-19-投产算料依据.md。
- * 修改标记：ZY-ERP-20261207-订单反审核只检查仍占承接量的生产计划
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
  *   测试人员：本次整理未执行
  *   测试状态：待功能回归；历史测试记录待追溯
  *   测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 既有修改标记：ZY-ERP-20261207-订单反审核只检查仍占承接量的生产计划；ZY-ERP-20261217-PR1修复，订单品牌来源与历史快照。
  * 既有生产计划测试记录：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
- * 修改标记：ZY-ERP-20261217-PR1修复，订单品牌来源与历史快照。
+ * 最近修改人员：待确认
+ * AI辅助工具：Codex（智能体）
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-套装历史配套，保留服务端套装配套，验证独立 PO、重命名、草稿保存及预算重算。
+ * 最近测试时间：2026-12-19
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
+ * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
  */
 package org.dromara.web.controller;
 
@@ -558,19 +557,64 @@ public class CustomerOrderController {
 
     private String clean(String value) { return value==null ? "" : value.trim(); }
 
-    /** 校验 PO 去重、规格有效性及交付分配，按 PO 保留款式和套装配套快照。 / Validate PO uniqueness, specifications and delivery allocations while preserving each PO pairing snapshot. */
-    private List<Map<String,Object>> validate(List<Po> pos,Long customer,Long order,boolean submit,Map<String,Object> before) {
-        // 明细主键和款式同时匹配才沿用历史快照，换款或新行重新校验品牌。
-        var oldLines = new HashMap<String,Map<String,Object>>();
-        if (before.get("document") instanceof Map<?,?> oldDocument && oldDocument.get("pos") instanceof List<?> oldPos) {
-            for (Object value : oldPos) {
-                if (!(value instanceof Map<?,?> oldPo) || !(oldPo.get("lines") instanceof List<?> lines)) continue;
-                for (Object row : lines) {
-                    var old = mutableMap(row);
-                    if (old != null && old.get("key") != null) oldLines.put(old.get("key").toString(),old);
-                }
+    /** 同一 PO 的明细键和款式共同识别原行，订单配套另核对套装规格。 */
+    private record OrderLineKey(String key,String styleId) {
+        static OrderLineKey from(Object key,Object styleId) {
+            return new OrderLineKey(Objects.toString(key,""),Objects.toString(styleId,""));
+        }
+    }
+
+    /** 为品牌和套装配套查找保存过的原明细；PO 改名只在旧行与新行能唯一对应时继承。 */
+    private Map<String,Map<OrderLineKey,Map<String,Object>>> matchSavedLines(List<Po> pos,Map<String,Object> before) {
+        var savedByPo = new HashMap<String,Map<OrderLineKey,Map<String,Object>>>();
+        if (!(before.get("document") instanceof Map<?,?> oldDocument) || !(oldDocument.get("pos") instanceof List<?> oldPos)) {
+            return savedByPo;
+        }
+        for (Object value : oldPos) {
+            if (!(value instanceof Map<?,?> oldPo) || !(oldPo.get("lines") instanceof List<?> lines)) continue;
+            String number = clean(Objects.toString(oldPo.get("number"),"")).toLowerCase(Locale.ROOT);
+            var savedLines = savedByPo.computeIfAbsent(number,ignored -> new HashMap<>());
+            for (Object row : lines) {
+                var saved = mutableMap(row);
+                if (saved == null || saved.get("key")==null) continue;
+                savedLines.put(OrderLineKey.from(saved.get("key"),saved.get("styleId")),saved);
             }
         }
+        // 保留名称的 PO 只匹配本 PO 原行。将从本次保存移出的 PO 作为改名候选。
+        var incomingPoNumbers = new HashSet<String>();
+        var occurrences = new HashMap<OrderLineKey,Integer>();
+        for (var po : pos) {
+            String number = clean(po.number()).toLowerCase(Locale.ROOT);
+            incomingPoNumbers.add(number);
+            if (savedByPo.containsKey(number) || po.lines()==null) continue;
+            for (var line : po.lines()) occurrences.merge(OrderLineKey.from(line.key(),line.styleId()),1,Integer::sum);
+        }
+        var removed = new HashMap<OrderLineKey,List<Map<String,Object>>>();
+        savedByPo.forEach((number,lines) -> {
+            if (incomingPoNumbers.contains(number)) return;
+            lines.forEach((key,snapshot) -> removed.computeIfAbsent(key,ignored -> new ArrayList<>()).add(snapshot));
+        });
+        for (var po : pos) {
+            String number = clean(po.number()).toLowerCase(Locale.ROOT);
+            if (savedByPo.containsKey(number) || po.lines()==null) continue;
+            var matches = new HashMap<OrderLineKey,Map<String,Object>>();
+            for (var line : po.lines()) {
+                var key = OrderLineKey.from(line.key(),line.styleId());
+                var candidates = removed.get(key);
+                if (candidates==null) continue;
+                if (candidates.size()!=1 || occurrences.getOrDefault(key,0)!=1) {
+                    throw new ServiceException("PO "+po.number()+" 无法唯一对应原订单明细，请核对 PO 与款式规格");
+                }
+                matches.put(key,candidates.getFirst());
+            }
+            savedByPo.put(number,matches);
+        }
+        return savedByPo;
+    }
+
+    /** 校验 PO 去重、规格有效性及交付分配，按 PO 保留款式和套装配套快照。 / Validate PO uniqueness, specifications and delivery allocations while preserving each PO pairing snapshot. */
+    private List<Map<String,Object>> validate(List<Po> pos,Long customer,Long order,boolean submit,Map<String,Object> before) {
+        var savedByPo = matchSavedLines(pos,before);
         if (submit && pos.isEmpty()) throw new ServiceException("至少需要一个客户 PO");
         var numbers = new HashSet<String>();
         var result = new ArrayList<Map<String,Object>>();
@@ -582,6 +626,7 @@ public class CustomerOrderController {
                 SELECT EXISTS(SELECT 1 FROM biz_customer_order o CROSS JOIN LATERAL jsonb_array_elements(o.document->'pos') p
                   WHERE o.customer_id=? AND o.id<>? AND o.status<>'cancelled' AND lower(p->>'number')=lower(?))
                 """,Boolean.class,customer,order==null?0L:order,no))) throw new ServiceException("客户 PO 已被使用："+no);
+            var savedLines = savedByPo.getOrDefault(no.toLowerCase(Locale.ROOT),Map.of());
             var lines = new ArrayList<Map<String,Object>>();
             var quantities = new HashMap<UUID,Integer>();
             var combinations = new HashSet<List<String>>();
@@ -605,9 +650,8 @@ public class CustomerOrderController {
                 // 数量已校验为正整数、单价最多两位小数，因此乘积可精确落到分；按行固化两位金额供总额汇总。
                 // Integer quantity and a two-decimal price make this product exact to cents; persist the row amount at that scale.
                 snapshot.put("processingAmount",line.unitPrice()==null ? null : line.unitPrice().multiply(BigDecimal.valueOf(line.quantity())).setScale(2));
-                var old = oldLines.getOrDefault(line.key().toString(),Map.of());
-                if (!line.styleId().toString().equals(Objects.toString(old.get("styleId"),""))) old = Map.of();
-                // 品牌只能由款式决定，忽略客户端提交的品牌字段。已有明细的快照（包括明确留空）不随档案变更。
+                var old = savedLines.getOrDefault(OrderLineKey.from(line.key(),line.styleId()),Map.of());
+                // 新明细品牌由款式决定；同一 PO 的原行（含唯一对应的改名）保留品牌快照。
                 if (!old.isEmpty() && !old.containsKey("brandId")) {
                     // 品牌接入之前的历史明细保持原始状态，不能把展示参考写成历史快照。
                     snapshot.remove("brandId");
@@ -628,8 +672,21 @@ public class CustomerOrderController {
                     }
                 }
                 snapshot.put("styleName",source.get("internal_code")+" · "+source.get("style_name"));
-                snapshot.put("productionMode",source.get("production_mode"));
-                snapshot.put("configuration",boms.orderSelection(line.styleId(),line.setSpecId(),line.colorId(),line.sizeId()));
+                boolean sameSet = !old.isEmpty() && StyleBomController.isOrderSet(line.setSpecId(),old.get("productionMode"))
+                    && Objects.toString(line.setSpecId(),"").equals(Objects.toString(old.get("setSpecId"),""));
+                if (sameSet) {
+                    // 重存旧草稿保留缺项；正式提交须有完整原配套，选了新规格的行则按当前档案创建快照。
+                    var configuration = old.get("configuration");
+                    boolean available = boms.checkOrderSnapshotAccess(line.styleId(),configuration);
+                    if (submit && (!available || line.setSpecId()==null)) {
+                        throw new ServiceException("PO "+no+" · "+StyleBomController.INCOMPLETE_ORDER_SET);
+                    }
+                    if (old.containsKey("configuration")) snapshot.put("configuration",configuration);
+                    if (old.containsKey("productionMode")) snapshot.put("productionMode",old.get("productionMode"));
+                } else {
+                    snapshot.put("productionMode",source.get("production_mode"));
+                    snapshot.put("configuration",boms.orderSelection(line.styleId(),line.setSpecId(),line.colorId(),line.sizeId()));
+                }
                 lines.add(snapshot);
             }
             var deliveries = po.deliveries()==null ? List.<Delivery>of() : po.deliveries();
@@ -661,6 +718,12 @@ public class CustomerOrderController {
     private Input storedInput(Map<String,Object> row) {
         return JsonUtils.parseObject(JsonUtils.toJsonString(row.get("document")),Input.class);
     }
+    /** 算料需要已经由服务端保存的配套字段，录单请求模型不接收这些字段。 */
+    @SuppressWarnings("unchecked")
+    private Map<String,Object> orderDocument(Map<String,Object> row) {
+        return (Map<String,Object>) row.get("document");
+    }
+
     /** 基于当前订单规格和已审核 BOM 试算用料，不产生库存流水。 / Preview demand from the order and released BOM without posting inventory transactions. */
 
     @GetMapping("/{id}/demand")
@@ -668,7 +731,7 @@ public class CustomerOrderController {
         var row = load(id,false).getData();
         if (!"draft".equals(row.get("status"))) return R.ok(JsonUtils.parseObject(JsonUtils.toJsonString(row.get("demand")),
             new tools.jackson.core.type.TypeReference<List<Map<String,Object>>>() {}));
-        return R.ok(materialCalculation.calculate(storedInput(row),false));
+        return R.ok(materialCalculation.calculate(orderDocument(row),false));
     }
 
     /** 已审核订单可在 BOM 就绪后算料；不完整结果仅预览，不覆盖既有快照。 / Allow recalculation after approval when BOM is ready; incomplete results are previews and never replace saved snapshots. */
@@ -694,7 +757,7 @@ public class CustomerOrderController {
             Boolean adjusted=jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM biz_material_demand_plan_adjustment WHERE plan_id=?)",Boolean.class,plan.get("id"));
             if(Boolean.TRUE.equals(adjusted))throw new ServiceException("需求计划已有人工调整，请先取消旧计划，再重新算料并生成新计划");
         }
-        var result=materialCalculation.calculate(storedInput(before),false);
+        var result=materialCalculation.calculate(orderDocument(before),false);
         boolean incomplete=result.isEmpty() || result.stream().anyMatch(item -> item.containsKey("issue") || item.get("gaps") instanceof Collection<?> gaps && !gaps.isEmpty());
         if (incomplete) return R.ok(Map.of("saved",false,"plans",result));
         // 首次保存也保留替换前的空快照。预算历史和订单修订在同一事务提交，供投产区分预算保存与订单变更。

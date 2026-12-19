@@ -1,22 +1,22 @@
 /*
  * 文件用途：为织云 ERP 的仓库档案接口提供服务端 HTTP 接口。
- * 文件版本：1.0.0
+ * 文件版本：1.0.1
  * 功能目的：为织云 ERP 的仓库档案接口提供服务端 HTTP 接口。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：校验参数和权限范围后调用服务/持久层，并通过项目统一响应返回。
- * 关键约束：接口权限、数据范围、异常和审计须与 API 契约一致。
+ * 关键约束：仓库编辑在同仓库行锁内检查定位层级及有效位置，写入与审计在同一事务内完成。
  * 依赖与引用：Docs/API/API文档.md；Docs/规范/开发规范.md；Docs/项目记录/功能实现状态.md
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY
+ * 最近修改人员：待确认
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-20
- * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
- * 最近测试时间：本次整理未执行功能测试
- * 测试人员：本次整理未执行
- * 测试状态：待功能回归；历史测试记录待追溯
- * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-仓库入库定位并发校验，将同仓库行锁提前至档案校验前。
+ * 最近测试时间：2026-12-19
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 双事务定向回归通过；真实账户操作未验证。
+ * 测试范围与记录位置：仓库定位及货位启停，见 WarehouseInboundLocationLockTest。
  */
 package org.dromara.web.controller;
 
@@ -205,6 +205,14 @@ public class WarehouseController {
     public R<Void> edit(@RequestBody Map<String, Object> body) {
         Long id = longValue(body.get("warehouseId"));
         if (id == null) return R.fail("仓库ID不能为空");
+
+        // 位置新增、修改、停用和删除先锁同一仓库行。等待结束后再检查旧层级和可用位置，
+        // 避免检查通过后等待锁期间，目标层级的最后一个可用位置被停用或删除。
+        var existingCodes = jdbc.queryForList(
+            "SELECT warehouse_code FROM inv_warehouse WHERE warehouse_id=? AND del_flag='0' FOR UPDATE", String.class, id);
+        if (existingCodes.isEmpty()) return R.fail("仓库不存在或已删除");
+        String oldCode = existingCodes.getFirst();
+
         String error = validate(body, id);
         if (error != null) return R.fail(error);
         error = validateReferences(body);
@@ -212,7 +220,6 @@ public class WarehouseController {
         error = validateTags(body.get("tagIds"), id);
         if (error != null) return R.fail(error);
         Map<String, Object> before = snapshot(id);
-        String oldCode = jdbc.queryForObject("SELECT warehouse_code FROM inv_warehouse WHERE warehouse_id=? AND del_flag='0' FOR UPDATE", String.class, id);
         String nextCode = value(body, "warehouseCode");
         if (!oldCode.equals(nextCode) && jdbc.queryForObject("SELECT count(*) FROM inv_warehouse_location WHERE warehouse_id=? AND del_flag='0'", Long.class, id) > 0)
             return R.fail("仓库下已有布局档案，仓库编码不可修改，以免破坏下级层级编码");

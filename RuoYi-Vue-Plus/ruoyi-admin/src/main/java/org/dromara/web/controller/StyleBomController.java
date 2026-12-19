@@ -1,6 +1,6 @@
 /*
  * 文件用途：为织云 ERP 的款式BOM接口提供服务端 HTTP 接口。
- * 文件版本：1.0.0
+ * 文件版本：1.0.1
  * 功能目的：为织云 ERP 的款式BOM接口提供服务端 HTTP 接口。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：校验参数和权限范围后调用服务/持久层，并通过项目统一响应返回。
@@ -9,19 +9,19 @@
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：Codex（智能体）
- * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-07
- * 修改标记：ZY-ERP-20261207-兼容默认分类类型首次配置及全部授权分类
  * 既有测试记录（2026-11-20）：
  *   测试时间：本次整理未执行功能测试
  *   测试人员：Codex（智能体）
  *   测试状态：后端定向测试及打包通过
  *   测试范围与记录位置：Docs/项目记录/测试与验收清单.md
- * 最近测试时间：2026-12-07
- * 测试人员：Codex（智能体）
- * 测试状态：后端编译及目标单测通过；本轮未执行 BOM 接口业务验收
- * 测试范围与记录位置：Maven Surefire 报告；精度审查见 Docs/功能任务/ZY-ERP-20261121-注释与数值精度审查.md
+ * 最近修改人员：待确认
+ * AI辅助工具：Codex（智能体）
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-套装历史配套，按订单快照展开历史色码和每套子款数量，复核历史款式及 BOM 分类权限。
+ * 最近测试时间：2026-12-19
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
+ * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
  */
 package org.dromara.web.controller;
 
@@ -53,6 +53,8 @@ import java.util.*;
 public class StyleBomController {
     private final JdbcTemplate jdbc;
     private final CategoryAccessService categories;
+
+    public static final String INCOMPLETE_ORDER_SET = "历史套装配套快照不完整，请核对来源订单";
 
     private static final List<String> USAGE_TYPES = List.of("面布","里布","衬布","网眼","辅料","标识","包装","其他");
 
@@ -413,7 +415,7 @@ public class StyleBomController {
                                         @RequestParam(required=false) Long setSpecId,
                                         @RequestParam(required=false) Long colorId,
                                         @RequestParam(required=false) Long sizeId) {
-        if (count<1 || count>10000000) throw new ServiceException("试算数量须在 1 至 1000 万之间");
+        checkPreviewCount(count);
         var row = version(id);
         Long styleId = Long.valueOf(row.get("styleId").toString());
         var parts = parts(styleId);
@@ -422,6 +424,38 @@ public class StyleBomController {
         boolean set = !"single".equals(style(styleId).get("productionMode"));
         var selections = set ? setSelection(styleId,setSpecId,parts) : List.of(new Selection(styleId,colorId,sizeId,1));
         if (!set && !concretePair(styleId,colorId,sizeId)) throw new ServiceException("请选择款式有效颜色和尺码");
+        return R.ok(calculatePreview(rules,count,set,selections));
+    }
+
+    /** 老订单可仅有套装规格 ID；单款也会保存 configuration，判断时只看规格 ID 和生产方式。 */
+    public static boolean isOrderSet(Long setSpecId,Object productionMode) {
+        return setSpecId!=null || "combined".equals(productionMode) || "separate".equals(productionMode);
+    }
+
+    /** 套装算料只使用服务端订单快照。历史缺失项随预览返回，正式需求与提交仍按缺项规则拦截。 */
+    public Map<String,Object> previewFromOrderSetSnapshot(Long bomId,Long styleId,int count,Object configuration) {
+        var selections = readOrderSetSnapshot(styleId,configuration);
+        if (selections.isEmpty()) {
+            return Map.of("details",List.of(),"totals",List.of(),"gaps",List.of(INCOMPLETE_ORDER_SET));
+        }
+        checkPreviewCount(count);
+        var row = version(bomId);
+        // 检查版本归属和发布状态，防止投产锁定版本失效或恰好在查询后被停用。
+        if (!Objects.equals(row.get("styleId"),styleId.toString()) || !"released".equals(row.get("status"))) {
+            throw new ServiceException("款式 BOM 版本已变化，请重新试算");
+        }
+        checkOrderStyleScope(styleId,selections);
+        var rules = readRules(row);
+        checkStoredScope(rules);
+        return calculatePreview(rules,count,true,selections);
+    }
+
+    private void checkPreviewCount(int count) {
+        if (count<1 || count>10000000) throw new ServiceException("试算数量须在 1 至 1000 万之间");
+    }
+
+    /** 展开已选规格的每件用料；整套共用料每套只计一次。 */
+    private Map<String,Object> calculatePreview(List<SavedRule> rules,int count,boolean set,List<Selection> selections) {
         var details = new ArrayList<Map<String,Object>>();
         var totals = new LinkedHashMap<List<String>,Map<String,Object>>();
         var gaps = new ArrayList<String>();
@@ -434,7 +468,7 @@ public class StyleBomController {
             appendDemand(matched,factor,style(selection.childId()).get("label").toString(),selection,details,totals);
         }
         if (set) appendDemand(resolve(rules,new Selection(null,null,null,1)),BigDecimal.valueOf(count),"整套共用",null,details,totals);
-        return R.ok(Map.of("details",details,"totals",totals.values(),"gaps",gaps));
+        return Map.of("details",details,"totals",totals.values(),"gaps",gaps);
     }
 
     /** 提供订单所选规格的快照，套装沿用已配置的配套与每套件数。 / Provide order-selection snapshots; sets use configured child pairings and per-set quantities. */
@@ -443,6 +477,41 @@ public class StyleBomController {
         if (!"single".equals(style(id).get("productionMode"))) return setSelection(id,setSpecId,parts);
         if (setSpecId!=null || !concretePair(id,colorId,sizeId)) throw new ServiceException("请选择款式有效颜色和尺码");
         return List.of(new Selection(id,colorId,sizeId,1));
+    }
+
+    /** 检查历史套装父款、实际参与的子款分类权限；新增成员只影响按当前档案选配的订单。 */
+    public boolean checkOrderSnapshotAccess(Long styleId,Object configuration) {
+        var selections = readOrderSetSnapshot(styleId,configuration);
+        checkOrderStyleScope(styleId,selections);
+        return !selections.isEmpty();
+    }
+
+    private void checkOrderStyleScope(Long styleId,List<Selection> selections) {
+        style(styleId);
+        for (var child : selections) style(child.childId());
+    }
+
+    /** 旧订单主键可能以数字或文本保存；缺少实际色码、重复子款或件数非法时不能生成推定用量。 */
+    private List<Selection> readOrderSetSnapshot(Long styleId,Object configuration) {
+        if (!(configuration instanceof List<?> children)) return List.of();
+        var selections = new ArrayList<Selection>();
+        var childIds = new HashSet<Long>();
+        for (Object value : children) {
+            if (!(value instanceof Map<?,?> child)) return List.of();
+            try {
+                long childId = Long.parseLong(Objects.toString(child.get("childId"),""));
+                long colorId = Long.parseLong(Objects.toString(child.get("colorId"),""));
+                long sizeId = Long.parseLong(Objects.toString(child.get("sizeId"),""));
+                int quantity = Integer.parseInt(Objects.toString(child.get("quantity"),""));
+                if (childId<=0 || styleId.equals(childId) || colorId<=0 || sizeId<=0 || quantity<=0 || !childIds.add(childId)) {
+                    return List.of();
+                }
+                selections.add(new Selection(childId,colorId,sizeId,quantity));
+            } catch (NumberFormatException ex) {
+                return List.of();
+            }
+        }
+        return selections;
     }
 
     private void appendDemand(List<SavedRule> rules,BigDecimal factor,String part,Selection selection,List<Map<String,Object>> details,

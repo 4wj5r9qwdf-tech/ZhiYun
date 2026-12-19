@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.0.1
+ * 文件版本：1.0.2
  * 文件用途：客户订单与物料需求计划共用的 BOM 算料。
  * 功能目的：从已审核 BOM 和订单规格生成用量、供料及采购单位参考。
  * 设计思路：只计算并返回快照，订单与需求计划各自决定是否保存及执行审批。
@@ -12,11 +12,11 @@
  * 最近修改人员：待确认
  * AI辅助工具：Codex（智能体）
  * 最近修改时间：2026-12-19
- * 修改标记：ZY-ERP-20261219-投产算料依据，按投产快照的 BOM 版本展开。
+ * 修改标记：ZY-ERP-20261219-套装历史配套，订单预算和正式需求按 PO 与来源行选择历史配套。
  * 最近测试时间：2026-12-19
- * 测试人员：待确认（Codex 辅助）
- * 测试状态：隔离 PostgreSQL 定向回归。
- * 测试范围与记录位置：Docs/项目记录/2026-12-19-投产算料依据.md
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
+ * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
  */
 /*
  * 文件用途：订单及订单口径需求单共用的 BOM 算料。
@@ -31,6 +31,7 @@ package org.dromara.web.service;
 
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.exception.ServiceException;
+import org.dromara.common.json.utils.JsonUtils;
 import org.dromara.web.controller.CustomerOrderController.Input;
 import org.dromara.web.controller.CustomerOrderController.Line;
 import org.dromara.web.controller.CustomerOrderController.Po;
@@ -61,20 +62,24 @@ public class OrderMaterialCalculation {
     }
 
     /** 复用已审核 BOM 的规格匹配与库存单位换算，并记录每行计划来源。 */
-    public List<Map<String,Object>> calculate(Input input,boolean complete) {
-        return calculate(input,complete,null,null);
+    public List<Map<String,Object>> calculate(Map<String,Object> document,boolean complete) {
+        return calculate(document,complete,null,null);
     }
 
     /** 按各批承接数量展开。投产快照已指定版本时，每个参与算料的款式必须有对应的已发布版本。 */
-    public List<Map<String,Object>> calculate(Input input,boolean complete,Map<SourceLine,List<DemandQuantity>> quantities,
+    public List<Map<String,Object>> calculate(Map<String,Object> document,boolean complete,Map<SourceLine,List<DemandQuantity>> quantities,
                                               Map<Long,Long> outputBomVersions) {
+        // 输入模型只承载规格与数量，套装配套从受信任的订单文档单独索引，录单请求无法注入。
+        var input = JsonUtils.parseObject(JsonUtils.toJsonString(document),Input.class);
+        var savedLines = savedLines(document);
         var result = new ArrayList<Map<String,Object>>();
         var purchaseUnits = new HashMap<String,List<Map<String,Object>>>();
         var releasedVersions = new HashMap<Long,Optional<Long>>();
         int matchedScopes=0;
         for (var po : input.pos()==null?List.<Po>of():input.pos()) for (var line : po.lines()==null?List.<Line>of():po.lines()) {
+            var source = new SourceLine(po.number(),Objects.toString(line.key(),""));
             var scopes=quantities==null?List.of(new DemandQuantity(line.quantity(),null,po.due()))
-                :quantities.getOrDefault(new SourceLine(po.number(),Objects.toString(line.key(),"")),List.of());
+                :quantities.getOrDefault(source,List.of());
             if (scopes.isEmpty()) continue;
             matchedScopes+=scopes.size();
             // 同款不同 PO 或颜色共享版本。已有投产依据的款式缺项时阻断，防止同一需求混入新版本。
@@ -88,8 +93,12 @@ public class OrderMaterialCalculation {
                 continue;
             }
             Long bomId = version.orElseThrow();
+            var savedLine = savedLines.getOrDefault(source,Map.of());
             for (var scope:scopes) {
-                var preview = boms.preview(bomId,scope.quantity(),line.setSpecId(),line.colorId(),line.sizeId()).getData();
+                // 子款色码与件数由历史订单固定，单款仍按订单自身的颜色和尺码匹配。
+                var preview = StyleBomController.isOrderSet(line.setSpecId(),savedLine.get("productionMode"))
+                    ? boms.previewFromOrderSetSnapshot(bomId,line.styleId(),scope.quantity(),savedLine.get("configuration"))
+                    : boms.preview(bomId,scope.quantity(),line.setSpecId(),line.colorId(),line.sizeId()).getData();
                 if (complete && preview.get("gaps") instanceof Collection<?> gaps && !gaps.isEmpty())
                     throw new ServiceException("PO "+po.number()+" 的用料不完整："+gaps);
                 var item = new LinkedHashMap<String,Object>(preview);
@@ -149,6 +158,22 @@ public class OrderMaterialCalculation {
         }
         if (quantities!=null && matchedScopes!=quantities.values().stream().mapToInt(List::size).sum())
             throw new ServiceException("投产范围内的订单规格已变化，请核对来源");
+        return result;
+    }
+
+    /** 配套按来源 PO 和明细键索引，避免同一订单不同 PO 的规格串用。 */
+    private Map<SourceLine,Map<?,?>> savedLines(Map<String,Object> document) {
+        var result = new HashMap<SourceLine,Map<?,?>>();
+        if (document.get("pos") instanceof List<?> pos) {
+            for (Object value : pos) {
+                if (!(value instanceof Map<?,?> po) || !(po.get("lines") instanceof List<?> lines)) continue;
+                for (Object row : lines) {
+                    if (row instanceof Map<?,?> line) {
+                        result.put(new SourceLine(Objects.toString(po.get("number"),""),Objects.toString(line.get("key"),"")),line);
+                    }
+                }
+            }
+        }
         return result;
     }
 }
