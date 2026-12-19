@@ -1,17 +1,21 @@
 """在临时 Git 仓库验证真实推送、整合和基线选择。
 
-文件版本：1.0.0
+文件版本：1.1.0
 文件用途：织云推送与本机分支整合门禁的端到端测试。
 功能目的：验证错误操作不更新引用，正常操作按实际候选通过。
 设计思路：使用本机临时裸远端及独立工作区构造派生、合并和异常历史。
 实现方法：用 Git 的真实钩子入口核对失败原因及本机或远端引用。
 关键约束：不接触业务仓库、真实远端、开发者身份和实际密钥。
-依赖与引用：scripts/delivery_gate.py、.githooks/pre-push、.githooks/reference-transaction
-初始开发人员、当前责任人、最近修改人员：待确认（Codex 辅助）
+依赖与引用：scripts/delivery_gate.py、scripts/internal_docs_gate.py、.githooks/pre-push、.githooks/reference-transaction
+初始开发人员：待确认
+当前责任人：待确认
+最近修改人员：JY
+AI辅助工具：Codex
 初始开发时间、最近修改时间、最近测试时间：2026-12-19
 修改标记：ZY-ERP-20261219-推送与整合检查
-测试人员：Codex 辅助
-测试状态：隔离 Git 仓库验证。
+修改标记：ZY-ERP-20261219-内部资料防误提交
+测试人员：JY（测试责任，Codex 辅助执行）
+测试状态：Codex 执行隔离 Git 仓库与本机裸远端回归，未操作真实远端。
 测试范围与记录位置：scripts/test_delivery_gate.py
 """
 
@@ -29,6 +33,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 POLICY_FILES = (
     'scripts/review_gate.py', 'scripts/quality_gate.py', 'scripts/test_quality_gate.py', 'scripts/delivery_gate.py',
+    'scripts/internal_docs_gate.py',
     '.agents/skills/zhiyun-review/scripts/check_headers.py',
 )
 
@@ -130,6 +135,36 @@ class DeliveryGateTest(unittest.TestCase):
         self.assertIn(self.base, output)
         self.assertEqual(self.remote_ref('refs/heads/accepted'), candidate)
         self.assertEqual(self.git('status', '--porcelain'), before)
+
+    def test_push_rejects_classified_intermediate_commit_with_trusted_scanner(self):
+        self.git('switch', '-c', 'redacted-intermediate')
+        path = 'private-fixture.txt'
+        payload = '合成正文仅供 Git 门禁回归'
+        self.stage(path, '\n'.join(('资料分级' + '：内部', payload)))
+        self.bypass('commit', '-qm', 'classified fixture')
+        self.git('rm', '--', path)
+        self.bypass('commit', '-qm', 'remove classified fixture')
+        # 先提供可信规则。随后修改工作区，验证对历史使用的是可信版本。
+        (self.repo / 'scripts/internal_docs_gate.py').write_text('raise SystemExit(97)\n', encoding='utf-8')
+        result = subprocess.run(('git', 'push', 'origin', 'redacted-intermediate'), cwd=self.repo, env=self.env,
+                                capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('内部资料分级标志', result.stderr)
+        self.assertNotIn(payload, result.stderr)
+        self.assertNotIn(path, result.stderr)
+        self.assertFalse(self.remote_ref('refs/heads/redacted-intermediate'))
+
+    def test_push_first_installation_uses_local_path_rules(self):
+        scanner = 'scripts/internal_docs_gate.py'
+        self.git('rm', '--cached', '--', scanner)
+        self.bypass('commit', '-qm', 'fixture main prior to installing the scanner')
+        self.bypass('push', 'origin', 'main')
+        self.git('config', '--local', '--add', 'zhiyun.internalPath', 'private-fixture.txt')
+        self.git('switch', '-c', 'private-path')
+        self.stage('private-fixture.txt', 'unmarked private path fixture')
+        self.bypass('commit', '-qm', 'private path fixture')
+        self.git('push', 'origin', 'private-path', error='受限路径')
+        self.assertFalse(self.remote_ref('refs/heads/private-path'))
 
     def test_existing_branch_checks_only_new_commits_and_no_other_ref_is_updated_on_failure(self):
         self.git('switch', '-c', 'incremental')

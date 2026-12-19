@@ -1,6 +1,6 @@
 """用临时 Git 仓库验证织云审查证据的正反例。
 
-文件版本：1.1.0
+文件版本：1.1.1
 修改标记：ZY-ERP-20261219-分阶段验证，覆盖推送和合并结果
 文件用途：覆盖风险、证据绑定、Git 钩子、独立备份及 PR 复核。
 功能目的：验证有效证据能够完成提交，缺失、过期、阻断或错绑会被拒绝。
@@ -12,7 +12,8 @@
 初始开发人员：待确认（Codex 辅助）
 初始开发时间：2026-12-19
 当前责任人：待确认
-最近修改人员：待确认（Codex 辅助）
+最近修改人员：JY（Codex 辅助）
+修改标记：ZY-ERP-20261219-内部资料，分级检查器与测试纳入关键门禁
 最近修改时间：2026-12-19
 修改标记：ZY-ERP-20261219-正式提交审查门禁
 最近测试时间：2026-12-19
@@ -53,7 +54,7 @@ class ReviewGateTests(unittest.TestCase):
         self.git('config', 'core.hooksPath', '.githooks')
         shutil.copytree(ROOT / '.githooks', self.repo / '.githooks')
         (self.repo / 'scripts').mkdir()
-        for name in ('quality_gate.py', 'review_gate.py'):
+        for name in ('quality_gate.py', 'review_gate.py', 'internal_docs_gate.py'):
             shutil.copy2(ROOT / 'scripts' / name, self.repo / 'scripts' / name)
         checker = Path('.agents/skills/zhiyun-review/scripts/check_headers.py')
         (self.repo / checker.parent).mkdir(parents=True)
@@ -126,6 +127,14 @@ class ReviewGateTests(unittest.TestCase):
         self.record(dict(evidence, blocking_findings=['pending']), error='未解决的阻断问题')
         self.record(dict(evidence, tests=[]), error='测试命令及结果')
         self.record(dict(evidence, tests=[{'command': 'fixture test', 'result': 'fail'}]), error='测试命令及结果')
+
+    def test_internal_document_guard_and_its_tests_require_critical_review(self):
+        # 两个文件分别验证，避免前一个文件的风险掩盖另一项漏判。
+        for name in ('scripts/internal_docs_gate.py', 'scripts/test_internal_docs_gate.py'):
+            with self.subTest(name=name):
+                self.stage(name, 'fixture')
+                self.assertEqual(self.evidence()['risk'], 'critical')
+                self.git('restore', '--staged', '--', name)
 
     def test_classifies_contract_business_permission_and_critical(self):
         self.stage('Docs/reference.md', 'document')

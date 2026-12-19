@@ -1,17 +1,21 @@
 """复核织云实际待推送及本机快进整合的 Git 对象。
 
-文件版本：1.0.0
+文件版本：1.1.0
 文件用途：从 Git 待更新引用取得候选与基线，联合执行审查和质量门禁。
 功能目的：拦截旧证据、跳过审核的中间提交、本机合并提交和备份外发。
 设计思路：固定对象 ID，以远端真实引用选择比较范围，从受信任的本地策略树加载检查器。
 实现方法：临时裸仓只读访问本地对象，逐提交校验并执行可信版本的快速测试。
 关键约束：不检出候选代码、不操作当前索引或远端引用、不输出远端地址。
-依赖与引用：scripts/review_gate.py、scripts/quality_gate.py、.githooks/pre-push
-初始开发人员、当前责任人、最近修改人员：待确认（Codex 辅助）
+依赖与引用：scripts/review_gate.py、scripts/quality_gate.py、scripts/internal_docs_gate.py、.githooks/pre-push
+初始开发人员：待确认
+当前责任人：待确认
+最近修改人员：JY
+AI辅助工具：Codex
 初始开发时间、最近修改时间、最近测试时间：2026-12-19
 修改标记：ZY-ERP-20261219-推送与整合检查
-测试人员：Codex 辅助
-测试状态：隔离 Git 仓库验证。
+修改标记：ZY-ERP-20261219-内部资料防误提交
+测试人员：JY（测试责任，Codex 辅助执行）
+测试状态：Codex 执行隔离 Git 仓库与本机裸远端回归，未操作真实远端。
 测试范围与记录位置：scripts/test_delivery_gate.py
 """
 
@@ -33,9 +37,10 @@ TRUSTED_MAIN = 'refs/remotes/origin/main'
 BACKUP_PREFIX = 'refs/zhiyun-backup/'
 PROTECTED = {MAIN, 'refs/heads/dev'}
 OID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+INTERNAL_DOCS_POLICY = 'scripts/internal_docs_gate.py'
 POLICY_FILES = (
     'scripts/review_gate.py', 'scripts/quality_gate.py', 'scripts/test_quality_gate.py',
-    '.agents/skills/zhiyun-review/scripts/check_headers.py',
+    '.agents/skills/zhiyun-review/scripts/check_headers.py', INTERNAL_DOCS_POLICY,
 )
 
 
@@ -163,6 +168,9 @@ def policy_commit(explicit=None):
 
 def read_policy_file(commit, path):
     entry = git('ls-tree', '-z', commit, '--', path).stdout
+    if not entry and path == INTERNAL_DOCS_POLICY:
+        # 首次启用允许使用随本机钩子安装的检查器。基线包含该规则后始终使用可信提交版本。
+        return Path(__file__).with_name('internal_docs_gate.py').read_bytes()
     if not entry.startswith((b'100644 blob ', b'100755 blob ')):
         raise DeliveryError(f'可信规则提交缺少普通文件 {path}')
     return git('cat-file', 'blob', f'{commit}:{path}').stdout
@@ -188,9 +196,16 @@ def verify_in_isolation(ranges, policy_ref=None):
         git('init', '--bare', '--quiet', '--template=', f"--object-format={git_line('rev-parse', '--show-object-format')}",
             str(bare), cwd=root, env=environment)
         (bare / 'objects' / 'info' / 'alternates').write_bytes(os.fsencode(objects) + b'\n')
+        internal_docs = policy_module('internal_docs_gate', root)
+        try:
+            # 本机的路径规则只传给隔离子进程，不写入可信树、命令参数或日志。
+            private_paths = internal_docs.local_paths()
+        except internal_docs.InternalDocsError as error:
+            raise DeliveryError(str(error)) from None
         print(f'使用可信策略 {policy} 核对候选对象。', flush=True)
         result = subprocess.run((sys.executable, '-I', '-B', str(Path(__file__).resolve()), 'verify-objects', str(root)),
-                                input=json.dumps(ranges), text=True, cwd=bare, env=environment, check=False)
+                                input=json.dumps((ranges, private_paths)), text=True, cwd=bare, env=environment,
+                                check=False)
         if result.returncode:
             raise DeliveryError('候选审查、静态检查或快速测试失败')
 
@@ -207,13 +222,21 @@ def verify_objects(folder):
     # 该子进程的 cwd 是临时裸仓。逐提交检查可识别随后删除的敏感内容或短暂出现的坏文件。
     review = policy_module('review_gate', folder)
     quality = policy_module('quality_gate', folder)
+    internal_docs = policy_module('internal_docs_gate', folder)
     commits = set()
-    for head, baseline, extra in json.load(sys.stdin):
+    ranges, private_paths = json.load(sys.stdin)
+    for head, baseline, extra in ranges:
         commits.update(git_line('rev-list', head, '--not', baseline, *((extra,) if extra else ())).splitlines())
     checked_at = review.now_utc()
-    for commit in sorted(commits):
+    candidates = [(commit, review.commit_data(commit)) for commit in sorted(commits)]
+    for commit, data in candidates:
         try:
-            data = review.commit_data(commit)
+            # 所有引用新增对象先查内部分级，再进入会为普通问题报告文件路径的审查。
+            internal_docs.check_commit(commit, data[1], private_paths)
+        except internal_docs.InternalDocsError as error:
+            raise DeliveryError(f'内部资料检查：{error}') from None
+    for commit, data in candidates:
+        try:
             review.verify_commit(commit, data, checked_at=checked_at)
             # 所有待检提交须继承目标历史，根提交不应落在新提交范围。
             if not data[1]:

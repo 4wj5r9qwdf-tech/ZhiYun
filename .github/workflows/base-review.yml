@@ -1,16 +1,20 @@
-# 文件版本：1.0.1
+# 文件版本：1.1.0
 # 文件用途：在受保护主分支独立核对审查证据
 # 功能目的：候选 PR 修改检查工作流时仍使用已合并规则
 # 设计思路：只获取 Git 对象，在无写权限的作业中执行基线检查器
 # 实现方法：独立作业只将检查结论发布至事件指定的候选提交
 # 关键约束：禁止检出候选、运行候选代码或下载候选产物
-# 依赖与引用：scripts/review_gate.py
-# 初始开发人员、当前责任人、最近修改人员：待确认（Codex 辅助）
+# 依赖与引用：scripts/review_gate.py、scripts/internal_docs_gate.py
+# 初始开发人员：待确认
+# 当前责任人：待确认
+# 最近修改人员：JY
+# AI辅助工具：Codex
 # 初始开发时间、最近修改时间、最近测试时间：2026-12-19
 # 修改标记：ZY-ERP-20261219-智能体交付
-# 测试人员：Codex 辅助验证
-# 测试状态：临时裸仓库验证，公开仓库改由 PR quality 触发，远端复验见后续 PR
-# 测试范围与记录位置：scripts/test_review_gate.py
+# 修改标记：ZY-ERP-20261219-内部资料防误提交
+# 测试人员：JY（测试责任，Codex 辅助执行）
+# 测试状态：本地 YAML、命令语法与裸仓对象检查通过，待 GitHub Actions 实跑
+# 测试范围与记录位置：scripts/test_review_gate.py、scripts/test_internal_docs_gate.py
 name: Base review policy
 on:
   workflow_run:
@@ -63,6 +67,9 @@ jobs:
           git init --bare "$RUNNER_TEMP/policy.git"
           cd "$RUNNER_TEMP/policy.git"
           git fetch --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main "refs/pull/$PR_NUMBER/head"
+          # 候选分支可改动检查器，自身内容仍由目标分支已确认的规则核对。
+          git show "$BASE_SHA:scripts/internal_docs_gate.py" > "$RUNNER_TEMP/internal-docs-gate.py"
+          python3 -I -B "$RUNNER_TEMP/internal-docs-gate.py" --base "$BASE_SHA" --head "$HEAD_SHA"
           git show "$BASE_SHA:scripts/review_gate.py" > "$RUNNER_TEMP/gate.py"
           python3 -I -B "$RUNNER_TEMP/gate.py" verify-pr --base "$BASE_SHA" --head "$HEAD_SHA"
   publish:

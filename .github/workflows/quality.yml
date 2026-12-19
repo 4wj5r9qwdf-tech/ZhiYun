@@ -1,22 +1,23 @@
-# 文件版本：1.2.0
+# 文件版本：1.3.0
 # 文件用途：织云 GitHub PR 自动检查及结果汇总。
 # 功能目的：每个 PR 检查提交内容和审查证据，按改动范围执行应用测试和构建。
 # 设计思路：以 PR 提交差异确定范围，以目标分支脚本检查审查证据。
 # 实现方法：并行运行静态检查、独立审查证据和适用构建，汇总所需结果。
 # 关键约束：只授予读取源码权限，不持久化检出凭据，不读取环境密钥或启动业务服务。
-# 依赖与引用：`scripts/quality_gate.py`、`scripts/ci_scope.py`、`scripts/verify-checkout.py`、`scripts/review_gate.py`
+# 依赖与引用：`scripts/quality_gate.py`、`scripts/ci_scope.py`、`scripts/verify-checkout.py`、`scripts/review_gate.py`、`scripts/internal_docs_gate.py`
 # 初始开发人员：待确认
 # 初始开发时间：2026-12-19
 # 当前责任人：待确认
-# 最近修改人员：待确认
+# 最近修改人员：JY
 # 最近修改时间：2026-12-19
 # 修改标记：ZY-ERP-20261219-正式提交审查门禁
 # 最近测试时间：2026-12-19
-# 测试人员：待确认
+# 测试人员：JY（测试责任，Codex 辅助执行）
 # AI辅助工具：Codex
-# 测试状态：本地流程与语法核对，待 GitHub Actions 实跑。
-# 测试范围与记录位置：`scripts/test_review_gate.py`
+# 测试状态：本地 YAML、命令语法与隔离对象核对通过，待 GitHub Actions 实跑。
+# 测试范围与记录位置：`scripts/test_review_gate.py`、`scripts/test_internal_docs_gate.py`
 # 修改标记：ZY-ERP-20261219-分阶段验证，复核实际合并父节点和完整检查用例
+# 修改标记：ZY-ERP-20261219-内部资料防误提交
 name: PR quality
 
 on: pull_request
@@ -55,7 +56,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -67,12 +67,18 @@ jobs:
           # 不接受只检出源分支、旧基线或其他合并结果的绿灯。
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           [[ "$(git show -s --format=%P HEAD)" == "$BASE_SHA $HEAD_SHA" ]]
+      - name: Check internal documents in each candidate commit
+        id: internal_docs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        # 合并提交也在待检查范围，防止后续删除或合并结果掩盖历史引入。
+        run: python3 -I -B scripts/internal_docs_gate.py --base "$BASE_SHA" --head "$GITHUB_SHA"
       - name: Test quality, scope and delivery rules
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Exercise Git pre-commit hook
         run: sh scripts/test_pre_commit.sh
       - name: Check pull request commits
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.internal_docs.outcome == 'success' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

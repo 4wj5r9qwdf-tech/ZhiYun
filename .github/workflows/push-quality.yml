@@ -1,20 +1,25 @@
-# 文件版本：1.0.0
+# 文件版本：1.1.0
 # 文件用途：推送与主线合并后复验
 # 功能目的：独立检测已上传版本和实际入库结果，暴露未建 PR 的失败
 # 设计思路：分支只执行快速验证，主线额外校验两个父提交和已审文件树
 # 实现方法：只读检出事件提交，在临时运行器检查证据、静态规则与 Git 钩子
 # 关键约束：不写状态、不部署、不注入业务凭据，不能取代受保护的 PR
-# 依赖与引用：scripts/review_gate.py、scripts/quality_gate.py
-# 初始开发人员、当前责任人、最近修改人员：待确认（Codex 辅助）
+# 依赖与引用：scripts/review_gate.py、scripts/quality_gate.py、scripts/internal_docs_gate.py
+# 初始开发人员：待确认
+# 当前责任人：待确认
+# 最近修改人员：JY
+# AI辅助工具：Codex
 # 初始开发时间、最近修改时间、最近测试时间：2026-12-19
 # 修改标记：ZY-ERP-20261219-分阶段验证
-# 测试人员：Codex 辅助核对
-# 测试状态：本地合成 Git 对象与工作流检查，远端待验证
-# 测试范围与记录位置：Docs/规范/智能体交付与提交检查.md
+# 修改标记：ZY-ERP-20261219-内部资料防误提交
+# 测试人员：JY（测试责任，Codex 辅助执行）
+# 测试状态：本地 YAML、命令语法与隔离推送检查通过，待 GitHub Actions 实跑
+# 测试范围与记录位置：Docs/规范/智能体交付与提交检查.md、scripts/test_delivery_gate.py
 name: Push verification
 on:
   push:
     branches: ['**']
+    tags: ['**']
 permissions:
   contents: read
 jobs:
@@ -28,7 +33,35 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check internal documents in uploaded commits
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$(git rev-parse "$AFTER^{commit}")" ]]
+          bases=()
+          if [[ ! "$BEFORE" =~ ^0+$ ]]; then
+            bases+=(--base "$BEFORE")
+          fi
+          # 首次推送没有旧目标提交。新分支与标签以主线排除远端已有历史。
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            bases+=(--base refs/remotes/origin/main)
+          fi
+          # 历史标签可能没有检查器，统一取主线版本。仅首次接入允许从候选读取。
+          policy="$RUNNER_TEMP/internal-docs-gate.py"
+          main=$(git rev-parse --verify refs/remotes/origin/main)
+          if git cat-file -e "$main:scripts/internal_docs_gate.py"; then
+            git show "$main:scripts/internal_docs_gate.py" > "$policy"
+          elif [[ "$main" == 23f5fc31c15baacf31360751008f2d4a58070b4e ]]; then
+            git show "HEAD:scripts/internal_docs_gate.py" > "$policy"
+          else
+            exit 1
+          fi
+          python3 -I -B "$policy" "${bases[@]}" --head "$AFTER"
       - name: Check uploaded objects and integration result
+        if: startsWith(github.ref, 'refs/heads/')
         shell: bash
         env:
           BEFORE: ${{ github.event.before }}
@@ -58,6 +91,7 @@ jobs:
             python3 -B scripts/quality_gate.py --base "$(git rev-parse "$commit^")" --head "$commit"
           done
       - name: Smoke test delivery rules
+        if: startsWith(github.ref, 'refs/heads/')
         run: |
           python3 -B -m unittest discover -s scripts -p 'test_*.py'
           sh scripts/test_pre_commit.sh

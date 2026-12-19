@@ -1,16 +1,20 @@
 #!/bin/sh
-# 文件版本：1.1.0
+# 文件版本：1.2.0
 # 文件用途：验证真实 Git 提交能否触发本地检查
 # 功能目的：避免仅单测脚本而遗漏钩子路径、可执行权限和暂存隔离
 # 设计思路：复制本次检出的钩子与依赖，在临时仓库提交正常与异常数据
 # 实现方法：保留原执行权限，用提交结果、拒绝原因和提交树共同断言
 # 关键约束：不操作业务仓库索引，不读取开发人员身份配置
-# 依赖与引用：scripts/quality_gate.py、scripts/review_gate.py、.agents/skills/zhiyun-review/scripts/check_headers.py
-# 初始开发人员、当前责任人、最近修改人员：待确认（Codex 辅助）
+# 依赖与引用：scripts/quality_gate.py、scripts/review_gate.py、scripts/internal_docs_gate.py、.agents/skills/zhiyun-review/scripts/check_headers.py
+# 初始开发人员：待确认
+# 当前责任人：待确认
+# 最近修改人员：JY
+# AI辅助工具：Codex
 # 初始开发时间、最近修改时间、最近测试时间：2026-12-19
 # 修改标记：ZY-ERP-20261219-正式提交审查门禁
-# 测试人员：Codex 辅助核对
-# 测试状态：见项目记录
+# 修改标记：ZY-ERP-20261219-内部资料防误提交
+# 测试人员：JY（测试责任，Codex 辅助执行）
+# 测试状态：Codex 在隔离仓库执行真实提交和拒绝用例，通过
 # 测试范围与记录位置：scripts/test_pre_commit.sh
 set -eu
 # 清除继承的 Git 仓库定位信息，防止从钩子中调用时写入调用方暂存区。
@@ -20,7 +24,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/.agents/skills/zhiyun-review/scripts"
 cp -R .githooks "$tmp/"
-cp scripts/quality_gate.py scripts/review_gate.py "$tmp/scripts/"
+cp scripts/quality_gate.py scripts/review_gate.py scripts/internal_docs_gate.py "$tmp/scripts/"
 cp .agents/skills/zhiyun-review/scripts/check_headers.py "$tmp/.agents/skills/zhiyun-review/scripts/"
 cd "$tmp"
 git init -q
@@ -65,5 +69,13 @@ printf 'placeholder\n' > .env
 git add -f .env
 if git commit -qm rejected >log 2>&1; then exit 1; fi
 grep -q '敏感文件' log
+test "$(git rev-list --count HEAD)" = 2
+# 独立检查先于既有质量门禁，并且不会在拒绝日志输出合成正文。
+git restore --staged .env
+printf '%s%s\n%s\n' '资料分级' '：内部' '仅本地的合成资料正文' > '合成 资料.txt'
+git add -- '合成 资料.txt'
+if git commit -qm rejected >log 2>&1; then exit 1; fi
+grep -q '内部资料分级标志' log
+if grep -q '仅本地的合成资料正文' log; then exit 1; fi
 test "$(git rev-list --count HEAD)" = 2
 echo '隔离提交测试通过'
