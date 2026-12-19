@@ -1,6 +1,6 @@
 """检查织云正式提交的独立审查证据。
 
-文件版本：1.0.1
+文件版本：1.1.0
 文件用途：暂存风险分级、审查证据登记、Git 钩子及 PR 复核。
 功能目的：使每次正式提交对应实际审阅、已测且无阻断问题的候选树。
 设计思路：本机以 HEAD 和暂存树定位证据，PR 以提交父节点和树重算。
@@ -14,10 +14,11 @@
 最近修改人员：待确认（Codex 辅助）
 最近修改时间：2026-12-19
 修改标记：ZY-ERP-20261219-正式提交审查门禁
+修改标记：ZY-ERP-20261219-推送与整合检查，引用事务拦截本机新合并提交。
 最近测试时间：2026-12-19
 测试人员：Codex 辅助
 测试状态：隔离仓库本地验证；GitHub 规则启用待核。
-测试范围与记录位置：scripts/test_review_gate.py
+测试范围与记录位置：scripts/test_review_gate.py、scripts/test_delivery_gate.py
 """
 
 import argparse
@@ -38,6 +39,7 @@ MAX_EVIDENCE_BYTES = 16384
 COMMIT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 CRITICAL_PREFIXES = (
     '.github/', '.githooks/', '.gitmodules', 'scripts/review_gate.py', 'scripts/quality_gate.py',
+    'scripts/delivery_gate.py', 'scripts/test_delivery_gate.py', 'scripts/test_quality_gate.py',
     'scripts/ci_scope.py', '.agents/skills/zhiyun-review/', 'sql/', 'ruoyi-vue-plus/script/sql/',
 )
 HIGH_PREFIXES = ('docs/api/', 'docs/skills/', '.agents/skills/', 'ruoyi-vue-plus/ruoyi-api/')
@@ -311,11 +313,15 @@ def verify_reference():
     # 不同 Git 版本会报告 HEAD、当前分支或两者。符号引用切换不含新提交对象。
     branch = os.fsdecode(git('symbolic-ref', '-q', 'HEAD', allowed=(0, 1)).rstrip(b'\n'))
     current = one_line('rev-parse', '--quiet', '--verify', 'HEAD^{commit}', allowed=(0, 1))
+    merge_state = git_path('MERGE_HEAD').exists()
     for line in sys.stdin:
-        old, new, ref = line.split()
-        if ref not in ('HEAD', branch) or not COMMIT_ID.fullmatch(new) or not int(new, 16):
+        _, new, ref = line.split()
+        if ref not in ('HEAD', branch) or not COMMIT_ID.fullmatch(new) or not int(new, 16) or new == current:
             continue
         data = commit_data(new)
+        # MERGE_HEAD 只约束由当前 HEAD 新生成的合并提交。恢复既有的双亲基线仍由 Git 处理。
+        if merge_state and len(data[1]) > 1 and data[1][0] == current:
+            raise ReviewError('本机禁止生成合并提交，请先准备并核验可快进候选')
         values = list(review_trailers(data[3]))
         if len(values) != 1:
             continue
