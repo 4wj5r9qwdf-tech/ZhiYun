@@ -41,6 +41,7 @@ import api from '../api'
 import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
 import StyleMeasurementEditor from '../components/StyleMeasurementEditor.vue'
+import StyleSkuEditor from '../components/StyleSkuEditor.vue'
 import TagSelect from '../components/TagSelect.vue'
 import StandardPicker from '../components/StandardPicker.vue'
 import { getTagOptions } from '../api/tag'
@@ -54,7 +55,7 @@ type Mode = 'single' | 'combined' | 'separate'
 type Member = { childId?: string; roleName: string; quantity?: number }
 type SpecPair = { colorId: string; sizeId: string }
 type SetSpecItem = { childId: string; colorId?: string; sizeId?: string }
-type SetSpec = { id?: string; draftKey?: string; colorName: string; sizeName: string; remark: string; items: SetSpecItem[] }
+type SetSpec = { id?: string; draftKey?: string; colorName: string; sizeName: string; remark: string; items: SetSpecItem[]; disabled?: boolean }
 type Configuration = { setSpecs: SetSpec[]; members: Member[]; colorIds: string[]; sizeIds: string[]; excludedPairs: SpecPair[]; measurements?: StyleMeasurements }
 type Reference = { value: string; label: string; disabled?: boolean }
 type SpecOptions = { colors: Reference[]; sizes: Reference[]; sizeGroups: (Reference & { sizeIds: string[] })[] }
@@ -108,6 +109,7 @@ const groupedTagFilters = computed(() => {
 const emptyForm = (): Form => ({
   productionMode: 'single', sameHanger: false, attachments: [], members: [], setSpecs: [], colorIds: [], sizeIds: [], excludedPairs: [], measurements: emptyStyleMeasurements(), tagIds: [], styleCode: '', name: '', season: '', description: '', remark: '' })
 const rows = ref<Row[]>([])
+const skuEditorVersion = ref(0)
 const listCovers = ref<Record<string, { ossId: string; url: string }>>({})
 const keyword = ref('')
 const status = ref<string>()
@@ -182,6 +184,7 @@ const original = ref('')
 function formSnapshot() {
   return JSON.stringify(form.value, (key, value) => key === 'thumbnail' ? undefined : value)
 }
+const skuReady = computed(() => formSnapshot() === original.value && !saving.value && !detailLoading.value)
 const preview = ref('')
 const attachmentPreview = ref('')
 const colorPickerOpen = ref(false)
@@ -199,6 +202,14 @@ function applySizeGroup(value: unknown) {
 }
 const chosenLabels = (ids: string[], options: Reference[]) =>
   ids.map(id => options.find(item => item.value === id)?.label || id)
+/** 显示名称便于识别，完整编码保留在提示中。 */
+function specChoiceName(id: string, options: Reference[]) {
+  return (options.find(item => item.value === id)?.label || id).replace(/（[^（）]+）$/, '')
+}
+function colorSwatch(id: string) {
+  const value = colorDetails.value.find(item => item.id === id)?.value
+  return value && /^#[0-9a-f]{6}$/i.test(value) ? value : undefined
+}
 const previewUrls = new Set<string>()
 /** 创建用于图片预览的临时地址并登记以便释放。 / Create a temporary image-preview URL and track it for cleanup. */
 function imageUrl(blob: Blob) { const url = URL.createObjectURL(blob); previewUrls.add(url); return url }
@@ -480,6 +491,7 @@ function openAdd(previous?: Form) {
   if (defaultSchemeId.value && selected?.schemeId !== defaultSchemeId.value) form.value.categoryId = undefined
   formSchemeId.value = defaultSchemeId.value ?? selected?.schemeId
   original.value = formSnapshot()
+  skuEditorVersion.value++
   show.value = true
 }
 
@@ -518,6 +530,8 @@ async function openEdit(row: Row) {
   original.value = formSnapshot()
   void loadAttachmentThumbnails(row.id, form.value.attachments)
   const targetForm = form.value
+  // 关闭弹窗后组件仍挂载，同款重开时重新读取保存后的规格和 SKU。
+  skuEditorVersion.value++
   show.value = true
   if (!row.coverOssId) return true
   try {
@@ -682,6 +696,17 @@ function setAvailable(colorId: string, available: string[]) {
 /** 取得所选尺码组中可用于当前款式的尺码。 / Resolve sizes from the selected size group for the current style. */
 function availableSizes(colorId: string) {
   return form.value.sizeIds.filter(sizeId => !form.value.excludedPairs.some(pair => pair.colorId === colorId && pair.sizeId === sizeId))
+}
+function toggleSpecPair(colorId: string, sizeId: string, included: boolean) {
+  const selected = availableSizes(colorId).filter(value => value !== sizeId)
+  if (included) selected.push(sizeId)
+  setAvailable(colorId, selected)
+}
+
+/** 套装规格保留原配套与编号，启停随款式一起保存。 */
+function toggleSetSpec(id: string, included: boolean) {
+  const spec = form.value.setSpecs.find(item => item.id === id)
+  if (spec) spec.disabled = !included
 }
 
 /** 移除规格时同步清理相关的组合排除项。 / Remove exclusions for a deselected specification. */
@@ -850,7 +875,7 @@ async function save(andAdd = false) {
       attachments: form.value.attachments.map(item => ({ ossId: item.ossId, category: item.category })),
       sameHanger: form.value.productionMode === 'combined' && form.value.sameHanger,
       members: single ? [] : form.value.members,
-      setSpecs: single ? [] : form.value.setSpecs.map(({ id, colorName, sizeName, remark, items }) => ({ id, colorName, sizeName, remark, items })),
+      setSpecs: single ? [] : form.value.setSpecs.map(({ id, colorName, sizeName, remark, items, disabled }) => ({ id, colorName, sizeName, remark, items, disabled })),
     }
     if (single) {
       payload.excludedPairs = form.value.excludedPairs.filter(pair =>
@@ -1099,34 +1124,50 @@ onBeforeUnmount(() => {
       <a-alert v-if="changingStyleKind" class="editor-tip" show-icon type="warning"
         :message="form.productionMode === 'single' ? '保存后将解除原套装的子款关联，子款档案会保留。' : '保存后将清除原单款的颜色尺码和尺寸规格。'" />
       <template v-if="form.productionMode === 'single'">
-        <section id="style-form-spec" class="form-section"><div class="section-heading"><div><strong>可用规格</strong><p>可先保存款式，之后再补充颜色和尺码。</p></div></div>
-        <div class="spec-grid">
-          <a-form-item class="spec-panel" label="可用颜色">
-            <div class="selection-field"><a-button v-if="!compositionRestricted && (!editId || canEdit)" data-form-entry @click="colorPickerOpen = true">选择颜色</a-button><span v-if="!form.colorIds.length">尚未选择</span><a-tag v-for="id in form.colorIds" :key="id" :closable="!compositionRestricted && (!editId || canEdit)" @close.prevent="removeSpec('color', id)">{{ chosenLabels([id], specOptions.colors)[0] }}</a-tag></div>
-          </a-form-item>
-          <a-form-item class="spec-panel" label="可用尺码">
-            <div class="selection-field">
-              <a-button v-if="!compositionRestricted && (!editId || canEdit)" data-form-entry @click="sizePickerOpen = true">选择尺码</a-button>
-              <a-select v-if="!compositionRestricted && (!editId || canEdit)" :value="undefined" :options="availableSizeGroups" show-search option-filter-prop="label"
-                aria-label="按尺码组带入" placeholder="按尺码组带入" not-found-content="暂无含启用尺码的尺码组"
-                class="size-group-select" @change="applySizeGroup" />
+        <section id="style-form-spec" class="form-section"><div class="section-heading"><div><strong>可用规格</strong><p>选择颜色和尺码，在规格明细启用或停用具体组合。</p></div></div>
+        <div class="spec-choices">
+          <div class="spec-choice-row">
+            <div class="spec-choice-head">
+              <div><strong>颜色</strong><span class="spec-choice-count">{{ form.colorIds.length }} 色</span></div>
+              <a-button v-if="!compositionRestricted && (!editId || canEdit)" size="small" data-form-entry @click="colorPickerOpen = true">选择颜色</a-button>
             </div>
-            <div class="selection-field">
-              <span v-if="!form.sizeIds.length">尚未选择</span>
-              <a-tag v-for="id in form.sizeIds" :key="id" :closable="!compositionRestricted && (!editId || canEdit)" @close.prevent="removeSpec('size', id)">{{ chosenLabels([id], specOptions.sizes)[0] }}</a-tag>
+            <div class="spec-choice-values">
+              <span v-if="!form.colorIds.length" class="spec-empty">请选择此款可用颜色</span>
+              <span v-for="id in form.colorIds" :key="id" class="spec-chip spec-color-chip" :title="chosenLabels([id], specOptions.colors)[0]">
+                <span v-if="colorSwatch(id)" class="spec-color-swatch" :style="{ backgroundColor: colorSwatch(id) }" aria-hidden="true"></span>
+                <span>{{ specChoiceName(id, specOptions.colors) }}</span>
+                <button v-if="!compositionRestricted && (!editId || canEdit)" type="button" class="spec-chip-remove"
+                  :aria-label="'移除颜色' + specChoiceName(id, specOptions.colors)" :disabled="saving || detailLoading"
+                  @click="removeSpec('color', id)">×</button>
+              </span>
             </div>
-          </a-form-item>
+          </div>
+          <div class="spec-choice-row">
+            <div class="spec-choice-head">
+              <div><strong>尺码</strong><span class="spec-choice-count">{{ form.sizeIds.length }} 码</span></div>
+              <div v-if="!compositionRestricted && (!editId || canEdit)" class="spec-choice-actions">
+                <a-select :value="undefined" :options="availableSizeGroups" size="small" show-search option-filter-prop="label"
+                  aria-label="按尺码组带入" placeholder="按尺码组带入" not-found-content="暂无含启用尺码的尺码组"
+                  class="size-group-select" @change="applySizeGroup" />
+                <a-button size="small" data-form-entry @click="sizePickerOpen = true">选择尺码</a-button>
+              </div>
+            </div>
+            <div class="spec-choice-values">
+              <span v-if="!form.sizeIds.length" class="spec-empty">请选择此款可用尺码</span>
+              <span v-for="id in form.sizeIds" :key="id" class="spec-chip spec-size-chip" :title="chosenLabels([id], specOptions.sizes)[0]">
+                <span>{{ specChoiceName(id, specOptions.sizes) }}</span>
+                <button v-if="!compositionRestricted && (!editId || canEdit)" type="button" class="spec-chip-remove"
+                  :aria-label="'移除尺码' + specChoiceName(id, specOptions.sizes)" :disabled="saving || detailLoading"
+                  @click="removeSpec('size', id)">×</button>
+              </span>
+            </div>
+          </div>
         </div>
-        <a-collapse v-if="form.colorIds.length && form.sizeIds.length" class="spec-pairs">
-          <a-collapse-panel key="combinations" header="有效颜色尺码组合">
-            <a-typography-paragraph type="secondary">默认每种颜色可用全部已选尺码，取消勾选即可排除不存在的组合。</a-typography-paragraph>
-            <a-form-item v-for="colorId in form.colorIds" :key="colorId" :label="specOptions.colors.find(item => item.value === colorId)?.label">
-              <a-checkbox-group :value="availableSizes(colorId)"
-                :options="specOptions.sizes.filter(item => form.sizeIds.includes(item.value)).map(({ label, value }) => ({ label, value }))"
-                @change="setAvailable(colorId, $event.map(String))" />
-            </a-form-item>
-          </a-collapse-panel>
-        </a-collapse>
+        <StyleSkuEditor v-if="!compositionRestricted" :key="`${editId || 'new'}:${skuEditorVersion}`"
+          :style-id="editId" :is-set="false" :readonly="!!editId && !canEdit" :dirty="!skuReady" :saving-style="saving"
+          :colors="specOptions.colors.filter(item => form.colorIds.includes(item.value))"
+          :sizes="specOptions.sizes.filter(item => form.sizeIds.includes(item.value))"
+          :excluded-pairs="form.excludedPairs" @toggle-pair="toggleSpecPair" />
         </section>
         <section id="style-form-measurements" class="form-section">
           <div class="section-heading"><div><strong>尺寸规格</strong><p>按可用尺码填写标准尺寸。移除尺码后，该尺码的尺寸数据会在保存时一并移除。</p></div></div>
@@ -1209,6 +1250,10 @@ onBeforeUnmount(() => {
               </a-space>
             </a-collapse-panel>
           </a-collapse>
+          <StyleSkuEditor v-if="editId && !compositionRestricted" :key="`${editId}:${skuEditorVersion}`"
+            :style-id="editId" :is-set="true" :readonly="!canEdit" :dirty="!skuReady" :saving-style="saving"
+            :set-specs="form.setSpecs" @toggle-set-spec="toggleSetSpec" />
+          <p v-else-if="!compositionRestricted" class="style-sku-hint">保存套装规格后，可为需要按整套管理库存的配套生成 SKU。</p>
         </section>
       </template>
       <section id="style-form-extra" class="form-section"><div class="section-heading"><div><strong>说明与附件</strong><p>添加当前款式的图片和补充说明。</p></div></div>
@@ -1265,6 +1310,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.style-sku-hint { color:#64748b; font-size:12px; margin:10px 0 0; }
 .style-tree-head { display:flex; align-items:center; justify-content:space-between; padding:12px 14px; border-bottom:1px solid #f0f2f5; }
 .style-tree-tip { padding:10px 14px 4px; color:#86909c; font-size:12px; }
 .style-tree-selector { padding: 4px 12px 8px; }
@@ -1317,10 +1363,20 @@ onBeforeUnmount(() => {
 .kind-copy small { color: #788aa2; font-size: 12px; }
 .kind-check { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border: 1px solid #cfd9e7; border-radius: 50%; color: transparent; }
 .style-kind-options :deep(.ant-radio-button-wrapper-checked) .kind-check { color: #fff; background: #3578e5; border-color: #3578e5; }
-.spec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-.spec-panel { margin: 0; padding: 16px; border: 1px solid #e4eaf3; border-radius: 10px; background: #f8faff; }
-.spec-panel :deep(.ant-form-item-label > label) { font-weight: 600; color: #283a54; }
-.spec-panel .selection-field { align-content: flex-start; }
+.spec-choices { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 10px; }
+.spec-choice-row { min-width: 0; padding: 10px 12px; border: 1px solid #e3eaf4; border-radius: 8px; background: #f8faff; }
+.spec-choice-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 24px; }
+.spec-choice-head strong { color: #263c5c; font-size: 13px; }
+.spec-choice-count { margin-left: 8px; color: #71849c; font-size: 12px; }
+.spec-choice-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.spec-choice-values { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; }
+.spec-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 27px; padding: 2px 8px; color: #293e5a; font-size: 13px; font-weight: 500; background: #fff; border: 1px solid #d8e3f0; border-radius: 5px; }
+.spec-color-swatch { width: 14px; height: 14px; flex: none; border: 1px solid #cbd5e1; border-radius: 50%; }
+.spec-size-chip { min-width: 42px; justify-content: center; }
+.spec-chip-remove { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; margin: 0 -4px 0 0; border: 0; border-radius: 4px; background: transparent; color: #73839a; font-size: 16px; line-height: 1; cursor: pointer; }
+.spec-chip-remove:hover, .spec-chip-remove:focus-visible { background: #eaf1fb; color: #1e5eff; }
+.spec-chip-remove:disabled { cursor: not-allowed; opacity: .5; }
+.spec-empty { color: #7d8da3; font-size: 12px; }
 .style-editor :deep(.ant-form-item-label > label) { font-weight: 500; color: #34445b; }
 .style-editor :deep(.ant-input), .style-editor :deep(.ant-select-selector) { border-radius: 6px !important; }
 
@@ -1351,11 +1407,12 @@ onBeforeUnmount(() => {
 .attachment-item a { overflow-wrap: anywhere; } .attachment-upload { color: #1677ff; cursor: pointer; } .attachment-upload input { display: none; }
 .attachment-empty, .attachment-hint { color: #86909c; font-size: 12px; } .attachment-hint { margin-bottom: 16px; }
 .selection-field { min-height: 36px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; } .selection-field > span { color: #86909c; }
-.size-group-select { width: 160px; max-width: 100%; }
+.size-group-select { width: 132px; max-width: 100%; }
 .attachment-thumbnail { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; cursor: pointer; flex: none; } .preview-image { display: block; max-width: 100%; max-height: 70vh; margin: auto; }
 .cover { cursor: pointer; width: 110px; height: 92px; object-fit: contain; background: #f5f7fa; border-radius: 6px; }
 @media (max-width: 1000px) { .style-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) { .style-editor-layout { grid-template-columns: 1fr; } .style-editor-nav { display: none; } .style-editor-content { padding: 14px; } }
+@media (max-width: 760px) { .spec-choices { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .parent-draft-view { grid-template-columns: 1fr; } .parent-draft-nav { display: none; } .parent-draft-content { padding: 14px; } }
 @media (max-width: 620px) { .style-fields, .spec-grid, .member-row, .style-kind-options { grid-template-columns: 1fr; } }
 </style>

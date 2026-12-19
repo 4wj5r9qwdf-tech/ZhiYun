@@ -17,6 +17,7 @@
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 修改标记：2026-12-18，JY（Codex 辅助），增加自主订单及其反审核的流程绑定。
  */
 package org.dromara.web.controller;
 
@@ -35,7 +36,6 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /** 业务审批对象与已发布 Warm-Flow 流程的绑定；不重复维护流程节点和待办。 / Bind business objects to published Warm-Flow definitions without duplicating workflow nodes or tasks. */
 @RestController
@@ -46,6 +46,7 @@ public class ApprovalBindingController {
     private static final Map<String,String> TYPES=Map.of(
         "customer_order","客户订单", "material_demand_plan","物料需求计划",
         "customer_order_unapprove","客户订单反审核", "material_demand_plan_unapprove","物料需求计划反审核",
+        "self_order","自主订单", "self_order_unapprove","自主订单反审核",
         "production_task","生产任务单");
 
     public record BindingRequest(String flowCode) {}
@@ -56,7 +57,7 @@ public class ApprovalBindingController {
     @Transactional
     @Log(title="解除审批对象流程绑定",businessType=BusinessType.UPDATE,isSaveRequestData=false)
     public R<Void> remove(@PathVariable String businessType) {
-        if (!Set.of("customer_order","material_demand_plan","customer_order_unapprove","material_demand_plan_unapprove").contains(businessType))
+        if (flowPrefix(businessType) == null)
             throw new ServiceException("该审批对象不支持解除绑定");
         jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))",Object.class,"approval-binding:"+businessType);
         List<String> old=jdbc.queryForList("SELECT flow_code FROM sys_approval_binding WHERE business_type=? FOR UPDATE",String.class,businessType);
@@ -78,12 +79,15 @@ public class ApprovalBindingController {
                    CASE
                      WHEN flow_code LIKE 'order\\_unapprove\\_%' ESCAPE '\\' THEN 'customer_order_unapprove'
                      WHEN flow_code LIKE 'mrp\\_unapprove\\_%' ESCAPE '\\' THEN 'material_demand_plan_unapprove'
+                     WHEN flow_code LIKE 'self\\_order\\_unapprove\\_%' ESCAPE '\\' THEN 'self_order_unapprove'
                      WHEN flow_code LIKE 'order\\_%' ESCAPE '\\' THEN 'customer_order'
                      WHEN flow_code LIKE 'mrp\\_%' ESCAPE '\\' THEN 'material_demand_plan'
+                     WHEN flow_code LIKE 'self\\_order\\_%' ESCAPE '\\' THEN 'self_order'
                    END AS "businessType"
             FROM flow_definition
             WHERE is_publish=1 AND activity_status=1 AND del_flag='0'
-              AND (flow_code LIKE 'order\\_%' ESCAPE '\\' OR flow_code LIKE 'mrp\\_%' ESCAPE '\\')
+              AND (flow_code LIKE 'order\\_%' ESCAPE '\\' OR flow_code LIKE 'mrp\\_%' ESCAPE '\\'
+                OR flow_code LIKE 'self\\_order\\_%' ESCAPE '\\')
             ORDER BY flow_name,flow_code
             """);
         return R.ok(Map.of("types",TYPES,"bindings",bindings,"flows",flows));
@@ -98,14 +102,11 @@ public class ApprovalBindingController {
         if (!TYPES.containsKey(businessType)) throw new ServiceException("不支持的审批业务类型");
         String code=Objects.toString(request.flowCode(),"").trim();
         if (code.isEmpty() || code.length()>40) throw new ServiceException("请选择已发布的审批流程");
-        String prefix=switch(businessType){
-            case "customer_order"->"order_";
-            case "material_demand_plan"->"mrp_";
-            case "customer_order_unapprove"->"order_unapprove_";
-            case "material_demand_plan_unapprove"->"mrp_unapprove_";
-            default->throw new ServiceException("该单据暂未接入审批，不能配置流程");
-        };
-        if (!code.startsWith(prefix)) throw new ServiceException("请选择与该业务单据匹配的审批流程");
+        String prefix = flowPrefix(businessType);
+        if (prefix == null) throw new ServiceException("该单据暂未接入审批，不能配置流程");
+        // 普通流程前缀也可能匹配反审核流程，须单独校验反审核前缀以隔离两种业务。
+        if (!code.startsWith(prefix) || (!businessType.endsWith("_unapprove") && code.startsWith(prefix+"unapprove_")))
+            throw new ServiceException("请选择与该业务单据匹配的审批流程");
         var flows=jdbc.queryForList("SELECT flow_name FROM flow_definition WHERE flow_code=? AND is_publish=1 AND activity_status=1 AND del_flag='0' FOR SHARE",String.class,code);
         if (flows.size()!=1) throw new ServiceException("流程未发布、已停用或存在重复，请检查流程定义");
         jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))",Object.class,"approval-binding:"+businessType);
@@ -114,5 +115,18 @@ public class ApprovalBindingController {
         jdbc.update("INSERT INTO sys_approval_binding(business_type,flow_code,update_by,update_time) VALUES(?,?,?,now()) ON CONFLICT (business_type) DO UPDATE SET flow_code=EXCLUDED.flow_code,update_by=EXCLUDED.update_by,update_time=now()",businessType,code,LoginHelper.getUserId());
         BusinessAudit.record("设置审批对象流程",businessType,"审批对象",Map.of("业务类型",TYPES.get(businessType),"流程编码",old.isEmpty()?"未设置":old.getFirst()),Map.of("业务类型",TYPES.get(businessType),"流程编码",code,"流程名称",flows.getFirst()));
         return R.ok();
+    }
+
+    /** 流程创建和绑定校验使用同一组业务前缀。 */
+    static String flowPrefix(String businessType) {
+        return switch (Objects.toString(businessType, "")) {
+            case "customer_order" -> "order_";
+            case "material_demand_plan" -> "mrp_";
+            case "customer_order_unapprove" -> "order_unapprove_";
+            case "material_demand_plan_unapprove" -> "mrp_unapprove_";
+            case "self_order" -> "self_order_";
+            case "self_order_unapprove" -> "self_order_unapprove_";
+            default -> null;
+        };
     }
 }

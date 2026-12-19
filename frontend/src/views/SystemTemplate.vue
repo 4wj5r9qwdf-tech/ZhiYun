@@ -25,7 +25,7 @@
 设计思路：使用虚构的内存数据展示可独立组合的页面标准件；报表示例按需加载。
 实现方法：通过 Vue 响应式状态编排演示列表、筛选、表单、树和示例弹窗。
 关键约束：示例不接入实际业务数据；真实业务仍由服务端执行权限与规则。
-依赖与引用：Docs/规范/前端规范.md；frontend/src/views/SystemTemplateShowcase.vue；frontend/src/components/StandardKeyboardGuide.vue；frontend/src/utils/formKeyboard.ts
+依赖与引用：Docs/规范/前端规范.md；frontend/src/views/SystemTemplateShowcase.vue；frontend/src/views/SystemTemplatePrinting.vue；frontend/src/components/StandardKeyboardGuide.vue；frontend/src/utils/formKeyboard.ts
 初始开发人员：JY（织云项目自研内容）
 初始开发时间：待追溯（不以补录时间代替原始开发时间）
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
@@ -41,6 +41,7 @@ AI辅助工具：Codex（智能体）
 测试范围与记录位置：见 Docs/功能任务/ZY-ERP-20261209-功能模板新增与选择示例完善.md；Docs/功能任务/ZY-ERP-20261209-功能模板样式扩展.md
 最近修改：2026-12-15，Codex，接入公共本机备份与异常恢复。仅记录单据字段，恢复前核验当前来源。
 依赖及测试：frontend/src/composables/useDocumentBackup.ts、frontend/src/components/DocumentRecovery.vue、frontend/src/components/DocumentBackupStatus.vue，见 Docs/功能任务/ZY-ERP-20261215-单据异常恢复.md。
+最近修改：2026-12-16，Codex，增加按需加载的打印示例入口；单据/报表/标签样例不读取业务数据。构建与隔离 Chrome 测试见 Docs/功能任务/ZY-ERP-20261216-打印模块接入.md。
 -->
 <!--
   功能模板（系统模块）—— 织云 ERP 列表页标准件全集展览
@@ -69,7 +70,7 @@ import '../assets/standard-list-fill.css'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch, defineAsyncComponent } from 'vue'
 import dayjs, { type Dayjs } from 'dayjs'
 import { DatePicker } from 'ant-design-vue'
-import { PlusOutlined, SearchOutlined, SettingOutlined, ImportOutlined, ExportOutlined, AppstoreOutlined, BarChartOutlined, CloseOutlined, QuestionCircleOutlined, ApartmentOutlined, ProfileOutlined, LinkOutlined, UnorderedListOutlined, DeleteOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, SearchOutlined, SettingOutlined, ImportOutlined, ExportOutlined, AppstoreOutlined, BarChartOutlined, PrinterOutlined, CloseOutlined, QuestionCircleOutlined, ApartmentOutlined, ProfileOutlined, LinkOutlined, UnorderedListOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import message from 'ant-design-vue/es/message'
 import Modal from 'ant-design-vue/es/modal'
 import StandardPicker from '../components/StandardPicker.vue'
@@ -96,8 +97,11 @@ import { focusFirstFormError, handleFormEntryKey } from '../utils/formKeyboard'
 const showcaseOpen = ref(false)
 // 报表示例及图表库首次打开时加载；关闭即销毁，演示数据不会影响模板列表。
 const reportsOpen = ref(false)
+// 打印设计器按需加载，避免普通列表浏览时载入打印引擎及条码依赖。
+const printDemoOpen = ref(false)
 const keyboardGuideOpen = ref(false)
 const SystemTemplateReports = defineAsyncComponent(() => import('./SystemTemplateReports.vue'))
+const SystemTemplatePrinting = defineAsyncComponent(() => import('./SystemTemplatePrinting.vue'))
 
 // ===== 演示数据（内存生成，不入库） =====
 type DemoNode = { orgId: string; orgName: string; orgCategory: string; children?: DemoNode[] }
@@ -1024,6 +1028,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
       <a-button type="primary" @click="openAdd()"><PlusOutlined />新增</a-button>
       <a-button @click="showcaseOpen = true"><AppstoreOutlined />更多样式示例</a-button>
       <a-button @click="reportsOpen = true"><BarChartOutlined />报表示例</a-button>
+      <a-button @click="printDemoOpen = true"><PrinterOutlined />打印示例</a-button>
       <a-button @click="keyboardGuideOpen = true"><QuestionCircleOutlined />键盘指引</a-button>
       <a-button type="primary" @click="runSearch">查询</a-button>
       <a-button @click="resetFilters">重置</a-button>
@@ -1247,6 +1252,7 @@ watch(demoRows, () => { if(!manualWidths.value) void scheduleAutoFit() }, { deep
     </a-modal>
     <SystemTemplateShowcase v-model:open="showcaseOpen" @open-section-form="openModeTwo" />
     <SystemTemplateReports v-if="reportsOpen" v-model:open="reportsOpen" />
+    <SystemTemplatePrinting v-if="printDemoOpen" v-model:open="printDemoOpen" />
     <a-modal v-model:open="keyboardGuideOpen" title="键盘操作指引" :footer="null" :mask-closable="false"><StandardKeyboardGuide /></a-modal>
     <StandardPicker
       v-model:open="modeTwoPickerOpen"

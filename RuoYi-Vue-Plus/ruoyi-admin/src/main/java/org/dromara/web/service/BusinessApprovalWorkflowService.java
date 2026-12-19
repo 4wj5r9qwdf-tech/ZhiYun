@@ -17,6 +17,7 @@
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 修改标记：2026-12-18，JY（Codex 辅助），接入自主订单审核与反审核，验证见自主订单任务记录。
  */
 package org.dromara.web.service;
 
@@ -42,10 +43,28 @@ import java.util.UUID;
 public class BusinessApprovalWorkflowService {
     private static final Map<String,String> BUSINESS_TYPES = Map.of(
         "customer_order", "客户订单", "material_demand_plan", "物料需求计划",
-        "customer_order_unapprove", "客户订单反审核", "material_demand_plan_unapprove", "物料需求计划反审核");
+        "customer_order_unapprove", "客户订单反审核", "material_demand_plan_unapprove", "物料需求计划反审核",
+        "self_order", "自主订单", "self_order_unapprove", "自主订单反审核");
 
     private final JdbcTemplate jdbc;
     private final ObjectProvider<WorkflowService> workflows;
+
+    /** 读取当前绑定状态，供单据决定显示提审或直接审核。 */
+    public boolean isBound(String businessType) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT EXISTS(SELECT 1 FROM sys_approval_binding WHERE business_type=?)", Boolean.class, businessType));
+    }
+
+    /** 将是否走审批的决定与绑定变更串行化，避免配置生效时仍走直接审核。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockBinding(String businessType) {
+        lockBindingChange(businessType);
+        return isBound(businessType);
+    }
+
+    private void lockBindingChange(String businessType) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, "approval-binding:" + businessType);
+    }
 
     /** 绑定流程时启动 Warm-Flow 并完成申请人节点；未绑定时返回 false，由业务单据按审核权限处理。 / Start Warm-Flow and complete its initiator node when a binding exists; otherwise let the document use its direct-review permission. */
     @Transactional(propagation = Propagation.MANDATORY)
@@ -66,7 +85,7 @@ public class BusinessApprovalWorkflowService {
 
         // 绑定修改和单据提交使用同一事务锁，避免提交瞬间使用未确认的流程配置。
         // Serialize binding changes with submission so a document never starts against an indeterminate workflow.
-        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, "approval-binding:" + businessType);
+        lockBindingChange(businessType);
         List<String> codes = jdbc.queryForList("""
             SELECT flow_code FROM sys_approval_binding
             WHERE business_type=? FOR SHARE

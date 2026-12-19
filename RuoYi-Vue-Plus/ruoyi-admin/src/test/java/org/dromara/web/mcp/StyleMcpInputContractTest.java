@@ -124,6 +124,20 @@ class StyleMcpInputContractTest {
     }
 
     @Test
+    void setSpecificationStatusAcceptsBooleanOnly() {
+        Map<String,Object> specification = new LinkedHashMap<>(Map.of(
+            "colorName","藏蓝","sizeName","M","items",List.of(Map.of("childId","20","colorId","30","sizeId","40"))
+        ));
+        var body = Map.<String,Object>of("styleCode","SET1","name","套装","categoryId","10","productionMode","separate",
+            "setSpecs",List.of(specification));
+        assertDoesNotThrow(()->tools.styleBody(body,true));
+        specification.put("disabled",true);
+        assertDoesNotThrow(()->tools.styleBody(body,true));
+        specification.put("disabled","true");
+        assertThrows(ServiceException.class,()->tools.styleBody(body,true));
+    }
+
+    @Test
     void acceptsMeasurementsAndRejectsInvalidNestedInput() {
         Map<String,Object> body = new LinkedHashMap<>(Map.of("styleCode","ST001","name","测试","categoryId","10001","productionMode","single"));
         var cell = Map.of("sizeId","30001","standard",68.5,"minusTolerance",0);

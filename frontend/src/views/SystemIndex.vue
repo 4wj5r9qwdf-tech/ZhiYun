@@ -13,6 +13,7 @@
 AI辅助工具：Codex（智能体）
 最近修改时间：2026-11-20
 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
+修改标记：ZY-ERP-20261216-正式打印模板，默认 PDF 设计入口排在对照入口前面。
 最近测试时间：本次整理未执行功能测试
 测试人员：本次整理未执行
 测试状态：待功能回归；历史测试记录待追溯
@@ -40,6 +41,7 @@ const cards = computed(() => functionsOf('system').map(f => ({
 const categories = [
   { title: '权限与入口', keys: ['system_role', 'menu-directory', 'clients'] },
   { title: '系统配置', keys: ['company', 'parameters', 'dictionary', 'system_template'] },
+  { title: '打印模板', keys: ['print_pdfme_compare', 'print_hiprint_compare'] },
   { title: '业务基础资料', keys: ['system_unit', 'system_category', 'system_color', 'system_tag', 'system_size', 'system_size_group', 'system_country_region', 'brands'] },
   { title: '文件与存储', keys: ['files', 'storage-config'] },
   { title: '运行监控', keys: ['monitor_online', 'monitor_operlog', 'system_login_logs', 'cache-overview', 'framework_admin_monitor'] },

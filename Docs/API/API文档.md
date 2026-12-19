@@ -31,7 +31,8 @@
 最近修改人员：Codex（智能体）
 AI辅助工具：Codex（智能体）
 既有测试记录（2026-11-24）：代码生成 API 路由和权限静态核对通过；涉及文档的 diff 与本地链接核对通过
-最近修改时间：2026-12-06
+最近修改时间：2026-12-18
+修改标记：ZY-ERP-20261217-自主订单，审核与反审核契约。
 修改标记：ZY-ERP-20261206-国家地区MCP与Skill静态复核；ZY-ERP-20261201-裁剪类型资料Skill及MCP接入
 最近测试时间：2026-12-06
 测试人员：待确认（本轮由AI辅助完成静态核对）
@@ -270,6 +271,8 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 
 品牌字段接入前的订单明细，若款式当前已关联品牌，`GET /order/customer-orders/{id}` 会附加 `currentStyleBrandId` 和 `currentStyleBrandName` 供回显。明细明确留空或已有品牌快照时沿用订单原值。参考字段只在详情中返回，订单存档、列表品牌筛选和统计仍使用订单保存的品牌。
 
+客户订单套装行在各自 PO 内以订单明细键、款式和 `setSpecId` 识别原有规格。保存、提审或草稿直接审核时，可唯一对应原行的套装规格保留服务端已有 `configuration` 子款色码及每套件数快照和原生产方式；继续检查父款、当前子款及快照子款的分类权限。历史配套缺失时提示核对，不以当前档案静默补写。新行或更换规格时重新校验当前套装档案并生成配套。数量和交付分配仍按原明细键校验，客户端不能提交配套覆盖服务器快照。
+
 客户订单价格权限改造（开发中）：`order:customer-order:price:view` 控制价格和金额返回；`order:customer-order:price:edit` 与查看权限共同控制价格填写和修改，仍需单据编辑权限。无查看权限时订单列表、详情、写操作响应及审批详情不返回 `unitPrice` 和 `processingAmount`；无价格编辑资格时按稳定明细键保留旧价、拒绝未经授权变更以及移除已定价规格。订单关键字查询不搜索包含价格的整份 JSON；订单操作日志的详细载荷按价格查看权限控制。价格权限迁移见 `sql/客户订单价格权限_20261201.sql`，角色需由管理员分配；普通员工真实会话及接口旁路验证待完成。
 
 客户订单操作权限分别为 `order:customer-order:list`、`add`、`edit`、`submit`、`review`、`cancel`、`unapprove`，价格权限另行控制。新增权限点由管理员配置，迁移脚本为 `sql/客户订单操作权限拆分_20261202.sql`。配置普通审批流程时使用提审权限提交；未配置流程时审核人员可直接审核草稿。`action=unsubmit` 需要提审权限并清除需求快照。`POST /order/customer-orders/{id}/reverse-approval` 需要反审核权限和原因：配置反审核流程时发起审批，未配置时直接退回草稿并清除需求快照。两种方式均检查版本和未取消的物料需求计划；关联计划必须先处理。其他下游单据接入后仍须补充引用检查。
@@ -359,3 +362,23 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 ### 数字显示精度
 
 登录后通过 `GET /system/config/configKey/system.display.decimals` 读取 JSON 字符串。保存使用 `POST /system/config/display-decimals`，需要 `system:config:edit`，示例请求为 `{"bomUsage":4,"purchasePrice":4,"costPrice":6,"percentage":2}`。四项必填，均为 0～8 的整数。数量优先读取所用单位的显示位数。显示参数供只读展示使用，单据计算及保存使用原始数值。
+
+## 自主订单
+
+路径基址为 `/order/self-orders`。以下接口都需要 `order:self-order:list`，普通员工只读写自己创建的单据，审核人员可跨创建人查看和审核，但不因此取得他人草稿编辑权。超级管理员可在具备相应操作权限时维护全量。
+
+| 方法和相对路径 | 输入与响应 | 附加权限 |
+|---|---|---|
+| GET / | 可传 keyword、status、page、size。返回 rows、total。每行含 lines，与详情共用品牌和补码规则，数量按件、套分别汇总 | — |
+| GET /options | 返回启用公司、可选款式及分类树 `categories`。款式带 `categoryId`，树节点带 `selectable` 区分可选分类和定位用的祖先；选款遵循人员分类授权及款式默认分类类型 | — |
+| GET /styles/{styleId}/specifications | 返回有效规格，字段为 specKey、colorName、sizeName、skuId、skuCode。同时返回款式品牌 brandId、brandName。套装另带 configuration（子款 ID、款号、款名、颜色与尺码 ID 和名称、每套件数），用于录单时按同一子款筛选色码。保存时服务端重新核实新规格，已有行沿用原配套。未编码规格同样可录单，skuId 与 skuCode 为 null | — |
+| GET /{id} | 返回单号、归属公司、目标日期、revision 及 document。明细品牌快照为 brandId、brandName，明确为空时保持空。历史缺字段行可返回只读 currentStyleBrandId、currentStyleBrandName。可匹配档案补码的未编码行另返回 `supplementedSku: { id, code }` | — |
+| POST /demand/preview | 已保存订单传 id、revision。试算未保存的增改时另传 lines，每项为 styleId、specKey、quantity，新增单不传 id。按现行已审核 BOM 及服务端确认的订单规格回传逐规格试算，包括 bomId、bomCode、bomVersion、details、totals、gaps 或 issue；details 含库存单位用量及可用的 purchaseUnits。接口只读 | 使用已保存数量时需能查看该单；提交未保存规格时按订单状态核对新增或编辑权限 |
+| POST / | date、targetDate 为 ISO 日期；companyId 和 lines 必填，lines 每项提交 styleId、specKey、quantity，新规格品牌由服务端读取，已有行保留原快照。已有 SKU 可随行提交 skuId、skuCode 供校验。batch、remark 可选。新增由系统发订单号，编辑传 id 和 revision。兼容旧端仅传 skuId、skuCode、quantity | 新增为 `order:self-order:add`，编辑为 `order:self-order:edit` |
+| GET /approval-state | 返回 approvalConfigured、reverseApprovalConfigured，分别表示审核和反审核流程是否绑定 | 查看权限 |
+| POST /{id}/transition | 传 revision、action。submit 提交审核，unsubmit 撤回，approve 审核通过，return 退回修改时填写 reason。返回最新订单 | submit、unsubmit 用 `order:self-order:submit`，approve、return 用 `order:self-order:review` |
+| POST /{id}/reverse-approval | 传 revision 和非空 reason。未绑定时直接退回草稿，已绑定时创建反审核申请，返回最新订单 | `order:self-order:unapprove` |
+
+状态为 draft（草稿）、submitted（待审核）、approved（已审核）。只有草稿可编辑。未绑定审核流程时可直接审核已保存草稿。绑定后提交进入审批中心，按节点办理，不能从订单直接通过流程。workflowManaged、workflowPending 标识流程接管及待办情况。反审核审批期间保持已审核，reverseApprovalPending 和 reverseApprovalInstanceId 用于提示和查看进度。审批不生成正式物料需求。
+
+主键和 SKU 编码用字符串传输。新明细按款式与规格校验分类权限、规格状态和重复项，保存配套及当时的 SKU，SKU 可空。已有行沿用保存时的快照。详情与保存响应只为原 SKU 为空且有权限查看的完全匹配规格返回 `supplementedSku`。套装须核对发码快照中的子款、颜色、尺码和每套件数；补码字段仅供读取，原 `skuId`、`skuCode` 保留。

@@ -64,10 +64,35 @@ import java.util.Set;
 @RestController
 @RequestMapping("/system/config")
 public class SysConfigController extends BaseController {
+    public static final String STYLE_SKU_CODE_MODE = "rd.style.sku.codeMode";
 
     private final ISysConfigService configService;
     private final SysConfigMapper configMapper;
     private final JdbcTemplate jdbcTemplate;
+
+    /** 独立读取 SKU 参数，避免受框架参数列表分页影响。 */
+    @SaCheckPermission("system:config:list")
+    @GetMapping("/style-sku-code-mode")
+    public R<Map<String,String>> styleSkuCodeMode() {
+        SysConfig config = configMapper.selectOne(new LambdaQueryWrapper<SysConfig>()
+            .eq(SysConfig::getConfigKey, STYLE_SKU_CODE_MODE));
+        if (config == null) return R.fail("未找到成品 SKU 自动编码参数，请先执行数据库迁移");
+        return R.ok(Map.of("mode",Objects.toString(config.getConfigValue(),"")));
+    }
+
+    /** 只更新后续批量发码使用的模式，现有 SKU 保留原码。 */
+    @SaCheckPermission("system:config:edit")
+    @Log(title = "成品 SKU 自动编码", businessType = BusinessType.UPDATE)
+    @PostMapping("/style-sku-code-mode")
+    public R<Void> updateStyleSkuCodeMode(@RequestBody Map<String,String> input) {
+        String mode = Objects.toString(input.get("mode"), "");
+        if (!Set.of("sequence","styleSpec").contains(mode)) return R.fail("成品 SKU 编码模式无效");
+        boolean updated = configMapper.lambdaUpdate().set(SysConfig::getConfigValue, mode)
+            .eq(SysConfig::getConfigKey, STYLE_SKU_CODE_MODE).update();
+        if (!updated) return R.fail("未找到成品 SKU 自动编码参数，请先执行数据库迁移");
+        CacheUtils.evict(CacheNames.SYS_CONFIG, STYLE_SKU_CODE_MODE);
+        return R.ok();
+    }
 
     /**
      * 分页查询参数配置列表。

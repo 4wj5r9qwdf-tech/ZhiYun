@@ -1,10 +1,19 @@
 -- 文件用途：新人从空 PostgreSQL 数据库初始化 ERP。
--- 文件版本：1.0.0
+-- 文件版本：1.0.1
 -- 功能目的：以固定顺序执行框架表、审批表、组织字段迁移和项目主建表。
 -- 设计与实现：使用 psql 相对路径载入脚本，遇错立即中止。
 -- 关键约束：仅用于空开发库。历史业务库按已应用迁移版本升级。
 -- 依赖与引用：sql/主建表.sql、Docs/规范/开发环境与同步流程.md。
--- 初始开发与验证：2026-12-07，Codex（辅助）。
+-- 初始开发人员：待确认（Codex 辅助）
+-- 初始开发时间：2026-12-07
+-- 当前责任人：待确认
+-- 最近修改人员：Codex（整合）
+-- 最近修改时间：2026-12-19
+-- 修改标记：ZY-ERP-20261217-自主订单，检查空库初始化的自主订单和打印模板权限节点。
+-- 最近测试时间：2026-12-19
+-- 测试人员：Codex（整合）
+-- 测试状态：隔离 PostgreSQL 空库初始化执行通过。
+-- 测试范围与记录位置：空库初始化及菜单完整性，见本次整合测试记录。
 
 \set ON_ERROR_STOP on
 SET search_path TO public;
@@ -35,7 +44,10 @@ BEGIN
         'system:person:categoryScope','system:building:list','system:org:list',
         'system:company:list','system:role:list','system:country:remove','inventory:location:import',
         'order:customer-order:price:view','order:customer-order:price:edit',
-        'rd:bom:review'
+        'rd:bom:review','system:print-template:list','system:print-template:add',
+        'system:print-template:edit','system:print-template:remove',
+        'order:self-order:list','order:self-order:add','order:self-order:edit',
+        'order:self-order:submit','order:self-order:review','order:self-order:unapprove'
     ]) AS required(perm)
     WHERE NOT EXISTS (SELECT 1 FROM sys_menu m WHERE m.perms=required.perm AND m.status='0');
     IF missing_perms IS NOT NULL THEN

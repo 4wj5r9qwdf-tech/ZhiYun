@@ -131,7 +131,9 @@ class FlwTaskControllerSecurityTest {
         "customer_order,order:customer-order:review",
         "customer_order_unapprove,order:customer-order:unapprove",
         "material_demand_plan,order:material-demand-plan:review",
-        "material_demand_plan_unapprove,order:material-demand-plan:unapprove"
+        "material_demand_plan_unapprove,order:material-demand-plan:unapprove",
+        "self_order,order:self-order:review",
+        "self_order_unapprove,order:self-order:unapprove"
     })
     void superAdminCanDecideEachSupportedBusinessType(String type, String permission) {
         CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
@@ -199,7 +201,8 @@ class FlwTaskControllerSecurityTest {
     }
     /** 超管退回他人待办仍遵守节点操作配置。 */
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"customer_order","customer_order_unapprove","material_demand_plan","material_demand_plan_unapprove"})
+    @org.junit.jupiter.params.provider.ValueSource(strings={"customer_order","customer_order_unapprove","material_demand_plan","material_demand_plan_unapprove",
+        "self_order","self_order_unapprove"})
     void superAdminCanReturnUnassignedTaskWhenNodeAllows(String type) {
         var request=new org.dromara.workflow.domain.bo.BackProcessBo(); request.setTaskId(1L); request.setNodeCode("apply");
         try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
@@ -229,7 +232,9 @@ class FlwTaskControllerSecurityTest {
         "customer_order,order:customer-order:review",
         "customer_order_unapprove,order:customer-order:unapprove",
         "material_demand_plan,order:material-demand-plan:review",
-        "material_demand_plan_unapprove,order:material-demand-plan:unapprove"
+        "material_demand_plan_unapprove,order:material-demand-plan:unapprove",
+        "self_order,order:self-order:review",
+        "self_order_unapprove,order:self-order:unapprove"
     })
     void assignedTaskUsesExactBusinessPermission(String type, String permission) {
         CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);

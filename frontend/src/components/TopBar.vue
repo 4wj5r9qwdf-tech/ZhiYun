@@ -1,6 +1,6 @@
 <!--
 文件用途：为织云 ERP 页面提供可复用的TopBar展示或交互能力。
-文件版本：1.0.0
+文件版本：1.1.0
 功能目的：为织云 ERP 页面提供可复用的TopBar展示或交互能力。
 设计思路：以属性接收调用页面提供的数据和配置，以事件返回用户操作；组件不决定业务授权。
 实现方法：封装稳定视觉结构与通用交互，由业务页面传入数据并处理事件。
@@ -11,12 +11,11 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-11-20
+最近修改时间：2026-12-18
+修改标记：ZY-ERP-20261217-自主订单，识别自主订单审批抄送并展示快照。
 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
-最近测试时间：本次整理未执行功能测试
-测试人员：本次整理未执行
-测试状态：待功能回归；历史测试记录待追溯
-测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+最近测试时间：2026-12-18；测试人员：待确认；测试状态：构建通过，通知抄送详情待单独实测
+测试范围与记录位置：见自主订单任务记录。
 -->
 <script setup lang="ts">
 /**
@@ -32,6 +31,8 @@ import { BellOutlined, LogoutOutlined, SettingOutlined, LockOutlined, UserOutlin
 import { useTabsStore } from '../store/tabs'
 import api from '../api'
 import { MODULE_FUNCTIONS } from '../config/modules'
+import { approvalBusinessName, documentBusinessType } from '../utils/approvalBusiness'
+import SelfOrderApprovalSummary from './SelfOrderApprovalSummary.vue'
 
 const emit = defineEmits<{ (e: 'search', keyword: string): void }>()
 const router = useRouter()
@@ -316,8 +317,9 @@ async function savePassword() {
         <div class="notice-meta">发布时间：{{ (selectedNotice?.createTime || '').slice(0, 16) || '—' }}</div>
         <div class="notice-content">{{ selectedNotice?.content || '本条通知未附带正文。' }}</div>
       </a-modal>
-      <a-modal :open="!!copiedOrder" title="抄送的客户订单" :width="800" :footer="null" @cancel="copiedOrder=undefined">
-        <a-descriptions v-if="copiedOrder" bordered size="small" :column="2"><a-descriptions-item label="订单编号">{{ copiedOrder.orderNo }}</a-descriptions-item><a-descriptions-item label="客户">{{ copiedOrder.document?.customerName || '—' }}</a-descriptions-item><a-descriptions-item label="公司">{{ copiedOrder.document?.companyName || '—' }}</a-descriptions-item><a-descriptions-item label="订单日期">{{ copiedOrder.document?.date || '—' }}</a-descriptions-item></a-descriptions>
+      <a-modal :open="!!copiedOrder" :title="`抄送的${approvalBusinessName(copiedOrder?.businessType) || '客户订单'}`" :width="800" :footer="null" @cancel="copiedOrder=undefined">
+        <SelfOrderApprovalSummary v-if="documentBusinessType(copiedOrder?.businessType) === 'self_order'" :order="copiedOrder" />
+        <a-descriptions v-else-if="copiedOrder" bordered size="small" :column="2"><a-descriptions-item label="订单编号">{{ copiedOrder.orderNo }}</a-descriptions-item><a-descriptions-item label="客户">{{ copiedOrder.document?.customerName || '—' }}</a-descriptions-item><a-descriptions-item label="公司">{{ copiedOrder.document?.companyName || '—' }}</a-descriptions-item><a-descriptions-item label="订单日期">{{ copiedOrder.document?.date || '—' }}</a-descriptions-item></a-descriptions>
         <h4 style="margin-top:20px">审批记录</h4><a-timeline><a-timeline-item v-for="(item,index) in copiedOrder?.history || []" :key="index"><strong>{{ item.nodeName }}</strong> · {{ item.approver || '系统' }} · {{ item.action === 'PASS' ? '通过' : item.action === 'REJECT' ? '退回' : '记录' }}<div>{{ item.message || '' }}</div><small>{{ item.updateTime || '' }}</small></a-timeline-item></a-timeline>
       </a-modal>
       <!-- 通知铃铛：a-badge 未读角标 + a-dropdown 下拉面板 -->

@@ -73,7 +73,7 @@ public class StyleMcpTools {
     }
     /** 读取款式主档、套装子款及已配置规格。 / Read style data, set members and configured specifications. */
 
-    @McpTool(name = "style_configuration", description = "查询款式颜色、可用尺码、单款尺寸规格及套装子款，受人员分类权限约束，需要 rd:style:list 权限")
+    @McpTool(name = "style_configuration", description = "查询款式规格。单款 excludedPairs 为停用的颜色尺码组合，套装 setSpecs[].disabled 为配套停用状态。规格停用影响新单选款，已发 SKU 和历史订单继续保留。需要 rd:style:list 权限及对应分类范围")
     public R<?> configuration(@McpToolParam(description = "款式ID，十进制字符串") String id) {
         requireList();
         return controller.configuration(McpInputValidator.requirePositiveId(id, "款式ID"));
@@ -95,7 +95,7 @@ public class StyleMcpTools {
     }
     /** 通过 MCP 更新款式并保留审计及关联校验。 / Update a style through MCP with auditing and reference validation. */
 
-    @McpTool(name = "style_update", description = "完整替换款式标量并按提供的关联维护规格；measurements 是单款尺寸表的完整最终对象，省略或null保留；points空数组清空；调用前展示变化和影响并取得本次明确确认；需要 rd:style:list 与 rd:style:edit 权限")
+    @McpTool(name = "style_update", description = "完整替换款式标量并按提供的关联维护规格；单款用 excludedPairs、套装用 setSpecs[].disabled 维护规格启停；measurements 省略或null保留，points空数组清空；调用前展示变化和影响并取得本次明确确认；需要 rd:style:list 与 rd:style:edit 权限")
     public R<?> update(@McpToolParam(description = "款式ID，十进制字符串") String id,
                        @McpToolParam(description = "完整款式资料：必须包含styleCode、name、customerId、categoryId、season、description、coverOssId、remark、productionMode、sameHanger；关联集合可省略表示保留。所有嵌套ID使用十进制字符串，字段表见款式档案API") Map<String, Object> body) {
         requireList();
@@ -306,7 +306,10 @@ public class StyleMcpTools {
         if (!(raw instanceof List<?> specs) || specs.size() > 100) throw new org.dromara.common.core.exception.ServiceException("setSpecs必须是最多100项的数组");
         Set<Long> ids = new HashSet<>();
         for (Object value : specs) {
-            Map<String, Object> spec = object(value, "setSpecs成员", Set.of("id", "colorName", "sizeName", "remark", "items"), Set.of("colorName", "sizeName", "items"));
+            Map<String, Object> spec = object(value, "setSpecs成员", Set.of("id", "colorName", "sizeName", "remark", "items", "disabled"), Set.of("colorName", "sizeName", "items"));
+            if (spec.get("disabled") != null && !(spec.get("disabled") instanceof Boolean)) {
+                throw new org.dromara.common.core.exception.ServiceException("setSpecs.disabled必须是布尔值");
+            }
             validateId(spec, "id", false);
             if (spec.get("id") != null && !ids.add(McpInputValidator.requirePositiveId(spec.get("id"), "setSpecs.id"))) throw new org.dromara.common.core.exception.ServiceException("setSpecs不能重复引用同一规格ID");
             for (String key : Set.of("colorName", "sizeName")) {

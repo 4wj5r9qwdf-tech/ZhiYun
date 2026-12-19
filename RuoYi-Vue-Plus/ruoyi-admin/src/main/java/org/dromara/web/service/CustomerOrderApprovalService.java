@@ -17,6 +17,7 @@
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 修改标记：2026-12-18，JY（Codex 辅助），客户与自主订单共用审核结果回调。
  */
 package org.dromara.web.service;
 
@@ -31,6 +32,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Map;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -47,6 +49,7 @@ public class CustomerOrderApprovalService {
 
     /** 回调仅接受已关联的流程实例，按发起时的单据版本执行状态更新。 / Accept callbacks only for linked instances and apply state changes against the submitted revision. */
     @EventListener
+    @Transactional(rollbackFor = Exception.class)
     public void onProcess(ProcessEvent event) {
         String status = switch (event.getStatus() == null ? "" : event.getStatus()) {
             case "finish" -> "approved";
@@ -54,22 +57,34 @@ public class CustomerOrderApprovalService {
             default -> null;
         };
         if (status == null) return;
+        // 单据和流程状态一起提交。同一实例重复收到结果时，只有首个待办回调推进状态。
         var links = jdbc.queryForList("""
-            SELECT business_id,business_revision FROM sys_approval_business_instance
-            WHERE business_key=? AND instance_id=? AND flow_code=? AND business_type='customer_order' AND state='pending'
+            SELECT business_type,business_id,business_revision FROM sys_approval_business_instance
+            WHERE business_key=? AND instance_id=? AND flow_code=? AND business_type IN ('customer_order','self_order')
+              AND state='pending'
+            FOR UPDATE
             """, event.getBusinessId(), event.getInstanceId(), event.getFlowCode());
         if (links.isEmpty()) return;
         var link = links.getFirst();
-        Object id = link.get("business_id");
-        int changed = jdbc.update("""
-            UPDATE biz_customer_order SET status=?,revision=revision+1,updated_at=now(),
-                document=jsonb_set(document,'{reviewNote}',to_jsonb(?::text),true)
-            WHERE id=? AND revision=? AND status='submitted'
-            """, status, event.getParams() == null ? "" : java.util.Objects.toString(event.getParams().get("message"), ""), id, link.get("business_revision"));
-        if (changed != 1) throw new ServiceException("订单审批版本不一致，请重新加载");
+        Long id = ((Number) link.get("business_id")).longValue();
+        int revision = ((Number) link.get("business_revision")).intValue();
+        String opinion = event.getParams() == null ? "" : Objects.toString(event.getParams().get("message"), "");
+        boolean selfOrder = SelfOrderApprovalService.REVIEW_TYPE.equals(link.get("business_type"));
+        if (selfOrder) {
+            SelfOrderApprovalService.updateStatus(jdbc, id, revision, "submitted", status, opinion);
+        } else {
+            int changed = jdbc.update("""
+                UPDATE biz_customer_order SET status=?,revision=revision+1,updated_at=now(),
+                    document=jsonb_set(document,'{reviewNote}',to_jsonb(?::text),true)
+                WHERE id=? AND revision=? AND status='submitted'
+                """, status, opinion, id, revision);
+            if (changed != 1) throw new ServiceException("订单审批版本不一致，请重新加载");
+        }
         String state = "approved".equals(status) ? "approved" : "back".equals(event.getStatus()) ? "rejected" : "cancelled";
         jdbc.update("UPDATE sys_approval_business_instance SET state=?,update_time=now() WHERE business_key=?", state, event.getBusinessId());
-        BusinessAudit.record("客户订单审批结果", id, "订单编号", Map.of("状态","submitted"), Map.of("状态",status));
-        if ("approved".equals(status)) demandPlans.ensureDraftForApprovedOrder(Long.valueOf(id.toString()));
+        BusinessAudit.record(selfOrder ? "自主订单审批结果" : "客户订单审批结果", id, "订单编号",
+            Map.of("状态","submitted"), Map.of("状态",status,"审核意见",opinion));
+        // 用料计划只在客户订单审核通过后衔接，自主订单的用料试算仍为只读入口。
+        if (!selfOrder && "approved".equals(status)) demandPlans.ensureDraftForApprovedOrder(id);
     }
 }
