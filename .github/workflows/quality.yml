@@ -1,21 +1,21 @@
-# 文件版本：1.0.0
+# 文件版本：1.1.0
 # 文件用途：织云 GitHub PR 自动检查及结果汇总。
-# 功能目的：每个 PR 检查提交内容，按改动范围执行应用测试和构建。
-# 设计思路：以 PR 提交差异确定范围，以 GitHub 合并候选运行构建验证。
-# 实现方法：并行运行静态检查及适用构建，汇总任务校验必需检查的最终状态。
+# 功能目的：每个 PR 检查提交内容和审查证据，按改动范围执行应用测试和构建。
+# 设计思路：以 PR 提交差异确定范围，以目标分支脚本检查审查证据。
+# 实现方法：并行运行静态检查、独立审查证据和适用构建，汇总所需结果。
 # 关键约束：只授予读取源码权限，不持久化检出凭据，不读取环境密钥或启动业务服务。
-# 依赖与引用：`scripts/quality_gate.py`、`scripts/ci_scope.py`、`scripts/verify-checkout.py`
+# 依赖与引用：`scripts/quality_gate.py`、`scripts/ci_scope.py`、`scripts/verify-checkout.py`、`scripts/review_gate.py`
 # 初始开发人员：待确认
 # 初始开发时间：2026-12-19
 # 当前责任人：待确认
 # 最近修改人员：待确认
 # 最近修改时间：2026-12-19
-# 修改标记：ZY-ERP-20261219-提交与PR检查
+# 修改标记：ZY-ERP-20261219-正式提交审查门禁
 # 最近测试时间：2026-12-19
 # 测试人员：待确认
 # AI辅助工具：Codex
-# 测试状态：本地流程与语法核对，GitHub Actions 实跑见项目记录。
-# 测试范围与记录位置：`Docs/项目记录/2026-12-19-提交与PR检查.md`
+# 测试状态：本地流程与语法核对，待 GitHub Actions 实跑。
+# 测试范围与记录位置：`scripts/test_review_gate.py`
 name: PR quality
 
 on: pull_request
@@ -61,6 +61,8 @@ jobs:
           persist-credentials: false
       - name: Test quality gate rules
         run: python3 scripts/test_quality_gate.py
+      - name: Test review evidence gate
+        run: python3 -B scripts/test_review_gate.py
       - name: Exercise Git pre-commit hook
         run: sh scripts/test_pre_commit.sh
       - name: Check pull request commits
@@ -69,6 +71,32 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/quality_gate.py --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  review:
+    name: PR review evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check evidence with base branch rules
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # 正常运行只执行目标分支的检查器。首次启用时锁定唯一已确认的旧基线。
+          policy="$RUNNER_TEMP/zhiyun-review-gate.py"
+          if git cat-file -e "$BASE_SHA:scripts/review_gate.py"; then
+            git show "$BASE_SHA:scripts/review_gate.py" > "$policy"
+          elif [[ "$BASE_SHA" == e42fe82f00f1b5ba10575fb197aa46be558563da ]]; then
+            git show "$HEAD_SHA:scripts/review_gate.py" > "$policy"
+          else
+            echo 'Base branch review policy is unavailable.' >&2
+            exit 1
+          fi
+          python3 -I -B "$policy" verify-pr --base "$BASE_SHA" --head "$HEAD_SHA"
 
   frontend:
     name: Frontend tests and build
@@ -149,7 +177,7 @@ jobs:
 
   required:
     name: Required PR quality
-    needs: [scope, quality, frontend, backend]
+    needs: [scope, quality, review, frontend, backend]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -159,14 +187,15 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
+          REVIEW_RESULT: ${{ needs.review.result }}
           FRONTEND_REQUIRED: ${{ needs.scope.outputs.frontend }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           BACKEND_SCOPE: ${{ needs.scope.outputs.backend }}
           BACKEND_RESULT: ${{ needs.backend.result }}
         run: |
-          printf 'Scope: %s\nStatic checks: %s\nFrontend (%s): %s\nBackend (%s): %s\n' \
-            "$SCOPE_RESULT" "$QUALITY_RESULT" "$FRONTEND_REQUIRED" "$FRONTEND_RESULT" "$BACKEND_SCOPE" "$BACKEND_RESULT"
-          [[ "$SCOPE_RESULT" == success && "$QUALITY_RESULT" == success ]]
+          printf 'Scope: %s\nStatic checks: %s\nReview evidence: %s\nFrontend (%s): %s\nBackend (%s): %s\n' \
+            "$SCOPE_RESULT" "$QUALITY_RESULT" "$REVIEW_RESULT" "$FRONTEND_REQUIRED" "$FRONTEND_RESULT" "$BACKEND_SCOPE" "$BACKEND_RESULT"
+          [[ "$SCOPE_RESULT" == success && "$QUALITY_RESULT" == success && "$REVIEW_RESULT" == success ]]
           case "$FRONTEND_REQUIRED:$FRONTEND_RESULT" in
             true:success|false:skipped) ;;
             *) exit 1 ;;
