@@ -119,7 +119,15 @@ jobs:
           if [[ "$BACKEND_SCOPE" == admin ]]; then
             projects=(-pl ruoyi-admin -am)
           fi
-          ./mvnw -B -ntp "${projects[@]}" -DskipTests=false -Dmaven.test.skip=false clean test
+          # 托管运行器直接使用 Maven Central，避免跨区逐个解析项目的 public 镜像。
+          # 设置仅存在于本次 job，不修改开发机的 Maven 配置。
+          cat > "$RUNNER_TEMP/ci-settings.xml" <<'XML'
+          <settings><mirrors><mirror>
+            <id>ci-central</id><mirrorOf>public</mirrorOf>
+            <url>https://repo.maven.apache.org/maven2</url>
+          </mirror></mirrors></settings>
+          XML
+          ./mvnw -s "$RUNNER_TEMP/ci-settings.xml" -B -ntp "${projects[@]}" -DskipTests=false -Dmaven.test.skip=false clean test
       - name: Verify Surefire ran tests
         working-directory: RuoYi-Vue-Plus
         run: |

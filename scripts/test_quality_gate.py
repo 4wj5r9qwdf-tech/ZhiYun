@@ -109,14 +109,26 @@ class QualityGateTest(unittest.TestCase):
         self.assertIn('冲突.txt:6：新增冲突标记', output)
         self.assertNotIn(opening, output)
 
-    def test_worktree_attributes_cannot_hide_a_staged_credential(self):
+    def test_worktree_attributes_cannot_hide_staged_whitespace_or_credentials(self):
         token = 'gh' + 'p_' + 'Z' * 36
-        self.write('note.txt', f'TOKEN={token}\n')
+        self.write('note.txt', f'TOKEN={token} \n')
         self.git('add', 'note.txt')
         self.write('.gitattributes', '*.txt -diff\n')
         output = self.gate(code=1)
+        self.assertIn('git diff --check', output)
         self.assertIn('note.txt:1：疑似凭据', output)
         self.assertNotIn(token, output)
+
+    def test_commit_whitespace_rules_use_candidate_attributes(self):
+        self.write('.gitattributes', '*.txt diff\n')
+        base = self.commit('共同祖先')
+        self.git('checkout', '-qb', 'feature')
+        self.write('note.txt', '候选包含行尾空格 \n')
+        candidate = self.commit('候选提交')
+        self.git('checkout', '-q', 'main')
+        self.write('.gitattributes', '*.txt -diff\n')
+        output = self.gate('--base', base, '--head', candidate, code=1)
+        self.assertIn('git diff --check', output)
 
     def test_existing_defects_and_plain_rename_do_not_block(self):
         token = 'gh' + 'p_' + 'X' * 36

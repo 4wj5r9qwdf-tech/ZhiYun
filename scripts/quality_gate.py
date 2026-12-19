@@ -190,6 +190,9 @@ def header_issues(run_git, prior_tree, changes):
 
 def inspect(run_git, base, head):
     prior_tree, comparison = comparison_range(run_git, base, head)
+    if head is not None:
+        # 提交范围的空白规则取自候选树，不读取当前检出的 .gitattributes。
+        run_git = partial(run_git, env=dict(os.environ, GIT_ATTR_SOURCE=comparison[-1]))
     changes = list(changes_from_raw(compare(run_git, comparison, '--raw', '--no-abbrev', '-z').stdout))
     checked = compare(run_git, comparison, '--check', allowed=(0, 2))
     if checked.returncode:
@@ -214,10 +217,11 @@ def inspect(run_git, base, head):
     yield from header_issues(run_git, prior_tree, changes)
 
 
-def inspect_index(root):
+def inspect_index():
     # 保留 Git hook 提供的备选索引。复制后，三次 diff 使用同一份快照，不在仓库内写入索引或对象。
     index = git(None, 'rev-parse', '--path-format=absolute', '--git-path', 'index').stdout
     index_path = Path(os.fsdecode(index[:-1]))
+    git_dir = os.fsdecode(git(None, 'rev-parse', '--absolute-git-dir').stdout[:-1])
     with tempfile.TemporaryDirectory(prefix='zhiyun-quality-') as temp:
         snapshot = Path(temp) / 'index'
         try:
@@ -225,8 +229,11 @@ def inspect_index(root):
         except FileNotFoundError:
             # 全新仓库尚无索引时，Git 把一个尚未创建的替代索引解释为空索引。
             pass
-        env = dict(os.environ, GIT_INDEX_FILE=str(snapshot), GIT_OPTIONAL_LOCKS='0')
-        return list(inspect(partial(git, root, env=env), None, None))
+        # 让 Git 从该索引读取 .gitattributes，避免未暂存的差异属性影响空白检查。
+        env = dict(os.environ, GIT_DIR=git_dir, GIT_INDEX_FILE=str(snapshot), GIT_OPTIONAL_LOCKS='0',
+                   GIT_WORK_TREE=temp)
+        env.pop('GIT_ATTR_SOURCE', None)
+        return list(inspect(partial(git, temp, env=env), None, None))
 
 
 def main():
@@ -237,10 +244,10 @@ def main():
     if (args.base is None) != (args.head is None):
         parser.error('--base 和 --head 必须同时指定')
     try:
-        root = os.fsdecode(git(None, 'rev-parse', '--show-toplevel').stdout[:-1])
         if args.base is None:
-            issues = inspect_index(root)
+            issues = inspect_index()
         else:
+            root = os.fsdecode(git(None, 'rev-parse', '--show-toplevel').stdout[:-1])
             issues = list(inspect(partial(git, root), args.base, args.head))
     except (GateError, OSError) as error:
         print(f'质量检查未完成：{error}', file=sys.stderr)
