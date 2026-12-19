@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.6.0
+ * 文件版本：1.6.1
  * 文件用途：生产计划单内物料到料明细的算料与排期核对。
  * 功能目的：按计划投产量展开已审核 BOM，并核对预计到料对 PO 与工段的覆盖。
  * 设计思路：物料、规格、颜色、库存单位相同可合计，来源 PO、交付批次和供料责任单独保留。
@@ -9,13 +9,14 @@
  * 初始开发人员：待确认
  * 初始开发时间：2026-12-12
  * 当前责任人：待确认
- * 最近修改人员：JY（Codex 辅助）
- * 最近修改时间：2026-12-17
- * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
- * 最近测试时间：2026-12-17
- * 测试人员：待确认（Codex 辅助）
- * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
- * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 最近修改人员：待确认
+ * AI辅助工具：Codex（智能体）
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-套装历史配套，到料正算和可投产量反算共用订单套装配套快照。
+ * 最近测试时间：2026-12-19
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
+ * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
  * 既有文件头记录（仅供追溯）
  */
 /*
@@ -248,6 +249,7 @@ public class ProductionPlanMaterialService {
                 // 零投产仍可占用订单承接量，然而这行不产生用料。
                 if (production == 0) continue;
                 String lineKey = text(line,"lineKey");
+                var original = originals.getOrDefault(lineKey,Map.of());
                 String label = String.join(" / ",List.of(text(line,"styleName"),text(line,"colorName"),text(line,"sizeName"))
                     .stream().filter(value -> !value.isBlank()).toList());
                 Long styleId = id(line,"styleId");
@@ -258,7 +260,13 @@ public class ProductionPlanMaterialService {
                 }
                 Map<String,Object> bom;
                 try {
-                    bom = boms.preview(version.get(),perPiece?1:production,id(line,"setSpecId"),id(line,"colorId"),id(line,"sizeId")).getData();
+                    var sourceSpec = original.isEmpty()?line:original;
+                    Long setSpecId = id(sourceSpec,"setSpecId");
+                    int count = perPiece?1:production;
+                    // 到料和反算共用原订单配套。缺少来源的历史行也不能改用款式档案凑出数量。
+                    bom = StyleBomController.isOrderSet(setSpecId,sourceSpec.get("productionMode"))
+                        ? boms.previewFromOrderSetSnapshot(version.get(),styleId,count,original.get("configuration"))
+                        : boms.preview(version.get(),count,setSpecId,id(line,"colorId"),id(line,"sizeId")).getData();
                 } catch (ServiceException error) {
                     issues.add(new Issue(target,label+"："+error.getMessage()));
                     continue;
@@ -273,7 +281,7 @@ public class ProductionPlanMaterialService {
                     if (quantity.signum() <= 0) continue;
                     String key = String.join(":",List.of(text(detail,"materialId"),text(detail,"materialVariantId"),
                         text(detail,"materialColorId"),text(detail,"unitId")));
-                    String source = supply(po,order,originals.getOrDefault(lineKey,Map.of()));
+                    String source = supply(po,order,original);
                     if (!MIXED.equals(source) && order.get("sources") instanceof Map<?,?> overrides) {
                         String override = text(overrides,lineKey+":"+version.get()+":"+text(detail,"slotId"));
                         if (CUSTOMER.equals(override) || PURCHASE.equals(override)) source = override;

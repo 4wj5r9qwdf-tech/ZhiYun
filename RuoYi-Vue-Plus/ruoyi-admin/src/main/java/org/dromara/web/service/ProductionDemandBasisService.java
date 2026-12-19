@@ -1,21 +1,22 @@
 /*
- * 文件版本：1.1.0
+ * 文件版本：1.1.1
  * 文件用途：校验投产引用的订单口径物料需求单，并提取计划备料量。
  * 功能目的：为色码投产试算提供可追溯的库存单位数量。
  * 设计思路：按物料、规格、颜色、单位及供料方式归集本次选中的 PO／批次。
  * 实现方法：读取已审核需求快照，复用整单分类权限和需求修订号。
  * 关键约束：计划备料量用于估算，不预占库存；投产口径需求不可反向作为来源。
- * 依赖与引用：MaterialDemandPlanService.java；Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 依赖与引用：MaterialDemandPlanService.java；sql/订单算料快照历史_20261114.sql；Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 初始开发人员：待确认；AI 辅助：Codex
  * 初始开发时间：2026-12-12
  * 当前责任人：待确认；AI 辅助：Codex
- * 最近修改人员：JY（Codex 辅助）
- * 最近修改时间：2026-12-17
- * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
- * 最近测试时间：2026-12-17
- * 测试人员：待确认（Codex 辅助）
- * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
- * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 最近修改人员：待确认
+ * 最近修改时间：2026-12-19
+ * AI辅助工具：Codex
+ * 修改标记：ZY-ERP-20261219-历史代码首轮审查，沿连续预算历史校验独立需求来源。
+ * 最近测试时间：2026-12-19
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 定向回归通过。
+ * 测试范围与记录位置：OrderBudgetDemandBasisTest；Docs/项目记录/2026-12-19-投产算料依据.md。
  * 既有文件头记录（仅供追溯）
  */
 /*
@@ -36,6 +37,7 @@ import cn.dev33.satoken.stp.StpUtil;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.web.controller.ProductionPlanController.SourceKey;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -44,8 +46,22 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class ProductionDemandBasisService {
+    /**
+     * 投产候选与引用校验共用的来源条件。o 是订单，p 是需求计划。
+     * 只有独立算料允许跨版本；每一步都须有同一订单的预算历史，缺失任一修订即按来源变更处理。
+     */
+    public static final String ORDER_REVISION_MATCH = """
+        (o.revision=p.order_revision OR (
+            p.document->>'calculationSource'='plan' AND o.revision>p.order_revision
+            AND (SELECT count(DISTINCT h.order_revision) FROM biz_order_demand_history h
+                 WHERE h.order_id=o.id AND h.order_revision>=p.order_revision AND h.order_revision<o.revision)
+                = o.revision::bigint-p.order_revision
+        ))
+        """;
+
     private final MaterialDemandPlanService plans;
     private final CategoryAccessService categories;
+    private final JdbcTemplate jdbc;
 
     public record Reference(String id,Integer revision,String planNo) {}
 
@@ -69,11 +85,20 @@ public class ProductionDemandBasisService {
         return new Reference(value(demand,"id"),((Number)demand.get("revision")).intValue(),value(demand,"planNo"));
     }
 
-    /** 订单和需求的快照必须匹配，旧订单色码或 PO 不可参与当前投产。 */
-    public static void checkOrder(Map<String,Object> demand,Long orderId,Object orderRevision) {
-        if (!orderId.toString().equals(value(demand,"orderId"))
-            || !Objects.toString(orderRevision,"").equals(value(demand,"orderRevision")))
-            throw new ServiceException("物料需求计划与当前订单版本不一致，请先核对订单并更新需求计划");
+    /** 同单且修订一致可直接通过；跨修订只认可完整预算留痕，需求自己的修订由写入调用方校验。 */
+    public void checkOrder(Map<String,Object> demand,Long orderId,Object orderRevision) {
+        if (orderId.toString().equals(value(demand,"orderId"))) {
+            if (Objects.toString(orderRevision,"").equals(value(demand,"orderRevision"))) return;
+            // 以调用方刚读到的订单与需求修订限定查询，避免按更新后的来源版本判断旧快照。
+            Boolean matches = jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM biz_material_demand_plan p
+                    JOIN biz_customer_order o ON o.id=p.order_id
+                    WHERE p.id=? AND p.revision=? AND o.id=? AND o.revision=? AND %s)
+                """.formatted(ORDER_REVISION_MATCH), Boolean.class,
+                Long.valueOf(value(demand,"id")),demand.get("revision"),orderId,orderRevision);
+            if (Boolean.TRUE.equals(matches)) return;
+        }
+        throw new ServiceException("物料需求计划与当前订单版本不一致，请先核对订单并更新需求计划");
     }
 
     public record SharedMaterial(String key,String label,List<String> pos) {}

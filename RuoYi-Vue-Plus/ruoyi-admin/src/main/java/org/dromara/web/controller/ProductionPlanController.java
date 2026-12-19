@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.16.0
+ * 文件版本：1.16.2
  * 文件用途：生产计划单的来源查询、草稿保存、确认、取消和删除。
  * 功能目的：从已审核订单按 PO 和交付批次分配色码投产数量，保存工段时间及外协范围。
  * 设计思路：用来源订单行锁串行处理数量分配，用计划修订号保护并发编辑。
@@ -9,13 +9,15 @@
  * 初始开发人员：待确认
  * 初始开发时间：2026-12-07
  * 当前责任人：待确认
- * 最近修改人员：JY（Codex 辅助）
- * 最近修改时间：2026-12-17
- * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
- * 最近测试时间：2026-12-17
- * 测试人员：待确认（Codex 辅助）
- * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
- * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 最近修改人员：待确认
+ * 最近修改时间：2026-12-19
+ * AI辅助工具：Codex
+ * 修改标记：ZY-ERP-20261219-历史代码首轮审查，按有效的订单来源版本引用独立需求。
+ * 修改标记：ZY-ERP-20261219-投产算料依据，排期保留原 BOM 的需求算料依据。
+ * 最近测试时间：2026-12-19
+ * 测试人员：待确认
+ * 测试状态：隔离 PostgreSQL 定向回归通过。
+ * 测试范围与记录位置：OrderBudgetDemandBasisTest、ProductionScheduleBomBasisTest；Docs/项目记录/2026-12-19-投产算料依据.md。
  * 既有文件头记录（仅供追溯）
  */
 /*
@@ -203,7 +205,7 @@ public class ProductionPlanController {
         var demand=demandBasisService.read(demandId,false);
         Long orderId=Long.valueOf(text(demand,"orderId"));
         var source=order(orderId,false);
-        ProductionDemandBasisService.checkOrder(demand,orderId,source.get("revision"));
+        demandBasisService.checkOrder(demand,orderId,source.get("revision"));
         var option=new LinkedHashMap<>(orderOption(orderId).getData());
         option.put("demandBasis",ProductionDemandBasisService.reference(demand));
         return R.ok(option);
@@ -248,7 +250,7 @@ public class ProductionPlanController {
         var source=previewSource(orderId,planId,input.plan());
         // 重新试算可以读取同一需求单的新修订，用户应用结果后才更新草稿引用。
         var demand=demandBasisService.read(input.demandBasis().id(),false);
-        ProductionDemandBasisService.checkOrder(demand,orderId,source.get("revision"));
+        demandBasisService.checkOrder(demand,orderId,source.get("revision"));
         var snapshot=groupedDocument(orderId,planId,source,input.plan(),false,MaterialCalculation.CAPACITY_PREVIEW);
         var groups=objects(snapshot.get("groups"));
         var scope=new HashSet<SourceKey>();
@@ -262,7 +264,7 @@ public class ProductionPlanController {
 
     private Map<String,Object> checkedDemandBasis(Reference reference,Long orderId,Map<String,Object> source,boolean lock) {
         var demand=demandBasisService.read(reference.id(),lock);
-        ProductionDemandBasisService.checkOrder(demand,orderId,source.get("revision"));
+        demandBasisService.checkOrder(demand,orderId,source.get("revision"));
         if (!Objects.equals(reference.revision(),demand.get("revision")))
             throw new ServiceException("引用的物料需求计划版本已变化，请重新读取需求单并试算");
         return demand;
@@ -841,7 +843,11 @@ public class ProductionPlanController {
 
     /** 排期可在缺料时先保存。仅在已有核对且依据仍匹配时刷新预计齐料和风险。 */
     private void preserveWorkMaterials(String work,Map<String,Object> order,Map<String,Object> saved,Map<String,Object> next) {
-        if (saved.containsKey("materialPlan")) next.put("materialPlan",saved.get("materialPlan"));
+        if (saved.containsKey("materialPlan")) {
+            next.put("materialPlan",saved.get("materialPlan"));
+            // 排期与外协只调整所负责的分项；原投产范围仍可用其采用的 BOM 展开需求。
+            if (outputQuantities(saved).equals(outputQuantities(next))) preserveDemandBomBasis(saved,next);
+        }
         if ("outsourcing".equals(work)) {
             if (saved.containsKey("materialBasis")) next.put("materialBasis",saved.get("materialBasis"));
             copyMaterialDates(saved,next);
@@ -1635,11 +1641,21 @@ public class ProductionPlanController {
             document.put("materialPlan",saved.get("materialPlan"));
             if (outputQuantities(saved).equals(outputQuantities(document))) {
                 document.put("materialBasis",saved.get("materialBasis"));
+                preserveDemandBomBasis(saved,document);
                 copyMaterialDates(saved,document);
             }
         }
         carryWorkMetadata(saved,document);
         return document;
+    }
+
+    /** 单据仍用旧用料明细时，只复制可与该快照核对的需求依据，不恢复到料已核对状态。 */
+    private static void preserveDemandBomBasis(Map<String,Object> saved,Map<String,Object> next) {
+        Object basis=saved.get("materialBasis");
+        if (basis==null) basis=saved.get("demandBomBasis");
+        if (basis instanceof String value && !value.isBlank() && value.equals(object(saved.get("materialPlan")).get("basis"))) {
+            next.put("demandBomBasis",value);
+        }
     }
 
     private static void copyMaterialDates(Map<String,Object> before,Map<String,Object> after) {
