@@ -1,4 +1,4 @@
-# 文件版本：1.0.0
+# 文件版本：1.0.1
 # 文件用途：在受保护主分支独立核对审查证据
 # 功能目的：候选 PR 修改检查工作流时仍使用已合并规则
 # 设计思路：只获取 Git 对象，在无写权限的作业中执行基线检查器
@@ -9,26 +9,54 @@
 # 初始开发时间、最近修改时间、最近测试时间：2026-12-19
 # 修改标记：ZY-ERP-20261219-智能体交付
 # 测试人员：Codex 辅助验证
-# 测试状态：临时裸仓库验证，远端首次运行见后续 PR
+# 测试状态：临时裸仓库验证，公开仓库改由 PR quality 触发，远端复验见后续 PR
 # 测试范围与记录位置：scripts/test_review_gate.py
 name: Base review policy
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_run:
+    workflows: ["PR quality"]
+    types: [in_progress]
 permissions: {}
+# 仅使用 GitHub 提供的关联信息，不读取触发方产物、缓存或工作树。
+env:
+  HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
 jobs:
+  resolve:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      pull-requests: read
+    outputs:
+      base: ${{ steps.pr.outputs.base }}
+      number: ${{ steps.pr.outputs.number }}
+    steps:
+      - id: pr
+        name: Resolve exactly one open PR from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_ID: ${{ github.event.workflow_run.head_repository.id }}
+          SOURCE_REF: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          # fork 事件可能不带 PR 列表，按仓库、分支、提交共同核对。
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
+            jq -ser '
+              [ .[][] | select(.head.sha == env.HEAD_SHA and
+                (.head.repo.id | tostring) == env.SOURCE_ID and .head.ref == env.SOURCE_REF) ]
+              | if length == 1 then .[0] | "number=\(.number)\nbase=\(.base.sha)"
+                else error("No unique current PR") end' >> "$GITHUB_OUTPUT"
   verify:
+    needs: resolve
+    env:
+      BASE_SHA: ${{ needs.resolve.outputs.base }}
+      PR_NUMBER: ${{ needs.resolve.outputs.number }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - name: Verify objects without checking out candidate files
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.number }}
         run: |
           set -eu
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
@@ -38,8 +66,11 @@ jobs:
           git show "$BASE_SHA:scripts/review_gate.py" > "$RUNNER_TEMP/gate.py"
           python3 -I -B "$RUNNER_TEMP/gate.py" verify-pr --base "$BASE_SHA" --head "$HEAD_SHA"
   publish:
-    if: always()
-    needs: verify
+    if: always() && needs.verify.result != 'skipped'
+    needs: [resolve, verify]
+    env:
+      BASE_SHA: ${{ needs.resolve.outputs.base }}
+      PR_NUMBER: ${{ needs.resolve.outputs.number }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -49,9 +80,6 @@ jobs:
       - name: Report trusted result on the exact PR head
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_NUMBER: ${{ github.event.number }}
           RESULT: ${{ needs.verify.result }}
         run: |
           set -eu
