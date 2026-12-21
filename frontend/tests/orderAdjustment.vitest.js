@@ -26,8 +26,8 @@ AI辅助工具：Codex
 */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const request = vi.hoisted(() => vi.fn());
+const formatError = vi.hoisted(() => vi.fn((e) => e.message || "失败"));
 const permissionState = vi.hoisted(() => ({ allowed: null }));
-vi.mock("../src/utils/foundation", () => ({ foundationRequest: request }));
 import { adjustmentApi } from "../src/api/orderAdjustment";
 describe("订单调整接口", () => {
   beforeEach(() => {
@@ -93,7 +93,7 @@ vi.mock("../src/utils/perms", () => ({
 }));
 vi.mock("../src/utils/foundation", () => ({
   foundationRequest: request,
-  foundationError: (e) => e.message || "失败",
+  foundationError: formatError,
 }));
 
 describe("调整页面交互", () => {
@@ -814,6 +814,7 @@ describe("待分配及重新指派", () => {
       "/order/order-adjustments/tasks/15/assign",
       { ownerId: "7", previousOwnerId: "9" },
     );
+    expect(formatError).toHaveBeenCalledWith(expect.objectContaining({ message: "权限已变化" }));
     expect(document.body.textContent).toContain("选择任务办理人");
     dialog().querySelector(".ant-modal-footer .ant-btn-primary").click();
     await flushPromises();
