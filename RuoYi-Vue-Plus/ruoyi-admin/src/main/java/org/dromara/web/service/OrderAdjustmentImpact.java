@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.1.0
+ * 文件版本：1.2.0
  * 文件用途：分析公共订单调整的下游范围并跟踪处置。
  * 功能目的：预览受影响单据，按实际状态重算空白物料草稿或创建处理任务。
  * 设计思路：复用原单、计划与分项来源关系，按 PO 和交付批次核对变化。
@@ -25,6 +25,13 @@
  * 测试人员：Codex
  * 修改标记：公共订单调整，连续变更按目标单据归并未结任务。
  * 测试状态：待复测，见 OrderAdjustmentContractTest。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，按自主订单与原规格识别投产影响并保护执行事实。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 package org.dromara.web.service;
 
@@ -47,6 +54,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.dromara.web.service.OrderAdjustmentSource.*;
 
@@ -94,20 +103,37 @@ public class OrderAdjustmentImpact {
             """, Boolean.class, orderId, orderId, orderId));
     }
 
-    /** 计划、计划分项、物料需求各自保留一条关联。未知旧范围按整单保守处理。 */
-    List<Impact> inspect(Source order, List<ChangeView> changes, boolean lock) {
-        if (order.type() == Type.SELF_ORDER) return List.of();
+    /** 自主订单反审核的两条生效路径均需持有原单锁，再检查尚有效的投产。 */
+    static void assertNoSelfProduction(JdbcTemplate jdbc, long orderId) {
+        boolean hasProduction = Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM biz_production_plan
+                WHERE self_order_id=? AND status<>'cancelled' AND deleted_at IS NULL)
+            """, Boolean.class, orderId));
+        if (hasProduction) throw new ServiceException("自主订单仍有关联的有效投产计划，请通过订单调整单办理");
+    }
 
+    /** 客户保留计划、分项、旧任务和需求影响，自主按投产所承接的规格及整单目标日期关联。 */
+    List<Impact> inspect(Source order, List<ChangeView> changes, boolean lock) {
         var result = new ArrayList<Impact>();
-        // 投产及分项写入沿用先锁来源订单的顺序。锁住现有投产行，状态和分项关系随同一事务检查。
+        // 投产及分项写入先锁来源订单。锁住现有投产行，状态和分项关系随同一事务检查。
         var outputs = jdbc.queryForList("""
             SELECT id,plan_no AS number,created_by,po_number,delivery_index,document::text AS document,
                    CASE WHEN document->>'outputConfirmedAt' IS NOT NULL AND status='draft' THEN 'confirmed' ELSE status END AS status
-            FROM biz_production_plan WHERE order_id=? AND status<>'cancelled' AND deleted_at IS NULL ORDER BY id
-            """ + (lock ? " FOR UPDATE" : ""), order.id());
-        var productionChanges = effectiveProductionChanges(order, changes);
+            FROM biz_production_plan WHERE %s=? AND status<>'cancelled' AND deleted_at IS NULL ORDER BY id
+            """.formatted(order.type().productionOrderColumn) + (lock ? " FOR UPDATE" : ""), order.id());
+        boolean self=order.type()==Type.SELF_ORDER;
+        var selfChanges=new LinkedHashMap<Long,List<ChangeView>>();
+        var productionChanges = self ? changes : effectiveProductionChanges(order, changes);
         var outputScopes = new LinkedHashMap<Long,List<ScopeReference>>();
         for (var output : outputs) {
+            if (self) {
+                var lines = selfProductionLines(output);
+                var affected = changes.stream().filter(change -> "self".equals(change.scopeKey())
+                    && (change.afterDate() != null || lines.contains(change.lineKey()))).toList();
+                add(result, output, "PRODUCTION_PLAN", List.of(), affected, TASK, "核对承接、加放和已执行数量后办理投产调整");
+                selfChanges.put(id(output,"id"),affected);
+                continue;
+            }
             var scopes = references(output);
             outputScopes.put(id(output, "id"), scopes);
             add(result, output, "PRODUCTION_PLAN", scopes, productionChanges, TASK, "核对承接、加放和已执行数量后办理投产调整");
@@ -117,24 +143,31 @@ public class OrderAdjustmentImpact {
             SELECT w.id,w.work_no AS number,w.created_by,w.kind,w.plan_id,w.document::text AS document,
                    CASE WHEN p.status='confirmed' OR p.document->>'outputConfirmedAt' IS NOT NULL THEN 'confirmed' ELSE 'saved' END AS status
             FROM biz_production_work w LEFT JOIN biz_production_plan p ON p.id=w.plan_id
-            WHERE w.order_id=? AND (w.order_based OR (p.deleted_at IS NULL AND p.status<>'cancelled')) ORDER BY w.id
-            """ + (lock ? " FOR UPDATE OF w" : ""), order.id());
+            WHERE w.%s=? AND (w.order_based OR (p.deleted_at IS NULL AND p.status<>'cancelled')) ORDER BY w.id
+            """.formatted(order.type().productionOrderColumn) + (lock ? " FOR UPDATE OF w" : ""), order.id());
         for (var row : work) {
-            var scopes = references(row);
+            // 自主分项继承投产实际命中的规格，不将整单的其他款一并派给经办人。
+            var affected=self ? selfChanges.getOrDefault(id(row,"plan_id"),List.of()) : productionChanges;
+            var scopes = self ? List.<ScopeReference>of() : references(row);
             if (scopes.isEmpty()) {
                 Object parent = row.get("plan_id");
                 scopes = parent == null ? List.of() : outputScopes.getOrDefault(((Number)parent).longValue(), List.of());
             }
-            add(result, row, "PRODUCTION_" + row.get("kind").toString().toUpperCase(Locale.ROOT), scopes, productionChanges, TASK,
+            add(result, row, "PRODUCTION_" + row.get("kind").toString().toUpperCase(Locale.ROOT), scopes, affected, TASK,
                 "保留分项计划与执行记录，按原单核对并记录处置");
         }
 
-        var legacyTasks = jdbc.queryForList("""
-            SELECT id,task_no AS number,created_by,po_number,status,document::text AS document
-            FROM biz_production_task WHERE order_id=? AND status<>'cancelled' ORDER BY id
-            """ + (lock ? " FOR UPDATE" : ""), order.id());
-        for (var row : legacyTasks) {
-            add(result, row, "PRODUCTION_TASK", references(row), productionChanges, TASK, "保留已下达生产任务及执行记录");
+        var productionTasks = jdbc.queryForList("""
+            SELECT id,task_no AS number,created_by,po_number,status,plan_id,delivery_index,line_key,document::text AS document
+            FROM biz_production_task WHERE %s=? AND status<>'cancelled' ORDER BY id
+            """.formatted(order.type().productionOrderColumn) + (lock ? " FOR UPDATE" : ""), order.id());
+        for (var row : productionTasks) {
+            var scopes = row.get("plan_id")==null ? references(row) : self ? List.<ScopeReference>of() : List.of(new ScopeReference(
+                Objects.toString(row.get("po_number"),""),(Integer)row.get("delivery_index"),Set.of(row.get("line_key").toString())));
+            var sourceLine=Objects.toString(JsonUtils.parseMap(row.get("document").toString()).get("sourceLineKey"),"");
+            var affected = self ? selfChanges.getOrDefault(id(row,"plan_id"),List.of()).stream()
+                .filter(change -> change.afterDate()!=null || sourceLine.equals(change.lineKey())).toList() : productionChanges;
+            add(result, row, "PRODUCTION_TASK", scopes, affected, TASK, "保留已下达生产任务及执行记录");
         }
 
         var demand = jdbc.queryForList("""
@@ -143,14 +176,16 @@ public class OrderAdjustmentImpact {
                     AND d.document->>'calculationSource' IS DISTINCT FROM 'plan'
                     AND NOT EXISTS (SELECT 1 FROM biz_material_demand_plan_item i WHERE i.plan_id=d.id)
                     AND NOT EXISTS (SELECT 1 FROM biz_material_demand_plan_adjustment a WHERE a.plan_id=d.id) AS pristine
-            FROM biz_material_demand_plan d WHERE d.order_id=? AND d.status<>'cancelled' AND d.deleted_at IS NULL
+            FROM biz_material_demand_plan d WHERE d.%s=? AND d.status<>'cancelled' AND d.deleted_at IS NULL
             ORDER BY d.id
-            """ + (lock ? " FOR UPDATE OF d" : ""), order.id());
+            """.formatted(order.type().productionOrderColumn) + (lock ? " FOR UPDATE OF d" : ""), order.id());
         for (var row : demand) {
             Object output = row.get("output_plan_id");
             var scopes = output == null ? List.<ScopeReference>of() : outputScopes.getOrDefault(((Number)output).longValue(), List.of());
-            boolean safe = Boolean.TRUE.equals(row.get("pristine"));
-            add(result, row, "MATERIAL_DEMAND_PLAN", scopes, output == null ? changes : productionChanges, safe ? RECALCULATE : TASK,
+            var affected = self ? selfChanges.getOrDefault(id(row,"output_plan_id"),List.of())
+                : output == null ? changes : productionChanges;
+            boolean safe = !self && Boolean.TRUE.equals(row.get("pristine"));
+            add(result, row, "MATERIAL_DEMAND_PLAN", scopes, affected, safe ? RECALCULATE : TASK,
                 safe ? "尝试按变更后订单重算空白草稿，算料未通过时交由计划负责人处理"
                     : "保留原需求与人工调整，由计划负责人核对物料、采购和库存影响");
         }
@@ -340,27 +375,42 @@ public class OrderAdjustmentImpact {
         return result;
     }
 
-    private record ScopeReference(String po, Integer batch) {
+    private record ScopeReference(String po, Integer batch, java.util.Set<String> keys) {
         boolean matches(ChangeView change) {
+            // 同一交付批次可以分款投产，仅数量调整需要匹配订单行。旧单缺少行键时保留核对任务。
+            if (change.afterQuantity()!=null && !keys.isEmpty() && !keys.contains(change.lineKey())) return false;
             return po.equalsIgnoreCase(change.poNumber()) && (batch == null || change.deliveryIndex() == null
                 || batch.equals(change.deliveryIndex()));
         }
+    }
+
+    private Set<String> selfProductionLines(Map<String,Object> row) {
+        var document = JsonUtils.parseMap(Objects.toString(row.get("document"), "{}"));
+        var groups = OrderAdjustmentSource.maps(document.get("groups"));
+        if (groups.isEmpty()) groups = List.of(document);
+        return groups.stream().filter(group -> "self".equals(group.get("scopeKey")))
+            .flatMap(group -> OrderAdjustmentSource.maps(group.get("lines")).stream())
+            .map(line -> Objects.toString(line.get("sourceLineKey"), Objects.toString(line.get("lineKey"), "")))
+            .filter(key -> !key.isEmpty())
+            .collect(Collectors.toSet());
     }
 
     private List<ScopeReference> references(Map<String,Object> row) {
         var document = JsonUtils.parseMap(Objects.toString(row.get("document"), "{}"));
         var groups = OrderAdjustmentSource.maps(document.get("groups"));
         if (!groups.isEmpty()) {
-            return groups.stream().map(group -> reference(group.get("poNumber"), group.get("deliveryIndex")))
+            return groups.stream().map(group -> reference(group.get("poNumber"), group.get("deliveryIndex"), group))
                 .filter(Objects::nonNull).toList();
         }
-        var legacy = reference(row.get("po_number"), row.get("delivery_index"));
+        var legacy = reference(row.get("po_number"), row.get("delivery_index"), document);
         return legacy == null ? List.of() : List.of(legacy);
     }
 
-    private ScopeReference reference(Object po, Object batch) {
+    private ScopeReference reference(Object po, Object batch, Map<String,Object> group) {
         if (po == null || po.toString().isBlank()) return null;
-        return new ScopeReference(po.toString(), batch == null ? null : Integer.valueOf(batch.toString()));
+        var keys=OrderAdjustmentSource.maps(group.get("lines")).stream().map(line -> Objects.toString(line.get("lineKey"),""))
+            .filter(key -> !key.isBlank()).collect(java.util.stream.Collectors.toSet());
+        return new ScopeReference(po.toString(), batch == null ? null : Integer.valueOf(batch.toString()),keys);
     }
 
     private long id(Map<String,Object> row, String column) {

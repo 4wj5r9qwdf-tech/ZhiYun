@@ -1,4 +1,11 @@
 /*
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 文件版本：1.3.0
  * 文件用途：逐页验证业务新增表单的键盘录入及保存入口。
  * 功能目的：防止字段跳转、权限、页签校验和重复提交回归。
@@ -38,7 +45,7 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import { Modal } from 'ant-design-vue'
 const shared=vi.hoisted(()=>({calls:[], pending:false, release:null, duplicate:0, planReply:null, planGet:null}))
 vi.mock('../src/api/index.ts',()=>({default:{
-  get:vi.fn(async(url)=>{shared.calls.push(['get',url]);if(url==='/production/plans/plan-test/document' && shared.planGet)return {code:200,data:shared.planGet};if(url.includes('/order/customer-orders/next-code'))return {code:200,data:'ORD-TEST'};if(url.includes('next-code'))return {code:200,data:{code:'KB-001'}};if(url.includes('/rd/style/spec-options'))return {code:200,data:{colors:[],sizes:[],sizeGroups:[]}};if(url.includes('/catalog-options/piece'))return {code:200,data:[{id:'KB-NEW',name:'键盘裁片',status:'0'}]};if(url.includes('/order/customer-orders/options'))return {code:200,data:{companies:[],customers:[],salesPeople:[],followers:[]}};if(url.includes('/duplicates'))return {code:200,data:shared.duplicate};if(url.includes('/profile/info'))return {code:200,data:{user_id:'100',nick_name:'测试'}};if(url.includes('/default-category'))return {code:200,data:{options:[],schemes:[],configured:true}};if(url.includes('/person/list')||url.includes('/customer/list'))return {code:200,data:{rows:[],total:0}};const rows=[];rows.rows=[];rows.total=0;return {code:200,data:rows}}),
+  get:vi.fn(async(url)=>{shared.calls.push(['get',url]);if(url==='/production/plans/plan-test/output' && shared.planGet)return {code:200,data:shared.planGet};if(url.includes('/order/customer-orders/next-code'))return {code:200,data:'ORD-TEST'};if(url.includes('next-code'))return {code:200,data:{code:'KB-001'}};if(url.includes('/rd/style/spec-options'))return {code:200,data:{colors:[],sizes:[],sizeGroups:[]}};if(url.includes('/catalog-options/piece'))return {code:200,data:[{id:'KB-NEW',name:'键盘裁片',status:'0'}]};if(url.includes('/order/customer-orders/options'))return {code:200,data:{companies:[],customers:[],salesPeople:[],followers:[]}};if(url.includes('/duplicates'))return {code:200,data:shared.duplicate};if(url.includes('/profile/info'))return {code:200,data:{user_id:'100',nick_name:'测试'}};if(url.includes('/default-category'))return {code:200,data:{options:[],schemes:[],configured:true}};if(url.includes('/person/list')||url.includes('/customer/list'))return {code:200,data:{rows:[],total:0}};const rows=[];rows.rows=[];rows.total=0;return {code:200,data:rows}}),
   post:vi.fn(async(url,payload)=>{shared.calls.push(['post',url,payload]);if(shared.pending)await new Promise(r=>shared.release=r);if(url==='/order/customer-orders')return {code:200,data:{id:'draft-order',status:'draft',revision:1,orderNo:payload.orderNo,customerId:payload.customerId,companyId:payload.companyId,salesId:payload.salesId,document:payload}};if(url.startsWith('/production/plans/from-order/')||url==='/production/plans/plan-test/output/confirm')return {code:200,data:shared.planReply};return {code:200,data:'KB-NEW'}}),
   request:vi.fn(async({method,url,data})=>{shared.calls.push([method,url,data]);if(shared.pending)await new Promise(r=>shared.release=r);return {code:200,data:'KB-NEW'}}),
   put:vi.fn(async(url,payload)=>{shared.calls.push(['put',url,payload]);return {code:200,data:'KB-NEW'}}),

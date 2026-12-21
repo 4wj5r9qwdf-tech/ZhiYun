@@ -1,4 +1,5 @@
 /*
+ * 修改标记：ZY-ERP-20261221-独立班组任务入口，按执行权限访问。最近修改人员：JY（Codex 辅助）。最近修改时间：2026-12-21。
  * 文件版本：1.0.1
  * 文件用途：支撑织云 ERP 前端的modules启动、路由、布局或样式。
  * 功能目的：支撑织云 ERP 前端的modules启动、路由、布局或样式。
@@ -74,7 +75,8 @@ export const PRODUCTION_WORK = {
 export type ProductionWork = keyof typeof PRODUCTION_WORK
 
 export const MODULE_FUNCTIONS: FunctionDef[] = [
-  { key: 'production_plan', title: '生产计划单', desc: '查看各计划的投产、用料、到料、排期和外协进度', icon: 'ScheduleOutlined', route: 'ProductionPlanManage', module: 'prod', perm: 'production:plan:list' },
+  { key: 'production_plan', title: '生产计划工作台', desc: '按订单和投产范围跟进用料、到料、排期、任务和外协', icon: 'ScheduleOutlined', route: 'ProductionPlanManage', module: 'prod', perm: 'production:plan:list' },
+  { key: 'my_production_tasks', title: '我的生产任务', desc: '办理本班组开工、报工、完工与交接', icon: 'ScheduleOutlined', route: 'MyProductionTasks', module: 'prod', perm: 'production:task:execute' },
   { key: 'production_output_plan', title: '投产计划', desc: '按订单和交付批次编制承接量、加裁和投产量', icon: 'ProfileOutlined', route: 'OutputPlanManage', module: 'prod', perm: 'production:plan:list' },
   ...Object.entries(PRODUCTION_WORK).map(([key,work])=>({key:`production_${key}`,title:work.title,
     desc:work.desc,icon:work.icon,route:work.route,module:'prod',perm:'production:plan:list'})),

@@ -1,4 +1,11 @@
 <!--
+修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试状态：本地回归范围和结果见生产计划任务记录
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
 文件用途：提供织云 ERP StyleManage的查询、编辑、状态展示和用户操作界面。
 文件版本：1.1.0
 功能目的：维护款式档案、可用颜色尺码、单款尺寸规格及附件。
@@ -70,7 +77,7 @@ type Form = Configuration & {
   brandId?: string
   measurements: StyleMeasurements
   attachments: StyleAttachment[]
-  productionMode: Mode; sameHanger: boolean
+  productionMode: Mode; sameHanger: boolean; setOnly: boolean
   styleCode: string; name: string; customerId?: string; categoryId?: string
   tagIds: string[]; season: string; description: string; coverOssId?: string; remark: string
 }
@@ -107,7 +114,7 @@ const groupedTagFilters = computed(() => {
   return [...groups].map(([label, options]) => ({ label, options }))
 })
 const emptyForm = (): Form => ({
-  productionMode: 'single', sameHanger: false, attachments: [], members: [], setSpecs: [], colorIds: [], sizeIds: [], excludedPairs: [], measurements: emptyStyleMeasurements(), tagIds: [], styleCode: '', name: '', season: '', description: '', remark: '' })
+  productionMode: 'single', sameHanger: false, setOnly: false, attachments: [], members: [], setSpecs: [], colorIds: [], sizeIds: [], excludedPairs: [], measurements: emptyStyleMeasurements(), tagIds: [], styleCode: '', name: '', season: '', description: '', remark: '' })
 const rows = ref<Row[]>([])
 const skuEditorVersion = ref(0)
 const listCovers = ref<Record<string, { ossId: string; url: string }>>({})
@@ -521,7 +528,7 @@ async function openEdit(row: Row) {
   compositionRestricted.value = configuration.restricted
   editId.value = row.id
   form.value = { attachments: loadedAttachments, members: configuration.members, setSpecs: configuration.setSpecs || [], colorIds: configuration.colorIds, sizeIds: configuration.sizeIds,
-    excludedPairs: configuration.excludedPairs, measurements: configuration.measurements || emptyStyleMeasurements(), productionMode: row.productionMode, sameHanger: row.sameHanger,
+    excludedPairs: configuration.excludedPairs, measurements: configuration.measurements || emptyStyleMeasurements(), productionMode: row.productionMode, sameHanger: row.sameHanger, setOnly: !!row.setOnly,
     tagIds: [...row.tagIds], styleCode: row.styleCode, name: row.name,
     brandId: row.brandId || undefined,
     customerId: row.customerId || undefined, categoryId: row.categoryId, season: row.season,
@@ -873,6 +880,7 @@ async function save(andAdd = false) {
       ...form.value,
       brandId: form.value.brandId || '',
       attachments: form.value.attachments.map(item => ({ ossId: item.ossId, category: item.category })),
+      setOnly: form.value.productionMode === 'single' && form.value.setOnly,
       sameHanger: form.value.productionMode === 'combined' && form.value.sameHanger,
       members: single ? [] : form.value.members,
       setSpecs: single ? [] : form.value.setSpecs.map(({ id, colorName, sizeName, remark, items, disabled }) => ({ id, colorName, sizeName, remark, items, disabled })),
@@ -1093,6 +1101,12 @@ onBeforeUnmount(() => {
             <span class="kind-check" aria-hidden="true">✓</span>
           </a-radio-button>
         </a-radio-group>
+      </a-form-item>
+      <a-form-item v-if="styleKind === 'single'" class="hanger-setting">
+        <div class="hanger-setting-content">
+          <div><strong>仅限套装使用</strong><p>开启后，客户订单和自主订单只能通过套装选用此款，已有订单保留原规格。</p></div>
+          <a-switch v-model:checked="form.setOnly" aria-label="仅限套装使用" :disabled="saving || detailLoading || compositionRestricted || (!!editId && !canEdit)" />
+        </div>
       </a-form-item>
       <a-form-item v-if="styleKind === 'set'" label="套装生产方式" required>
         <a-radio-group v-model:value="form.productionMode" class="production-options">

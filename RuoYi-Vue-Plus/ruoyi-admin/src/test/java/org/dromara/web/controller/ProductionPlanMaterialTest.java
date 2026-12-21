@@ -1,5 +1,6 @@
 /*
- * 文件版本：1.1.0
+ * 文件版本：1.2.0
+ * 修改标记：ZY-ERP-20261221-自主投产按审核配套和自采核对预计齐料
  * 文件用途：回归核对生产计划单内物料、分批到料与工段校验。
  * 功能目的：验证投产量、供料来源及跨 PO 分配对预计齐料日期的影响。
  * 设计思路：模拟 BOM 明细与数据库结果，执行正式物料算料及核对逻辑。
@@ -73,6 +74,32 @@ class ProductionPlanMaterialTest {
     private final List<Stage> stages=List.of(new Stage("cut","裁剪",MID,MID),new Stage("finish","后整包装",LATE,LATE));
     private final Map<String,Object> order=Map.of("supply","mixed","pos",List.of(
         Map.of("number","P1"),Map.of("number","P2","supply","customer")));
+
+    @Test
+    void selfOrderMaterialUsesSavedSetConfigurationAndPurchaseAllocations() {
+        when(boms.latestReleasedBom(20L)).thenReturn(Optional.of(21L));
+        var child=Map.of("styleId","30","colorId","7","sizeId","9","quantity",2);
+        var savedSelection=List.of(Map.of("childId","30","colorId","7","sizeId","9","quantity",2));
+        when(boms.previewFromOrderSetSnapshot(21L,20L,6,savedSelection)).thenReturn(Map.of("details",List.of(
+            Map.of("materialId","1","material","面布","unitId","10","usageType","面布","quantity","12")),"gaps",List.of()));
+        var selfGroup=group(new SourceKey(null,null),6);
+        selfGroup.put("poNumber",null);
+        selfGroup.put("sourceType","SELF_ORDER");
+        selfGroup.put("lines",List.of(Map.of("production",6,"styleId","20","lineKey","self","setSpecId","50",
+            "productionMode","combined","children",List.of(child))));
+        var scope=new SourceKey(null,null);
+        var batches=new Arrangement(FABRIC,null,List.of(batch(EARLY,"purchase","6",allocation(scope,"6")),
+            batch(LATE,"purchase","6",allocation(scope,"6"))));
+        var preview=service.preview(Map.of("supply","customer"),List.of(selfGroup),stages,List.of(batches),false);
+
+        assertEquals("12",preview.rows().getFirst().required());
+        assertEquals("purchase",preview.rows().getFirst().needs().getFirst().supply());
+        assertEquals(LATE,preview.schedules().getFirst().ready());
+        assertTrue(preview.schedules().getFirst().risks().getFirst().contains("晚于开工"));
+        verify(boms).previewFromOrderSetSnapshot(21L,20L,6,savedSelection);
+        var wrong=new Arrangement(FABRIC,null,List.of(batch(EARLY,"purchase","12",allocation(PO_A,"12"))));
+        assertThrows(ServiceException.class,()->service.preview(Map.of(),List.of(selfGroup),stages,List.of(wrong),false));
+    }
 
     @Test
     void materialPreviewReturnsActualBomVersionWithoutChangingBasisOrIds() {

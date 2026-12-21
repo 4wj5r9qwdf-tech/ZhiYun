@@ -1,6 +1,6 @@
 /*
  * 文件用途：集中处理织云 ERP 的业务单据反审核审批服务业务规则，供控制器、事件或其他模块复用。
- * 文件版本：1.0.0
+ * 文件版本：1.1.0
  * 功能目的：集中处理织云 ERP 的业务单据反审核审批服务业务规则，供控制器、事件或其他模块复用。
  * 设计思路：在服务层统一放置状态校验、事务、数据锁定与流程协调，避免 REST/MCP 各自实现。
  * 实现方法：读取业务来源，校验状态/版本/权限，执行领域变更并记录必要审计。
@@ -18,6 +18,13 @@
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
  * 修改标记：2026-12-18，JY（Codex 辅助），在共享反审核回调处理自主订单。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，自主订单反审核回调复核投产。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 /*
  * 最近修改人员：JY
@@ -87,6 +94,8 @@ public class BusinessDocumentReversalApprovalService {
                 // 与调整建单和生效串行，关联反审核申请期间禁止建立公共调整单。
                 jdbc.queryForObject("SELECT id FROM biz_self_order WHERE id=? FOR UPDATE", Long.class, businessId);
                 OrderAdjustmentService.assertNoPendingAdjustment(jdbc, OrderAdjustmentSource.Type.SELF_ORDER, businessId);
+                // 审批期间下游状态可能变化，落地前在原单锁下复核有效投产。
+                OrderAdjustmentImpact.assertNoSelfProduction(jdbc, businessId);
                 SelfOrderApprovalService.updateStatus(jdbc,businessId,revision,"approved","draft",opinion);
             } else throw new ServiceException("不支持的反审核业务类型");
         }

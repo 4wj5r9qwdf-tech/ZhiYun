@@ -1,4 +1,5 @@
 <!--
+修改标记：ZY-ERP-20261221-工作台按 PO 定位到料及其交付批次
 文件版本：2.2.0
 文件用途：展示生产计划按物料档案汇总的到料情况，并进入批次明细。
 功能目的：主表每种物料一行；批次内分别安排各颜色、规格和录入单位。
@@ -46,11 +47,13 @@ import {
 } from '../utils/productionPlanMaterials'
 
 const props=defineProps<{
-  preview?:PlanMaterialPreview; stages:{value:string;label:string}[]; editable:boolean; loading:boolean; stale:boolean; reviewed:boolean
+  preview?:PlanMaterialPreview; stages:{value:string;label:string}[]; editable:boolean; loading:boolean; stale:boolean; reviewed:boolean; initialPo?:string
 }>()
 const arrangements=defineModel<MaterialArrangement[]>({required:true})
 const emit=defineEmits<{ refresh:[boolean] }>()
-const keyword=ref(''),po=ref<string>(),supply=ref<MaterialSupply>(),category=ref<string>()
+const keyword=ref(''),po=ref(props.initialPo?`po:${props.initialPo}`:undefined),supply=ref<MaterialSupply>(),category=ref<string>()
+const selectedPo=computed(()=>po.value?.startsWith('po:')?po.value.slice(3):undefined)
+const selectedBatch=computed(()=>selectedPo.value?undefined:po.value)
 const selected=ref<string[]>([])
 const bulkOpen=ref(false),bulkDate=ref<string>(),overwrite=ref(false)
 const editorKey=ref<string>()
@@ -73,11 +76,16 @@ const materials=computed(()=>groupArrivalMaterials(rows.value))
 const fullMaterialByKey=computed(()=>new Map(materials.value.map(material=>[material.key,material])))
 const editorMaterial=computed(()=>editorKey.value ? fullMaterialByKey.value.get(editorKey.value) : undefined)
 const supplyOptions=Object.entries(materialSupplyLabels).map(([value,label])=>({value,label}))
-const poOptions=computed(()=>[...new Map(rows.value.flatMap(row=>row.needs.map(need=>
-  [planSourceKey(need.target),planSourceLabel(need.target)] as const))).entries()].map(([value,label])=>({value,label})))
+const poOptions=computed(()=>[
+  ...(props.initialPo?[{value:`po:${props.initialPo}`,label:`${props.initialPo} · 全部批次`}]:[]),
+  ...[...new Map(rows.value.flatMap(row=>row.needs.map(need=>
+    [planSourceKey(need.target),planSourceLabel(need.target)] as const))).entries()].map(([value,label])=>({value,label})),
+])
 const categories=computed(()=>[...new Set(rows.value.map(row=>row.category).filter(Boolean))].map(value=>({value,label:value})))
 function matches(need:MaterialNeed) {
-  return (!po.value || po.value===planSourceKey(need.target)) && (!supply.value || supply.value===need.supply)
+  // 工作台按 PO 定位时保留该 PO 的各交付批次。展开下拉仍可改为单批次或主动清除范围。
+  return (!selectedPo.value || selectedPo.value===need.target.poNumber)
+    && (!selectedBatch.value || selectedBatch.value===planSourceKey(need.target)) && (!supply.value || supply.value===need.supply)
 }
 const filteredMaterials=computed(()=>groupArrivalMaterials(rows.value.filter(row=>
   (!keyword.value || [row.material,row.spec,row.color].some(value=>value.toLowerCase().includes(keyword.value.trim().toLowerCase())))
@@ -264,7 +272,7 @@ function clearObsolete() {
     <a-empty v-else-if="!loading" :description="preview?'当前投产范围暂无可带出的物料':'从 BOM 带出本次投产用料'" />
 
     <ProductionPlanArrivalBatchEditor v-if="editorMaterial" :key="editorMaterial.key" :material="editorMaterial"
-      :arrangements="arrangements" :units="preview?.units || {}" :stages="stages" :po="po" :supply="supply"
+      :arrangements="arrangements" :units="preview?.units || {}" :stages="stages" :po="selectedBatch" :po-number="selectedPo" :supply="supply"
       :editable="editable" :stale="stale" @apply="applyEditor" @close="editorKey=undefined" />
 
     <a-modal v-model:open="bulkOpen" title="批量填写预计到料日" :mask-closable="false" :keyboard="false"

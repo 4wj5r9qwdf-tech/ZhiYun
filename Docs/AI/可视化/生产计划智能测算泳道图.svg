@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 790" width="1400" height="790" role="img"><title>生产计划智能测算，从发起到采纳</title><defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#526981"/></marker></defs>
+<rect x="12" y="10" width="1376" height="68" rx="8" fill="#132e48" stroke="none"/>
+<text x="700.0" y="51.82" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="23" font-weight="700" fill="white">织云 ERP     /     生产计划工作台     ·     智能测算与方案采纳     /     规划示意</text>
+<rect x="12" y="137" width="1376" height="124" rx="8" fill="#eef4fc" stroke="none"/>
+<rect x="20" y="145" width="146" height="108" rx="8" fill="#2456a0" stroke="none"/>
+<text x="93.0" y="205.12" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="18" font-weight="700" fill="white">计划员</text>
+<rect x="12" y="271" width="1376" height="124" rx="8" fill="#eaf7f5" stroke="none"/>
+<rect x="20" y="279" width="146" height="108" rx="8" fill="#08746a" stroke="none"/>
+<text x="93.0" y="339.12" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="18" font-weight="700" fill="white">ERP 任务服务</text>
+<rect x="12" y="405" width="1376" height="124" rx="8" fill="#f4f0fb" stroke="none"/>
+<rect x="20" y="413" width="146" height="108" rx="8" fill="#67429a" stroke="none"/>
+<text x="93.0" y="473.12" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="18" font-weight="700" fill="white">智能体与算法</text>
+<rect x="12" y="539" width="1376" height="124" rx="8" fill="#fcf5eb" stroke="none"/>
+<rect x="20" y="547" width="146" height="108" rx="8" fill="#965418" stroke="none"/>
+<text x="93.0" y="607.12" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="18" font-weight="700" fill="white">ERP 业务服务</text>
+<rect x="194" y="87" width="204" height="42" rx="8" fill="#edf1f6" stroke="none"/>
+<text x="296.0" y="113.78" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="17" font-weight="700" fill="#17314b">01   发起</text>
+<rect x="434" y="87" width="204" height="42" rx="8" fill="#edf1f6" stroke="none"/>
+<text x="536.0" y="113.78" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="17" font-weight="700" fill="#17314b">02   准备</text>
+<rect x="674" y="87" width="204" height="42" rx="8" fill="#edf1f6" stroke="none"/>
+<text x="776.0" y="113.78" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="17" font-weight="700" fill="#17314b">03   计算</text>
+<rect x="914" y="87" width="204" height="42" rx="8" fill="#edf1f6" stroke="none"/>
+<text x="1016.0" y="113.78" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="17" font-weight="700" fill="#17314b">04   复核</text>
+<rect x="1154" y="87" width="204" height="42" rx="8" fill="#edf1f6" stroke="none"/>
+<text x="1256.0" y="113.78" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="17" font-weight="700" fill="#17314b">05   采纳</text>
+<rect x="194" y="159" width="204" height="80" rx="8" fill="white" stroke="#2456a0"/>
+<text x="296.0" y="192.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">选择投产范围</text>
+<text x="296.0" y="215.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">设置班次和目标</text>
+<rect x="194" y="293" width="204" height="80" rx="8" fill="white" stroke="#08746a"/>
+<text x="296.0" y="326.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#08746a">校验员工权限</text>
+<text x="296.0" y="349.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#08746a">去重并创建任务</text>
+<rect x="434" y="293" width="204" height="80" rx="8" fill="white" stroke="#08746a"/>
+<text x="536.0" y="326.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#08746a">检查资料与版本</text>
+<text x="536.0" y="349.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#08746a">生成计算快照</text>
+<rect x="434" y="159" width="204" height="80" rx="8" fill="white" stroke="#2456a0"/>
+<text x="536.0" y="192.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">按提示补齐缺项</text>
+<text x="536.0" y="215.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">继续原任务</text>
+<rect x="434" y="427" width="204" height="80" rx="8" fill="white" stroke="#67429a"/>
+<text x="536.0" y="460.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#67429a">智能体整理约束</text>
+<text x="536.0" y="483.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#67429a">选择计算工具</text>
+<rect x="674" y="427" width="204" height="80" rx="8" fill="white" stroke="#67429a"/>
+<text x="776.0" y="460.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#67429a">计算工序人数</text>
+<text x="776.0" y="483.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#67429a">推演候选排期</text>
+<rect x="674" y="293" width="204" height="80" rx="8" fill="white" stroke="#08746a"/>
+<text x="776.0" y="326.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#08746a">记录结果及风险</text>
+<text x="776.0" y="349.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#08746a">通知发起人</text>
+<rect x="674" y="159" width="204" height="80" rx="8" fill="white" stroke="#2456a0"/>
+<text x="776.0" y="192.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">回到工作台</text>
+<text x="776.0" y="215.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">查看人数与甘特图</text>
+<rect x="914" y="159" width="204" height="80" rx="8" fill="white" stroke="#2456a0"/>
+<text x="1016.0" y="192.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">比较方案与差异</text>
+<text x="1016.0" y="215.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">确认采纳范围</text>
+<rect x="914" y="561" width="204" height="80" rx="8" fill="white" stroke="#965418"/>
+<text x="1016.0" y="594.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#965418">复核权限与版本</text>
+<text x="1016.0" y="617.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#965418">校验余量和资源</text>
+<rect x="1154" y="561" width="204" height="80" rx="8" fill="white" stroke="#965418"/>
+<text x="1256.0" y="594.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#965418">保存业务草稿</text>
+<text x="1256.0" y="617.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#965418">沿用审核与下达流程</text>
+<rect x="1154" y="159" width="204" height="80" rx="8" fill="white" stroke="#2456a0"/>
+<text x="1256.0" y="192.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">查看过期原因</text>
+<text x="1256.0" y="215.94" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="700" fill="#2456a0">重新发起测算</text>
+<polyline points="296,239 296,293" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="398,333 434,333" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="536,293 536,239" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr)"/>
+<path d="M536 288v5" stroke="#526981" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="536,373 536,427" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="638,467 674,467" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="776,427 776,373" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="776,293 776,239" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="878,199 914,199" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="1016,239 1016,561" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="1118,601 1154,601" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="none" marker-end="url(#arr)"/>
+<polyline points="1118,581 1132,581 1132,199 1154,199" fill="none" stroke="#526981" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr)"/>
+<rect x="12" y="686" width="1376" height="42" rx="8" fill="#edf1f6" stroke="none"/>
+<text x="700.0" y="712.44" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="400" fill="#17314b">实线   正常办理路径       ·       虚线   缺资料时补齐，版本过期时重算       ·       无可行排期时仅展示冲突，不能采纳</text>
+<rect x="12" y="736" width="1376" height="44" rx="8" fill="#132e48" stroke="none"/>
+<text x="700.0" y="763.44" text-anchor="middle" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-size="16" font-weight="400" fill="white">计算不占用库存、不派工。采纳只生成草稿，正式下达时仍须核对实际可用料、前序交接和工段余量。</text>
+</svg>

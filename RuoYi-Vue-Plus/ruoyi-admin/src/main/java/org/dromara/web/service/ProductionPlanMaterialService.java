@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.6.1
+ * 文件版本：1.7.0
  * 文件用途：生产计划单内物料到料明细的算料与排期核对。
  * 功能目的：按计划投产量展开已审核 BOM，并核对预计到料对 PO 与工段的覆盖。
  * 设计思路：物料、规格、颜色、库存单位相同可合计，来源 PO、交付批次和供料责任单独保留。
@@ -9,14 +9,14 @@
  * 初始开发人员：待确认
  * 初始开发时间：2026-12-12
  * 当前责任人：待确认
- * 最近修改人员：待确认
+ * 最近修改人员：JY（Codex 辅助）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-12-19
- * 修改标记：ZY-ERP-20261219-套装历史配套，到料正算和可投产量反算共用订单套装配套快照。
- * 最近测试时间：2026-12-19
- * 测试人员：待确认
- * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
- * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-自主投产分项，沿用已存配套及采购用料。
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：Codex 执行已有定向回归；新增路径待组合复测。
+ * 测试范围与记录位置：ProductionPlanMaterialTest、ProductionScheduleBomBasisTest，Maven Surefire 报告。
  * 既有文件头记录（仅供追溯）
  */
 /*
@@ -230,10 +230,42 @@ public class ProductionPlanMaterialService {
                 new ProductionPlanCapacity.Requirement(item.key(),item.supply(),item.quantity())).toList())).toList();
     }
 
+    /** 实际执行沿用每件 BOM 展开。工段归属不完整时返回无法核实，避免漏领。 */
+    public record ExecutionNeed(String materialKey, String label, String supply, BigDecimal perUnit, String bomBasis) {}
+
+    public List<ExecutionNeed> executionNeeds(Map<?,?> order, Map<String,Object> group, Map<String,Object> line,
+                                              String stageKey, Set<String> stages, Map<String,String> assignedStages) {
+        var selected = new LinkedHashMap<>(group);
+        selected.put("lines", List.of(line));
+        var issues = new ArrayList<Issue>();
+        var expanded = expand(order, List.of(selected), true, issues);
+        if (!issues.isEmpty() || expanded.isEmpty()) return null;
+        var materials = expanded.getFirst().materials();
+        var demands = new LinkedHashMap<String,Demand>();
+        for (var item : materials) {
+            if (MIXED.equals(item.supply())) return null;
+            var demand = demands.computeIfAbsent(item.key(), key -> new Demand(key,item.detail()));
+            demand.usageTypes.add(text(item.detail(),"usageType"));
+        }
+        // 首次用料工段取到料计划的明确指定，无法推断的用途须先维护。
+        var requirements = new LinkedHashMap<List<String>,ExecutionNeed>();
+        for (var item : materials) {
+            var demand = demands.get(item.key());
+            String stage = assignedStages.getOrDefault(item.key(),demand.suggestedStage(stages));
+            if (!stages.contains(Objects.toString(stage,""))) return null;
+            if (!stageKey.equals(stage)) continue;
+            var identity = List.of(item.key(),item.supply());
+            requirements.merge(identity,new ExecutionNeed(item.key(),demand.label(),item.supply(),item.quantity(),item.version()),
+                (left,right) -> new ExecutionNeed(left.materialKey(),left.label(),left.supply(),
+                    left.perUnit().add(right.perUnit()),left.bomBasis()));
+        }
+        return List.copyOf(requirements.values());
+    }
+
     private record LineMaterial(String key, String supply, BigDecimal quantity, String version, Map<?,?> detail) {}
     private record LineMaterials(SourceKey target, String lineKey, String label, int production, List<LineMaterial> materials) {}
 
-    /** 按来源 PO、色码和 BOM 位置展开，保留源上已指定的客供与自采分工。 */
+    /** 按投产来源、色码和 BOM 位置展开；自主订单的物料统一按自采跟进。 */
     private List<LineMaterials> expand(Map<?,?> order,List<Map<String,Object>> groups,boolean perPiece,List<Issue> issues) {
         var result = new ArrayList<LineMaterials>();
         var versions = new HashMap<Long,Optional<Long>>();
@@ -241,6 +273,7 @@ public class ProductionPlanMaterialService {
         for (var po : objects(order.get("pos"))) ordersByPo.put(text(po,"number"),po);
         for (var group : groups) {
             var target = target(group);
+            boolean self = "SELF_ORDER".equals(group.get("sourceType"));
             var po = ordersByPo.getOrDefault(target.poNumber(),Map.of());
             var originals = new HashMap<String,Map<?,?>>();
             for (var line : objects(po.get("lines"))) originals.put(text(line,"key"),line);
@@ -265,7 +298,11 @@ public class ProductionPlanMaterialService {
                     int count = perPiece?1:production;
                     // 到料和反算共用原订单配套。缺少来源的历史行也不能改用款式档案凑出数量。
                     bom = StyleBomController.isOrderSet(setSpecId,sourceSpec.get("productionMode"))
-                        ? boms.previewFromOrderSetSnapshot(version.get(),styleId,count,original.get("configuration"))
+                        ? boms.previewFromOrderSetSnapshot(version.get(),styleId,count,
+                            self?selfOrderConfiguration(sourceSpec):original.get("configuration"))
+                        // 自主单款与独立子款均使用已承接的色码，即使档案后来停用。
+                        : self ? boms.previewFromOrderSnapshot(version.get(),styleId,count,false,
+                            List.of(new StyleBomController.Selection(styleId,id(line,"colorId"),id(line,"sizeId"),1)))
                         : boms.preview(version.get(),count,setSpecId,id(line,"colorId"),id(line,"sizeId")).getData();
                 } catch (ServiceException error) {
                     issues.add(new Issue(target,label+"："+error.getMessage()));
@@ -281,8 +318,8 @@ public class ProductionPlanMaterialService {
                     if (quantity.signum() <= 0) continue;
                     String key = String.join(":",List.of(text(detail,"materialId"),text(detail,"materialVariantId"),
                         text(detail,"materialColorId"),text(detail,"unitId")));
-                    String source = supply(po,order,original);
-                    if (!MIXED.equals(source) && order.get("sources") instanceof Map<?,?> overrides) {
+                    String source = self?PURCHASE:supply(po,order,original);
+                    if (!self && !MIXED.equals(source) && order.get("sources") instanceof Map<?,?> overrides) {
                         String override = text(overrides,lineKey+":"+version.get()+":"+text(detail,"slotId"));
                         if (CUSTOMER.equals(override) || PURCHASE.equals(override)) source = override;
                     }
@@ -293,6 +330,16 @@ public class ProductionPlanMaterialService {
             }
         }
         return result;
+    }
+
+    /** 自主投产已复制审核时的配套子款，不读取当前商品配套档案。 */
+    static List<Map<String,Object>> selfOrderConfiguration(Map<?,?> line) {
+        return objects(line.get("children")).stream().map(child -> {
+            Map<String,Object> selection=new LinkedHashMap<>();
+            selection.put("childId",child.get("styleId"));
+            for (var field:List.of("colorId","sizeId","quantity")) selection.put(field,child.get(field));
+            return selection;
+        }).toList();
     }
 
     /** 只带出当前物料启用的采购或辅助单位。库存单位变化时不能沿用对旧库存单位的系数。 */

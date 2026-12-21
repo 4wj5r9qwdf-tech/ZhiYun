@@ -1,5 +1,12 @@
 /*
- * 文件版本：1.0.1
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 文件版本：1.1.0
  * 文件用途：维护两类订单共用的调整单、核准流程和下游任务。
  * 功能目的：按原单保存前后值，逐单提交、审核或退回，并原子更新原单有效值。
  * 设计思路：调整文档与原单分别校验版本，发起流程时固定审阅内容，生效时重新核对下游。
@@ -27,6 +34,13 @@
  * 最近修改时间：2026-12-21
  * 最近测试时间：2026-12-21
  * 测试人员：Codex
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，自主投产草稿沿用办理约束。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 package org.dromara.web.service;
 
@@ -679,8 +693,9 @@ public class OrderAdjustmentService {
             SELECT EXISTS (
                 SELECT 1 FROM biz_order_adjustment_task t JOIN biz_order_adjustment a ON a.id=t.adjustment_id
                 LEFT JOIN biz_order_adjustment_task_replacement replacement ON replacement.task_id=t.id AND replacement.superseded_at IS NULL
-                JOIN biz_material_demand_plan p ON p.id=COALESCE(replacement.replacement_id,t.target_id) AND p.order_id=a.order_id
-                WHERE t.id=? AND t.target_type='MATERIAL_DEMAND_PLAN' AND a.source_type='CUSTOMER_ORDER'
+                JOIN biz_material_demand_plan p ON p.id=COALESCE(replacement.replacement_id,t.target_id) AND ((a.source_type='CUSTOMER_ORDER' AND p.order_id=a.order_id)
+                    OR (a.source_type='SELF_ORDER' AND p.self_order_id=a.order_id))
+                WHERE t.id=? AND t.target_type='MATERIAL_DEMAND_PLAN'
                     AND p.deleted_at IS NULL
                     AND (p.status='submitted' OR p.status='draft' AND (
                         replacement.replacement_id IS NOT NULL OR p.submitted_by IS NOT NULL
@@ -692,8 +707,10 @@ public class OrderAdjustmentService {
             ) OR EXISTS (
                 SELECT 1 FROM biz_order_adjustment_task t JOIN biz_order_adjustment a ON a.id=t.adjustment_id
                 LEFT JOIN biz_order_adjustment_task_replacement replacement ON replacement.task_id=t.id AND replacement.superseded_at IS NULL
-                JOIN biz_production_plan p ON p.id=COALESCE(replacement.replacement_id,t.target_id) AND p.order_id=a.order_id
-                WHERE t.id=? AND t.target_type='PRODUCTION_PLAN' AND a.source_type='CUSTOMER_ORDER'
+                JOIN biz_production_plan p ON p.id=COALESCE(replacement.replacement_id,t.target_id)
+                  AND ((a.source_type='CUSTOMER_ORDER' AND p.order_id=a.order_id)
+                    OR (a.source_type='SELF_ORDER' AND p.self_order_id=a.order_id))
+                WHERE t.id=? AND t.target_type='PRODUCTION_PLAN'
                     AND p.status='draft' AND p.deleted_at IS NULL AND nullif(p.document->>'outputConfirmedAt','') IS NULL
             )
             """, Boolean.class, taskId, taskId));

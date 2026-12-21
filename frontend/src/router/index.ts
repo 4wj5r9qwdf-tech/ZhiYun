@@ -1,4 +1,5 @@
 /*
+ * 修改标记：ZY-ERP-20261221-独立班组任务入口，按执行权限访问。最近修改人员：JY（Codex 辅助）。最近修改时间：2026-12-21。
  * 文件版本：1.0.0
  * 文件用途：支撑织云 ERP 前端的index启动、路由、布局或样式。
  * 功能目的：支撑织云 ERP 前端的index启动、路由、布局或样式。
@@ -109,7 +110,9 @@ const router = createRouter({
       // 旧书签进入研发的正式入口，沿用目标页的权限校验和模块高亮。
       { path: 'stages', redirect: { name: 'ProductionStageManage' } },
       { path: 'operations', redirect: { name: 'ProductionOperationManage' } },
-      { path: 'plans', name: 'ProductionPlanManage', component: () => import('../views/ProductionPlanManage.vue'), meta: { title: '生产计划单', tab: true } },
+      { path: 'plans', name: 'ProductionPlanManage', component: () => import('../views/ProductionWorkbench.vue'), meta: { title: '生产计划工作台', tab: true } },
+      { path: 'my-tasks', name: 'MyProductionTasks', component: () => import('../components/ProductionTaskPanel.vue'), props: { standalone:true, orderId:'', sourceType:'', schedules:[], plans:[] }, meta: { title: '我的生产任务', tab: true } },
+      { path: 'legacy-plans', name: 'LegacyProductionPlanManage', component: () => import('../views/ProductionPlanManage.vue'), meta: { title: '历史生产计划', tab: true } },
       { path: 'output-plans', name: 'OutputPlanManage', component: () => import('../views/ProductionPlanManage.vue'), props: { outputOnly: true }, meta: { title: '投产计划', tab: true } },
       { path: 'production-material-demand', name: 'ProductionMaterialDemand', redirect: to => ({
         name:'MaterialDemandPlanManage',query:to.query.workId?{legacyWorkId:to.query.workId}
@@ -200,6 +203,8 @@ const ROUTE_PERMS: Record<string, string> = {
   ProductionStageManage: 'production:stage:list',
   ProductionOperationManage: 'production:operation:list',
   ProductionPlanManage: 'production:plan:list',
+  MyProductionTasks: 'production:task:execute',
+  LegacyProductionPlanManage: 'production:plan:list',
   OutputPlanManage: 'production:plan:list',
   ...Object.fromEntries(Object.values(PRODUCTION_WORK).map(page=>[page.route,'production:plan:list'])),
   StyleBomManage: 'rd:bom:list',
@@ -234,6 +239,7 @@ router.beforeEach(async (to, from) => {
     const tabs = useTabsStore()
     // 更名或移到其他模块的旧标签先换成正式路由，再复核权限。筛选参数保留在链接中。
     tabs.tabs = tabs.tabs.map(tab => {
+      if (tab.name === 'ProductionPlanManage') return { ...tab, title:'生产计划工作台' }
       if (tab.name === 'WarehouseLocationManage') {
         return { ...tab, name: 'WarehouseLayoutManage', title: '仓库布局', path: tab.path.replace(/^\/stock\/locations(?=[?#]|$)/, '/stock/layout') }
       }
@@ -255,6 +261,23 @@ router.beforeEach(async (to, from) => {
   const need = ROUTE_PERMS[to.name as string]
   if (need && token && !canEnter(need)) {
     return { name: 'Workbench' }
+  }
+  // 保留旧单链接和分项返回入口。来源只能从已授权的投产详情解析，不能用投产主键猜订单。
+  if (to.name==='ProductionPlanManage' && !to.query.orderId) {
+    const planId=to.query.planId || to.query.id
+    if (typeof planId==='string' && /^\d+$/.test(planId)) {
+      try {
+        const api=(await import('../api')).default
+        const {data}=await api.get('/production/plans/'+planId+'/output')
+        if (lockedPage.value) return false
+        if (data?.sourceOrderId) return {name:'ProductionPlanManage',replace:true,
+          query:{...to.query,planId,orderId:data.sourceOrderId,sourceType:data.sourceType}}
+      } catch {
+        if (lockedPage.value) return false
+      }
+      // 已取消或无权限的原单由原详情接口提示，不能降级到其他订单。
+      return {name:'OutputPlanManage',query:{planId},replace:true}
+    }
   }
   // 浏览器标签标题：织云 ERP - <页面标题>
   const t = to.meta?.title as string | undefined

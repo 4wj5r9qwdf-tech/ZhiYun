@@ -51,6 +51,44 @@ class ProductionPlanWorkTest {
     private final OrderInput saved=plan(List.of(FIRST,SECOND),DAY,"original");
 
     @Test
+    void arrivalProjectionMergesBatchesButKeepsEachDocumentIndependent() {
+        var first = new org.dromara.web.service.ProductionPlanMaterialService.Batch(DAY,"purchase",java.math.BigDecimal.ONE,List.of(),null);
+        var second = new org.dromara.web.service.ProductionPlanMaterialService.Batch(DAY.plusDays(1),"purchase",java.math.BigDecimal.TEN,List.of(),null);
+        var a = new org.dromara.web.service.ProductionPlanMaterialService.Arrangement("fabric","cut",List.of(first));
+        var b = new org.dromara.web.service.ProductionPlanMaterialService.Arrangement("fabric","cut",List.of(second));
+        var rows = new java.util.LinkedHashMap<String,org.dromara.web.service.ProductionPlanMaterialService.Arrangement>();
+        var defaults=new java.util.HashSet<String>();
+        ProductionPlanController.appendArrangements(rows,List.of(a),defaults);
+        ProductionPlanController.appendArrangements(rows,List.of(b),defaults);
+        assertEquals(List.of(first,second),rows.get("fabric").batches());
+        assertEquals(List.of(first),a.batches());
+        assertThrows(ServiceException.class,()->ProductionPlanController.appendArrangements(rows,List.of(a,a),defaults));
+        var other = new org.dromara.web.service.ProductionPlanMaterialService.Arrangement("fabric","sew",List.of(first));
+        assertThrows(ServiceException.class,()->ProductionPlanController.appendArrangements(rows,List.of(other),defaults));
+        var implicit=new org.dromara.web.service.ProductionPlanMaterialService.Arrangement("fabric",null,List.of(second));
+        ProductionPlanController.appendArrangements(rows,List.of(implicit),defaults);
+        var recommended=new org.dromara.web.service.ProductionPlanMaterialService.Row("fabric","","","","","","cut","",List.of(),List.of());
+        ProductionPlanController.checkDefaultStages(defaults,List.copyOf(rows.values()),List.of(recommended));
+        assertThrows(ServiceException.class,()->ProductionPlanController.checkDefaultStages(defaults,List.of(other),List.of(recommended)));
+    }
+
+    @Test
+    void pendingReviewArrivalStillProtectsItsOwnDelivery() {
+        var target=new SourceKey("PO",1);
+        var removed=Map.of(target,SECOND);
+        var selected=java.util.Set.of(new SourceKey("PO",0));
+        var allocation=new org.dromara.web.service.ProductionPlanMaterialService.Allocation(target,java.math.BigDecimal.ONE);
+        var batch=new org.dromara.web.service.ProductionPlanMaterialService.Batch(DAY,"purchase",java.math.BigDecimal.ONE,List.of(allocation),null);
+        var material=new org.dromara.web.service.ProductionPlanMaterialService.Arrangement("old",null,List.of(batch));
+        var detail=new OrderInput(1,null,null,null,null,null,null,null,List.of(material),"old",null,null);
+        var legacy=new OrderInput(1,null,null,"split",null,List.of(new Arrival(DAY,List.of(target))),null,null,null,null,null,null);
+        for (var document:List.of(detail,legacy)) {
+            assertThrows(ServiceException.class,()->ProductionPlanController.rejectRemovingArrangedSources(document,removed,selected));
+            ProductionPlanController.rejectRemovingArrangedSources(document,removed,java.util.Set.of(target));
+        }
+    }
+
+    @Test
     void orderArrivalReadsItsSavedStagesAndRetainsTheLegacyFallback() {
         var configured = List.of(new Stage("stage-7","水洗",null,null), new Stage("stage-9","包装",null,null));
         var stored = Map.<String,Object>of("payload",Map.of("document",Map.of("stages",List.of(

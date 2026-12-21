@@ -1,4 +1,10 @@
 /*
+ * 修改标记：ZY-ERP-20261221-自主投产物料需求，公共算料使用原规格字符串行键，兼容客户 UUID 和自主来源。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 测试状态：后端结果见本次统一投产组合验证。
  * 文件版本：1.0.2
  * 文件用途：客户订单与物料需求计划共用的 BOM 算料。
  * 功能目的：从已审核 BOM 和订单规格生成用量、供料及采购单位参考。
@@ -29,12 +35,10 @@
  */
 package org.dromara.web.service;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.json.utils.JsonUtils;
-import org.dromara.web.controller.CustomerOrderController.Input;
-import org.dromara.web.controller.CustomerOrderController.Line;
-import org.dromara.web.controller.CustomerOrderController.Po;
 import org.dromara.web.controller.StyleBomController;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -54,6 +58,14 @@ public class OrderMaterialCalculation {
     public record SourceLine(String poNumber,String lineKey) {}
     public record DemandQuantity(int quantity,Integer deliveryIndex,LocalDate dueDate) {}
 
+    // 算料只读规格和供料。客户键仍由录单入口校验 UUID，自主投产键保留原规格与子款关系。
+    @JsonIgnoreProperties(ignoreUnknown=true)
+    private record Input(List<Po> pos,String supply,Map<String,String> sources) {}
+    @JsonIgnoreProperties(ignoreUnknown=true)
+    private record Po(String number,LocalDate due,String supply,List<Line> lines) {}
+    @JsonIgnoreProperties(ignoreUnknown=true)
+    private record Line(String key,Long styleId,Long colorId,Long sizeId,Long setSpecId,Integer quantity,String supply) {}
+
     /** 校验订单与 PO 默认值，空值用于继承或读取旧单。 */
     public static String supplyMode(String value) {
         if (value==null || value.isBlank()) return null;
@@ -71,6 +83,7 @@ public class OrderMaterialCalculation {
                                               Map<Long,Long> outputBomVersions) {
         // 输入模型只承载规格与数量，套装配套从受信任的订单文档单独索引，录单请求无法注入。
         var input = JsonUtils.parseObject(JsonUtils.toJsonString(document),Input.class);
+        boolean self="SELF_ORDER".equals(document.get("sourceType"));
         var savedLines = savedLines(document);
         var result = new ArrayList<Map<String,Object>>();
         var purchaseUnits = new HashMap<String,List<Map<String,Object>>>();
@@ -96,9 +109,18 @@ public class OrderMaterialCalculation {
             var savedLine = savedLines.getOrDefault(source,Map.of());
             for (var scope:scopes) {
                 // 子款色码与件数由历史订单固定，单款仍按订单自身的颜色和尺码匹配。
-                var preview = StyleBomController.isOrderSet(line.setSpecId(),savedLine.get("productionMode"))
-                    ? boms.previewFromOrderSetSnapshot(bomId,line.styleId(),scope.quantity(),savedLine.get("configuration"))
-                    : boms.preview(bomId,scope.quantity(),line.setSpecId(),line.colorId(),line.sizeId()).getData();
+                Map<String,Object> preview;
+                if (StyleBomController.isOrderSet(line.setSpecId(),savedLine.get("productionMode"))) {
+                    preview=boms.previewFromOrderSetSnapshot(bomId,line.styleId(),scope.quantity(),savedLine.get("configuration"));
+                } else if (self) {
+                    // 自主单款及拆分子款的配色配码已随审核投产固化，档案后来停用规格不替换原规格。
+                    if (line.colorId()==null || line.sizeId()==null || line.colorId()<=0 || line.sizeId()<=0)
+                        throw new ServiceException("自主投产规格缺少原订单颜色或尺码，请核对投产范围");
+                    var selection=new StyleBomController.Selection(line.styleId(),line.colorId(),line.sizeId(),1);
+                    preview=boms.previewFromOrderSnapshot(bomId,line.styleId(),scope.quantity(),false,List.of(selection));
+                } else {
+                    preview=boms.preview(bomId,scope.quantity(),line.setSpecId(),line.colorId(),line.sizeId()).getData();
+                }
                 if (complete && preview.get("gaps") instanceof Collection<?> gaps && !gaps.isEmpty())
                     throw new ServiceException("PO "+po.number()+" 的用料不完整："+gaps);
                 var item = new LinkedHashMap<String,Object>(preview);

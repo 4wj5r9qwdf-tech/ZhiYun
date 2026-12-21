@@ -1,5 +1,12 @@
 /*
- * 文件版本：1.2.2
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 文件版本：1.3.0
  * 文件用途：处理自主生产订单的候选、草稿保存、查询和流转。
  * 功能目的：按有效规格录入生产目标，并复用共享审批。
  * 设计思路：使用款式与规格标识定位明细，由服务端固定品牌、配套及可选 SKU。
@@ -12,9 +19,10 @@
  * 最近修改人员：Codex（整合）
  * 最近修改时间：2026-12-19
  * 修改标记：ZY-ERP-20261217-自主订单，整合自主订单规格与审批，保存规格与款式删除互斥。
- * 最近测试时间：2026-12-19
+ * 修改标记：统一投产，补发 SKU 展示共用历史配套与分类比对。
+ * 最近测试时间：待复测
  * 测试人员：Codex（整合）
- * 测试状态：隔离 PostgreSQL 及 Maven 回归通过。
+ * 测试状态：待复测自主订单历史快照和统一投产回读。
  * 测试范围与记录位置：SelfOrderContractTest、SelfOrderApprovalContractTest、StyleOrderSnapshotDeletionTest，见 Maven Surefire 报告。
  */
 /*
@@ -43,6 +51,7 @@ import org.dromara.system.controller.system.BusinessAudit;
 import org.dromara.web.service.CategoryAccessService;
 import org.dromara.web.service.OrderMaterialCalculation;
 import org.dromara.web.service.SelfOrderApprovalService;
+import org.dromara.web.service.SelfOrderSkuDisplay;
 import org.dromara.web.service.OrderApprovedSchedule;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
@@ -110,7 +119,7 @@ public class SelfOrderController {
             SELECT s.style_id::text AS id,s.internal_code AS "styleCode",s.style_name AS name,
                    s.production_mode AS "productionMode",s.category_id::text AS "categoryId",
                    b.id::text AS "brandId",b.name AS "brandName"
-            FROM rd_style s LEFT JOIN biz_brand b ON b.id=s.brand_id WHERE s.status='0'
+            FROM rd_style s LEFT JOIN biz_brand b ON b.id=s.brand_id WHERE s.status='0' AND NOT s.set_only
             """);
         var args=new ArrayList<Object>();
         appendStyleScope(query,args);
@@ -369,27 +378,18 @@ public class SelfOrderController {
 
     /** 数据范围由款式分类授权确定，规格处于有效状态后才能作为新订单来源。 */
     private void checkStyle(Long styleId) {
-        var query = new StringBuilder("SELECT 1 FROM rd_style s WHERE s.style_id=? AND s.status='0'");
+        var query = new StringBuilder("SELECT 1 FROM rd_style s WHERE s.style_id=? AND s.status='0' AND NOT s.set_only");
         var args = new ArrayList<Object>();
         args.add(styleId);
         appendStyleScope(query,args);
         if (jdbc.queryForList(query.toString(),args.toArray()).isEmpty()) {
-            throw new ServiceException("款式已停用或超出当前分类范围");
+            throw new ServiceException("款式仅限套装使用、已停用或超出当前分类范围");
         }
     }
 
     /** 父款和所有子款均须在员工的款式分类范围。 */
     private void appendStyleScope(StringBuilder query,List<Object> args) {
-        var scope=categories.scope();
-        query.append(" AND (");
-        categories.appendScope(query,args,"s.category_id",scope);
-        query.append("""
-            ) AND NOT EXISTS (
-                SELECT 1 FROM rd_style_member m JOIN rd_style child ON child.style_id=m.child_id
-                WHERE m.style_id=s.style_id AND NOT (
-            """);
-        categories.appendScope(query,args,"child.category_id",scope);
-        query.append("))");
+        SelfOrderSkuDisplay.appendStyleScope(categories,query,args);
     }
 
     /** 新调用直接传款式和规格。旧调用按 SKU 查询归属规格，再执行相同的有效性校验。 */
@@ -419,7 +419,7 @@ public class SelfOrderController {
                    c.spec_key AS "specKey",c.color_name AS "colorName",c.size_name AS "sizeName"
             FROM rd_style_sku_candidate c JOIN rd_style s USING(style_id)
             LEFT JOIN rd_style_sku h USING(style_id,spec_key)
-            WHERE c.style_id=? AND c.spec_key=?
+            WHERE c.style_id=? AND c.spec_key=? AND NOT s.set_only FOR SHARE OF s
             """,spec.styleId(),spec.specKey());
         if (rows.isEmpty()) throw new ServiceException("所选规格已停用或失效，请重新选择");
         var snapshot = rows.getFirst();
@@ -506,33 +506,7 @@ public class SelfOrderController {
             }
         }
         var missing = lines.stream().filter(line -> line.get("skuId")==null && line.get("skuCode")==null).toList();
-        if (missing.isEmpty()) return;
-
-        // SKU 的配套使用数值数组，订单用具名字段。逐项转成相同的文本数组后按子款主键比较。
-        var query = new StringBuilder("""
-            SELECT line.ordinality AS position,h.id::text AS id,h.code
-            FROM ROWS FROM (jsonb_to_recordset(?::jsonb) AS ("styleId" bigint,"specKey" text,configuration jsonb))
-                 WITH ORDINALITY AS line
-            JOIN rd_style_sku h ON h.style_id=line."styleId" AND h.spec_key=line."specKey"
-            JOIN rd_style s ON s.style_id=h.style_id
-            WHERE (h.spec_key LIKE 'single:%' OR (
-                h.spec_key LIKE 'set:%' AND h.set_items<>'[]'::jsonb
-                AND CASE WHEN jsonb_typeof(line.configuration)='array' THEN
-                    (SELECT jsonb_agg(jsonb_build_array(item->>'childId',item->>'colorId',item->>'sizeId',item->>'quantity')
-                     ORDER BY item->>'childId') FROM jsonb_array_elements(line.configuration) AS item) END
-                    = (SELECT jsonb_agg(jsonb_build_array(item->>0,item->>1,item->>2,item->>3)
-                        ORDER BY item->>0) FROM jsonb_array_elements(h.set_items) AS item)
-            ))
-            """);
-        var args = new ArrayList<Object>();
-        args.add(JsonUtils.toJsonString(missing));
-        // 原快照按订单权限显示，新增的档案编码还须遵循当前款式分类范围。
-        appendStyleScope(query,args);
-        // 同一页多张订单可能有相同规格、不同历史配套。仅凭序号回填通过配套比对的那一行。
-        for (var row : jdbc.queryForList(query.toString(),args.toArray())) {
-            int index = ((Number)row.get("position")).intValue()-1;
-            missing.get(index).put("supplementedSku",Map.of("id",row.get("id"),"code",row.get("code")));
-        }
+        SelfOrderSkuDisplay.supplement(jdbc,categories,missing);
     }
 
     @SuppressWarnings("unchecked")

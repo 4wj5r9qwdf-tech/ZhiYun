@@ -1,7 +1,14 @@
 /*
- * 文件版本：1.17.0
+ * 修改标记：ZY-ERP-20261221-自主投产分项，按已存来源处理到料、排期与外协
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 文件版本：1.19.0
  * 文件用途：生产计划单的来源查询、草稿保存、确认、取消和删除。
- * 功能目的：从已审核订单按 PO 和交付批次分配色码投产数量，保存工段时间及外协范围。
+ * 功能目的：从已审核客户和自主订单按来源规格分配投产数量，保存承接范围与计划快照。
  * 设计思路：用来源订单行锁串行处理数量分配，用计划修订号保护并发编辑。
  * 实现方法：规划快照使用订单只读字段和校验后的计划输入；确认前复核来源、数量、日期及外协范围。
  * 关键约束：排除价格字段；负加裁只减少投产量；已取消或已删除计划不占承接量；确认后锁定草稿内容。
@@ -15,6 +22,7 @@
  * 修改标记：ZY-ERP-20261219-历史代码首轮审查，按有效的订单来源版本引用独立需求。
  * 修改标记：ZY-ERP-20261219-投产算料依据，排期保留原 BOM 的需求算料依据。
  * 修改标记：公共订单调整，正式审批后核对关联投产目标。
+ * 修改标记：统一投产，区分两类原单外键、承接范围及客户专用旧入口。
  * 最近测试时间：待复测
  * 测试人员：JY
  * 测试状态：待隔离回归。
@@ -57,6 +65,7 @@ import org.dromara.web.service.ProductionDemandBasisService;
 import org.dromara.web.service.ProductionDemandBasisService.Reference;
 import org.dromara.web.service.ProductionPlanMaterialService;
 import org.dromara.web.service.ProductionPlanMaterialService.Arrangement;
+import org.dromara.web.service.SelfOrderProductionSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -73,8 +82,13 @@ import java.util.*;
 @SaCheckPermission("production:plan:list")
 public class ProductionPlanController {
     private static final int PLAN_LINE_QUANTITY_LIMIT = 10_000_000;
+    private static final String CUSTOMER_ORDER = "CUSTOMER_ORDER";
+    private static final String SELF_ORDER = "SELF_ORDER";
     private static final String PLAN = """
         SELECT p.id::text AS id,p.plan_no AS "planNo",p.order_id::text AS "orderId",p.order_revision AS "orderRevision",
+               CASE WHEN p.self_order_id IS NULL THEN 'CUSTOMER_ORDER' ELSE 'SELF_ORDER' END AS "sourceType",
+               COALESCE(p.self_order_id,p.order_id)::text AS "sourceOrderId",
+               p.document->>'companyName' AS "companyName",p.document->>'targetDate' AS "targetDate",p.document->>'batch' AS batch,
                p.po_number AS "poNumber",p.delivery_index AS "deliveryIndex",p.status,p.revision,
                p.document->>'orderNo' AS "orderNo",p.document->>'customerName' AS "customerName",
                p.document->>'dueDate' AS "dueDate", (p.document->>'productionTotal')::bigint AS "productionTotal",
@@ -134,7 +148,12 @@ public class ProductionPlanController {
     public record Input(String poNumber, Integer deliveryIndex, Integer revision, List<Quantity> lines,
                         LocalDate materialDate, LocalDate shippingDate, List<Stage> stages, List<Outsourcing> outsourcing, String remark) {}
     public record Action(Integer revision, String reason) {}
-    public record SourceKey(String poNumber, Integer deliveryIndex) {}
+    public record SourceKey(String poNumber, Integer deliveryIndex) {
+        public SourceKey {
+            // 自主投产只有一个无 PO、无批次的范围，null 和空字符串使用同一分配键。
+            poNumber=clean(poNumber);
+        }
+    }
     public record BatchInput(List<SourceKey> sources) {}
     public record StageDates(String key, LocalDate start, LocalDate end) {}
     public record Arrival(LocalDate date,List<SourceKey> targets) {}
@@ -142,7 +161,11 @@ public class ProductionPlanController {
     public record GroupInput(String poNumber,Integer deliveryIndex,String dueDate,List<Quantity> lines,
                              List<StageDates> stageOverrides,LocalDate shippingOverride,List<Outsourcing> outsourcing) {}
     @JsonIgnoreProperties(ignoreUnknown=true)
-    public record OutputGroup(String poNumber,Integer deliveryIndex,String dueDate,List<Quantity> lines) {}
+    public record OutputGroup(String poNumber,Integer deliveryIndex,String dueDate,List<Quantity> lines,String scopeKey) {
+        public OutputGroup(String poNumber,Integer deliveryIndex,String dueDate,List<Quantity> lines) {
+            this(poNumber,deliveryIndex,dueDate,lines,null);
+        }
+    }
     @JsonIgnoreProperties(ignoreUnknown=true)
     public record OutputInput(Integer revision,List<OutputGroup> groups,String planningMethod,
                               List<ProductionPlanCapacity.Supply> estimatedSupplies,Reference demandBasis) {}
@@ -158,20 +181,23 @@ public class ProductionPlanController {
     private static final Map<String,String> WORK_TITLES = Map.of(
         "arrival","到料计划","schedule","生产排期","outsourcing","外协安排","demand","投产物料需求");
     private static final Map<String,String> WORK_PREFIXES = Map.of("arrival","DL","schedule","PQ","outsourcing","WX","demand","WL");
-    private static final Set<String> MULTI_WORK = Set.of("schedule","outsourcing");
+    private static final Set<String> MULTI_WORK = Set.of("schedule","outsourcing","arrival");
     private static final String WORK_FIELDS = """
         id::text AS id,work_no AS "workNo",kind,revision,updated_at AS "savedAt",created_at AS "createdAt",
         created_by::text AS "createdBy",updated_by::text AS "updatedBy",
-        order_id::text AS "orderId",plan_id::text AS "planId",order_based AS "orderBased"
+        order_id::text AS "orderId",self_order_id::text AS "selfOrderId",plan_id::text AS "planId",order_based AS "orderBased"
         """;
-    public record OrderArrivalInput(Integer revision,Integer workRevision,List<Arrangement> materialArrivals,String materialBasis) {}
+    public record OrderArrivalInput(Integer revision,Integer workRevision,List<Arrangement> materialArrivals,String materialBasis,Long workId) {}
     public record ArrivalReference(Integer workRevision,Long planId) {}
+    private record PlanSource(Long id,boolean self) {}
 
     /** 选择器按订单分页；通过 PO 搜索时仍显示该订单完整的 PO 概况。 */
     @GetMapping("/order-options")
     @SaCheckPermission({"production:plan:list","production:plan:add"})
     public R<Map<String,Object>> orderOptions(@RequestParam(defaultValue="") String keyword,
-                                              @RequestParam(defaultValue="1") int page) {
+                                              @RequestParam(defaultValue="1") int page,
+                                              @RequestParam(defaultValue=CUSTOMER_ORDER) String sourceType) {
+        if (selfSource(sourceType)) return R.ok(SelfOrderProductionSource.options(jdbc,keyword,page));
         String from="""
             FROM biz_customer_order o WHERE o.status='approved'
               AND NOT EXISTS(SELECT 1 FROM biz_document_reversal_request r WHERE r.business_type='customer_order_unapprove'
@@ -182,7 +208,8 @@ public class ProductionPlanController {
         String match="%"+keyword.trim()+"%";
         Long total=jdbc.queryForObject("SELECT count(*) "+from,Long.class,match,match,match);
         var rows=jdbc.queryForList("""
-            SELECT o.id::text AS "orderId",o.order_no AS "orderNo",o.document->>'customerName' AS "customerName",
+            SELECT 'CUSTOMER_ORDER' AS "sourceType",o.id::text AS "sourceOrderId",o.id::text AS "orderId",
+                o.order_no AS "orderNo",o.document->>'customerName' AS "customerName",
                 jsonb_array_length(o.document->'pos') AS "poCount"
             """+from+" ORDER BY o.id DESC LIMIT 15 OFFSET ?",match,match,match,(Math.max(page,1)-1L)*15);
         return R.ok(Map.of("rows",rows,"total",total));
@@ -190,10 +217,23 @@ public class ProductionPlanController {
 
     @GetMapping("/order-options/{orderId}")
     @SaCheckPermission({"production:plan:list","production:plan:add"})
-    public R<Map<String,Object>> orderOption(@PathVariable Long orderId) {
+    public R<Map<String,Object>> orderOption(@PathVariable Long orderId,
+                                             @RequestParam(defaultValue=CUSTOMER_ORDER) String sourceType) {
+        if (selfSource(sourceType)) {
+            var source=SelfOrderProductionSource.read(jdbc,orderId,false);
+            var group=SelfOrderProductionSource.group(jdbc,orderId,null,source);
+            var option=new LinkedHashMap<>(group);
+            option.remove("lines");
+            option.put("orderId",null);
+            var groups=hasAvailableLines(group)?List.of(group):List.<Map<String,Object>>of();
+            SelfOrderProductionSource.supplementSkus(jdbc,groups);
+            option.put("groups",groups);
+            option.put("stages",defaultStages());
+            return R.ok(option);
+        }
         var source=order(orderId,false);
         var document=JsonUtils.parseMap(source.get("document").toString());
-        return R.ok(Map.of("orderId",orderId.toString(),"orderNo",source.get("order_no"),
+        return R.ok(Map.of("sourceType",CUSTOMER_ORDER,"sourceOrderId",orderId.toString(),"orderId",orderId.toString(),"orderNo",source.get("order_no"),
             "customerName",text(document,"customerName"),
             "supply",ProductionPlanMaterialService.supply(Map.of(),document,Map.of()),
             "groups",availableGroups(orderId,null,source),"stages",defaultStages()));
@@ -208,7 +248,7 @@ public class ProductionPlanController {
         Long orderId=Long.valueOf(text(demand,"orderId"));
         var source=order(orderId,false);
         demandBasisService.checkOrder(demand,orderId,source.get("revision"));
-        var option=new LinkedHashMap<>(orderOption(orderId).getData());
+        var option=new LinkedHashMap<>(orderOption(orderId,CUSTOMER_ORDER).getData());
         option.put("demandBasis",ProductionDemandBasisService.reference(demand));
         return R.ok(option);
     }
@@ -289,27 +329,43 @@ public class ProductionPlanController {
     @GetMapping("/{id}/document")
     public R<Map<String,Object>> orderDetail(@PathVariable Long id) {
         var row=read(id,false);
+        rejectSelfForLegacyWork(row);
+        return outputDetail(row,id);
+    }
+
+    /** 统一投产详情使用计划主键；旧生产计划详情保持客户口径。 */
+    @GetMapping("/{id}/output")
+    public R<Map<String,Object>> outputDetail(@PathVariable Long id) {
+        return outputDetail(read(id,false),id);
+    }
+
+    private R<Map<String,Object>> outputDetail(Map<String,Object> row,Long id) {
+        boolean self=isSelfPlan(row);
         var document=editableSnapshot(row);
+        var displayGroups=new ArrayList<>(objects(document.get("groups")));
         row.put("document",document);
         var work=workRows(id);
         row.put("workDocuments",workDocuments(work));
         var related=new ArrayList<>(work);
         // 订单级到料可以先于投产存在。调度台给出追溯入口，预计齐料仍使用本投产范围的实际分配。
-        related.addAll(jdbc.queryForList("SELECT "+WORK_FIELDS+" FROM biz_production_work WHERE order_based AND order_id=?",
-            Long.valueOf(text(row,"orderId"))));
+        if (!self) {
+            related.addAll(jdbc.queryForList("SELECT "+WORK_FIELDS+" FROM biz_production_work WHERE order_based AND order_id=?",
+                Long.valueOf(text(row,"orderId"))));
+        }
         row.put("workDocumentsByKind",summarizeWork(related));
         row.put("supply",document.get("supply"));
         if ("draft".equals(row.get("status")) && StpUtil.hasPermission("production:plan:edit")) {
             try {
-                Long orderId=Long.valueOf(text(row,"orderId"));
-                var source=order(orderId,false);
-                var available=availableGroups(orderId,id,source);
+                var ref=new PlanSource(Long.valueOf(text(row,self?"sourceOrderId":"orderId")),self);
+                var available=availableOutputGroups(ref,id,outputOrder(ref,false));
                 // 保留已保存的行及数量，另返回同订单当前可新增承接的来源。
                 row.put("sourceGroups",available);
+                displayGroups.addAll(available);
             } catch (ServiceException error) {
                 row.put("sourceProblem",error.getMessage());
             }
         }
+        if (self) SelfOrderProductionSource.supplementSkus(jdbc,displayGroups);
         return R.ok(row);
     }
 
@@ -353,12 +409,10 @@ public class ProductionPlanController {
         return workDetail(Long.valueOf(text(stored,"planId")),stored);
     }
 
-    /** 订单是建单的必填来源；若已经存在订单级到料单则继续使用原单。 */
+    /** 新增只返回订单上下文，已存到料单按独立编号读取。 */
     @GetMapping("/work/arrival/for-order/{orderId}")
     @SaCheckPermission({"production:plan:list","production:plan:add"})
     public R<Map<String,Object>> orderArrivalSource(@PathVariable Long orderId) {
-        var existing=orderArrivalId(orderId);
-        if (existing!=null) return R.ok(orderArrivalDetail(readWork("arrival",existing)));
         return R.ok(orderArrivalContext(orderId,order(orderId,false),defaultStages()));
     }
 
@@ -369,8 +423,14 @@ public class ProductionPlanController {
         StpUtil.checkPermissionOr("production:plan:add","production:plan:edit");
         var source=order(orderId,false);
         assertOrderArrivalRevision(source,input.revision());
-        var id=orderArrivalId(orderId);
-        var stages=id==null?defaultStages():arrivalStages(readWork("arrival",id));
+        List<Stage> stages;
+        if (input.workId()==null) stages=defaultStages();
+        else {
+            var stored=readWork("arrival",input.workId());
+            if (!Boolean.TRUE.equals(stored.get("orderBased")) || !orderId.toString().equals(stored.get("orderId")))
+                throw new ServiceException("到料计划不属于当前订单");
+            stages=arrivalStages(stored);
+        }
         return R.ok(calculateOrderArrival(source,orderArrivalContext(orderId,source,stages),stages,input));
     }
 
@@ -399,6 +459,7 @@ public class ProductionPlanController {
     @Log(title="关联到料计划的投产来源",businessType=BusinessType.UPDATE,isSaveRequestData=false,isSaveResponseData=false)
     public R<Map<String,Object>> linkOrderArrival(@PathVariable Long workId,@RequestBody ArrivalReference input) {
         var initial=readWork("arrival",workId);
+        if (!Boolean.TRUE.equals(initial.get("orderBased"))) throw new ServiceException("仅订单级到料计划可补关联");
         Long orderId=Long.valueOf(text(initial,"orderId"));
         order(orderId,true);
         var saved=readWork("arrival",workId);
@@ -419,17 +480,12 @@ public class ProductionPlanController {
         return R.ok(orderArrivalDetail(result));
     }
 
-    private Long orderArrivalId(Long orderId) {
-        return jdbc.queryForList("SELECT id FROM biz_production_work WHERE kind='arrival' AND order_based AND order_id=?",
-            Long.class,orderId).stream().findFirst().orElse(null);
-    }
-
     private Map<String,Object> saveStandaloneArrival(Long orderId,Long workId,OrderArrivalInput input) {
         var source=order(orderId,true);
         assertOrderArrivalRevision(source,input.revision());
         var existing=workId==null?Map.<String,Object>of():readWork("arrival",workId);
         assertWorkRevision(existing,workId,input.workRevision());
-        if (workId==null && orderArrivalId(orderId)!=null) throw new ServiceException("订单已有到料计划，请打开原单");
+        if (input.workId()!=null && !input.workId().equals(workId)) throw new ServiceException("到料单号不一致，请重新打开");
         var stages=workId==null?defaultStages(true):arrivalStages(existing);
         var context=orderArrivalContext(orderId,source,stages);
         var preview=calculateOrderArrival(source,context,stages,input);
@@ -438,7 +494,7 @@ public class ProductionPlanController {
         document.put("materialArrivals",input.materialArrivals()==null?List.of():input.materialArrivals());
         putMaterialReview(document,preview);
         var storedPlan=text(existing,"planId");
-        Long id=persistWork("arrival",orderId,storedPlan.isBlank()?null:Long.valueOf(storedPlan),workId,context,true);
+        Long id=persistWork("arrival",new PlanSource(orderId,false),storedPlan.isBlank()?null:Long.valueOf(storedPlan),workId,context,true);
         var saved=readWork("arrival",id);
         BusinessAudit.record("保存订单到料计划",id,"workNo",arrivalAudit(existing),arrivalAudit(saved));
         return orderArrivalDetail(saved);
@@ -547,6 +603,82 @@ public class ProductionPlanController {
         return result;
     }
 
+    /** 新开分项使用已存投产的来源与生产范围，分项地址无需提供客户订单号或自主订单号。 */
+    @GetMapping("/work/{work}/from-output/{id}")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    @SaCheckPermission({"production:plan:list","production:plan:add"})
+    public R<Map<String,Object>> workSource(@PathVariable String work,@PathVariable Long id) {
+        requireWritableWork(work);
+        var row=read(id,false);
+        assertWorkingPlan(row);
+        var result=outputDetail(row,id);
+        result.getData().put("sourceGroups",objects(object(result.getData().get("document")).get("groups")));
+        return result;
+    }
+
+    /** 只核对当前到料单的批次。其他分项及本次投产范围均从当前已保存的快照取得。 */
+    @PostMapping("/work/arrival/from-output/{id}/preview")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public R<ProductionPlanMaterialService.Preview> previewOutputArrival(@PathVariable Long id,
+            @RequestParam(required=false) Long workId,@RequestBody OrderInput input) {
+        checkPreviewWorkPermission(workId);
+        if (workId!=null && !id.equals(workPlanId("arrival",workId))) throw new ServiceException("到料计划不属于当前投产");
+        var ref=planSource(id);
+        var before=workPlan(id,input.revision(),false);
+        var source=outputOrder(ref,false);
+        var saved=snapshotInput(editableSnapshot(before));
+        var merged=mergeWork("arrival",saved,input);
+        return R.ok((ProductionPlanMaterialService.Preview) workDocument(ref,id,source,merged,before,
+            MaterialCalculation.ARRIVAL_PREVIEW).get("materialPlan"));
+    }
+
+    @PostMapping("/work/schedule/from-output/{id}/preview")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    @SaCheckPermission({"production:plan:list","production:plan:add"})
+    public R<Map<String,Object>> previewNewSchedule(@PathVariable Long id,@RequestBody WorkSave request) {
+        return R.ok(previewSchedule(id,null,request));
+    }
+
+    @PostMapping("/work/schedule/{workId}/preview")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    @SaCheckPermission({"production:plan:list","production:plan:edit"})
+    public R<Map<String,Object>> previewSavedSchedule(@PathVariable Long workId,@RequestBody WorkSave request) {
+        return R.ok(previewSchedule(workPlanId("schedule",workId),workId,request));
+    }
+
+    private Map<String,Object> previewSchedule(Long id,Long workId,WorkSave request) {
+        var input=request.input();
+        if (input==null) throw new ServiceException("请填写拟调整的排期明细");
+        var ref=planSource(id);
+        var before=workPlan(id,input.revision(),false);
+        var source=outputOrder(ref,false);
+        var stored=workRows(id);
+        var existing=existingWork("schedule",workId,stored);
+        assertWorkRevision(existing,workId,request.workRevision());
+        var snapshot=editableSnapshot(before);
+        var saved=snapshotInput(snapshot);
+        var proposed=prepareWorkPayload("schedule",saved,input,request.vendor(),workId!=null);
+        var merged=projectWork("schedule",saved,input.revision(),stored,workId,proposed);
+        var after=workDocument(ref,id,source,merged,before,MaterialCalculation.OUTPUT);
+        // 重新核算预计齐料；BOM 或范围失效时按当期需求展示缺料，保留原到料数据供经办人核对。
+        var groups=objects(after.get("groups"));
+        var order=JsonUtils.parseMap(text(source,"document"));
+        var materials=previewScheduleMaterials(order,groups,merged);
+        return Map.of("groups",ProductionScheduleImpact.compare(snapshot,groups,object(existing.get("payload")),proposed,stored,materials));
+    }
+
+    private ProductionPlanMaterialService.Preview previewScheduleMaterials(Map<?,?> order,List<Map<String,Object>> groups,OrderInput input) {
+        if (input.materialBasis()!=null && input.materialArrivals()!=null) {
+            try {
+                var result=materialService.preview(order,groups,input.stages(),input.materialArrivals(),false);
+                if (input.materialBasis().equals(result.basis())) return result;
+            } catch (ServiceException stale) {
+                // 旧批次的物料、来源或单位失效。当前预计齐料不计入该批次。
+            }
+        }
+        return materialService.preview(order,groups,input.stages(),List.of(),false);
+    }
+
     @PostMapping("/work/{work}/from-output/{id}")
     @Transactional
     @SaCheckPermission({"production:plan:list","production:plan:add"})
@@ -564,29 +696,47 @@ public class ProductionPlanController {
     }
 
     private R<Map<String,Object>> saveWorkDocument(String work,Long id,Long workId,WorkSave request) {
-        validateWork(work);
-        if ("demand".equals(work)) throw new ServiceException("投产算料已并入物料需求计划，请从统一入口保存");
+        requireWritableWork(work);
         if (request.input()==null) throw new ServiceException("请填写分项单据明细");
-        Long orderId=orderId(id);
-        var source=order(orderId,true);
+        var ref=planSource(id);
+        var source=outputOrder(ref,true);
         var input=request.input();
-        var before=draft(id,input.revision());
-        boolean multi=MULTI_WORK.contains(work);
-        var stored=multi?workRows(id):List.<Map<String,Object>>of();
-        var existing=multi?stored.stream().filter(row->work.equals(row.get("kind")) && Objects.equals(text(row,"id"),Objects.toString(workId,"")))
-            .findFirst().orElse(Map.of()):object(workDocuments(id).get(work));
+        var before=workPlan(id,input.revision(),true);
+        var stored=workRows(id);
+        var existing=existingWork(work,workId,stored);
         assertWorkRevision(existing,workId,request.workRevision());
         var snapshot=editableSnapshot(before);
-        var saved=JsonUtils.parseObject(JsonUtils.toJsonString(snapshot),OrderInput.class);
-        Map<String,Object> ownPayload=multi?prepareWorkPayload(work,saved,input,request.vendor(),workId!=null):Map.of();
-        var merged=multi?projectWork(work,saved,input.revision(),stored,workId,ownPayload):mergeWork(work,saved,input);
+        var saved=snapshotInput(snapshot);
         boolean arrival="arrival".equals(work);
-        var document=groupedDocument(orderId,id,source,merged,false,arrival?MaterialCalculation.SAVE:MaterialCalculation.OUTPUT);
+        // 本单只存本次安排。锁定投产后用其余单据和本单的新值重建汇总，避免编辑时重复累加。
+        Map<String,Object> ownPayload=arrival?workPayload(work,JsonUtils.parseMap(JsonUtils.toJsonString(input)))
+            :prepareWorkPayload(work,saved,input,request.vendor(),workId!=null);
+        if (ref.self()) {
+            if (arrival && input.materialArrivals()==null) throw new ServiceException("自主投产到料须按物料登记预计批次");
+            ownPayload.put("scopeKey",SelfOrderProductionSource.SCOPE);
+            for (var group:objects(ownPayload.get("groups"))) group.put("scopeKey",SelfOrderProductionSource.SCOPE);
+        }
+        var defaults=new HashSet<String>();
+        var merged=arrival?projectArrivals(saved,input,stored,workId,defaults)
+            :projectWork(work,saved,input.revision(),stored,workId,ownPayload);
+        var document=workDocument(ref,id,source,merged,before,arrival?MaterialCalculation.SAVE:MaterialCalculation.OUTPUT);
         if (!arrival) preserveWorkMaterials(work,source,snapshot,document);
+        else if (document.get("materialPlan") instanceof ProductionPlanMaterialService.Preview preview) {
+            // 同物料既有默认又有手选时，以本次服务端 BOM 核算出的推荐工段为准。
+            checkDefaultStages(defaults,merged.materialArrivals(),preview.rows());
+            ownPayload.put("materialPlan",Map.of("rows",preview.rows(),"basis",preview.basis()));
+        }
+        // 分项保存不修改投产时的约定日期。
+        var originalDates=new HashMap<SourceKey,Object>();
+        for (var g:objects(snapshot.get("groups"))) originalDates.put(groupKey(g),g.get("dueDate"));
+        for (var g:objects(document.get("groups"))) g.put("dueDate",originalDates.get(groupKey(g)));
+        document.put("dueDate",snapshot.get("dueDate"));
         preserveOutputConfirmation(before,document);
         markWork(work,snapshot,document);
         // 独立单据是该分项的保存记录。调度快照在同一事务中更新，供其他环节计算及旧单回读。
-        Long savedWorkId=persistWork(work,id,workId,multi?ownPayload:workPayload(work,document));
+        if ("schedule".equals(work) && workId!=null) ProductionTaskService.preserveSchedule(jdbc,workId,ownPayload);
+        if ("outsourcing".equals(work)) ProductionTaskService.preserveOutsourcing(jdbc,id,document);
+        Long savedWorkId=persistWork(work,ref,id,workId,ownPayload,false);
         updateGrouped(id,source,document,false);
         var updated=readWork(work,savedWorkId);
         BusinessAudit.record("保存"+WORK_TITLES.get(work),Long.valueOf(text(updated,"id")),"workNo",
@@ -595,8 +745,18 @@ public class ProductionPlanController {
     }
 
     private R<Map<String,Object>> workDetail(Long planId,Map<String,Object> stored) {
-        var result=orderDetail(planId);
+        var result=outputDetail(planId);
         // 分项已经按编号读取，调度汇总生成后直接附上本单，不重复查全套分项。
+        if ("arrival".equals(stored.get("kind"))) {
+            // 排期使用主单汇总，按单号打开到料计划则只回填该单。避免第二次保存复制别单的批次。
+            var document=mutableDocument(result.getData());
+            var payload=object(stored.get("payload"));
+            if (!Objects.equals(document.get("materialBasis"),payload.get("materialBasis"))) document.remove("materialBasis");
+            for (var field:List.of("arrivalMode","materialDate","arrivals","materialArrivals")) {
+                if (payload.containsKey(field)) document.put(field,payload.get(field));
+                else document.remove(field);
+            }
+        }
         result.getData().put("workRecord",stored);
         return result;
     }
@@ -612,6 +772,7 @@ public class ProductionPlanController {
         var rows=jdbc.queryForList("SELECT "+WORK_FIELDS+",document::text AS payload FROM biz_production_work WHERE id=? AND kind=?",workId,work);
         if (rows.isEmpty()) throw new ServiceException("分项单据不存在");
         var row=rows.getFirst();
+        if (row.get("selfOrderId")!=null) SelfOrderProductionSource.requireAccess(jdbc,Long.valueOf(text(row,"selfOrderId")));
         row.put("payload",JsonUtils.parseMap(text(row,"payload")));
         return row;
     }
@@ -728,14 +889,29 @@ public class ProductionPlanController {
         if (work==null || !WORK_TITLES.containsKey(work)) throw new ServiceException("生产计划环节无效");
     }
 
+    private static void requireWritableWork(String work) {
+        validateWork(work);
+        if ("demand".equals(work)) throw new ServiceException("投产算料已并入物料需求计划，请从统一入口保存");
+    }
+
+    private static void checkPreviewWorkPermission(Long workId) {
+        StpUtil.checkPermission(workId==null?"production:plan:add":"production:plan:edit");
+    }
+
+    private static Map<String,Object> existingWork(String work,Long workId,List<Map<String,Object>> rows) {
+        if (workId==null) return Map.of();
+        return rows.stream().filter(row->work.equals(row.get("kind")) && workId.toString().equals(row.get("id")))
+            .findFirst().orElse(Map.of());
+    }
+
+    private static OrderInput snapshotInput(Map<String,Object> document) {
+        return JsonUtils.parseObject(JsonUtils.toJsonString(document),OrderInput.class);
+    }
+
     private Long workPlanId(String work,Long workId) {
         var stored=readWork(work,workId);
         if (Boolean.TRUE.equals(stored.get("orderBased"))) throw new ServiceException("请在订单到料入口维护该单");
         return Long.valueOf(text(stored,"planId"));
-    }
-
-    private Map<String,Object> workDocuments(Long planId) {
-        return workDocuments(workRows(planId));
     }
 
     /** 订单级到料另供调度追溯。这里仅取按本次投产量维护的分项。 */
@@ -757,26 +933,26 @@ public class ProductionPlanController {
         }
     }
 
-    private Long persistWork(String work,Long planId,Long workId,Map<String,Object> payload) {
-        return persistWork(work,orderId(planId),planId,workId,payload,false);
-    }
-
-    private Long persistWork(String work,Long orderId,Long planId,Long workId,Map<String,Object> payload,boolean orderBased) {
+    private Long persistWork(String work,PlanSource source,Long planId,Long workId,Map<String,Object> payload,boolean orderBased) {
         Long actor=LoginHelper.getUserId();
+        Long customer=source.self()?null:source.id();
+        Long self=source.self()?source.id():null;
+        // 投产级和订单级分别由投产行锁及订单行锁保护写入，两个外键始终与既存来源对应。
         if (workId==null) {
             var prefix=WORK_PREFIXES.get(work)+LocalDate.now(ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.BASIC_ISO_DATE)+"-";
             return jdbc.queryForObject("""
                 WITH n AS (SELECT nextval(pg_get_serial_sequence('biz_production_work','id')) AS id)
-                INSERT INTO biz_production_work(id,work_no,order_id,plan_id,kind,order_based,document,created_by,updated_by)
-                SELECT n.id,?||n.id::text,?,?,?,?,?::jsonb,?,? FROM n RETURNING id
-                """,Long.class,prefix,orderId,planId,work,orderBased,JsonUtils.toJsonString(payload),actor,actor);
-        } else {
-            jdbc.update("""
-                UPDATE biz_production_work SET document=?::jsonb,revision=revision+1,updated_by=?,updated_at=now()
-                WHERE id=? AND order_id=? AND kind=? AND order_based=?
-                """,JsonUtils.toJsonString(payload),actor,workId,orderId,work,orderBased);
-            return workId;
+                INSERT INTO biz_production_work(id,work_no,order_id,self_order_id,plan_id,kind,order_based,document,created_by,updated_by)
+                SELECT n.id,?||n.id::text,?,?,?,?,?,?::jsonb,?,? FROM n RETURNING id
+                """,Long.class,prefix,customer,self,planId,work,orderBased,JsonUtils.toJsonString(payload),actor,actor);
         }
+        int changed=jdbc.update("""
+            UPDATE biz_production_work SET document=?::jsonb,revision=revision+1,updated_by=?,updated_at=now()
+            WHERE id=? AND order_id IS NOT DISTINCT FROM ?::bigint AND self_order_id IS NOT DISTINCT FROM ?::bigint
+              AND plan_id IS NOT DISTINCT FROM ?::bigint AND kind=? AND order_based=?
+            """,JsonUtils.toJsonString(payload),actor,workId,customer,self,planId,work,orderBased);
+        if (changed!=1) throw new ServiceException("分项来源已变化，请刷新后重试");
+        return workId;
     }
 
     private void rejectLegacyWorkEdit(Long id) {
@@ -814,6 +990,56 @@ public class ProductionPlanController {
         result.put("分项版本",workRow.get("revision"));
         if (workRow.containsKey("payload")) result.put("本单内容",workRow.get("payload"));
         return result;
+    }
+
+    static OrderInput projectArrivals(OrderInput saved,OrderInput input,List<Map<String,Object>> stored,Long workId,Set<String> defaults) {
+        var all=new LinkedHashMap<String,Arrangement>();
+        for (var row:stored) {
+            if (!"arrival".equals(row.get("kind")) || Objects.equals(text(row,"id"),Objects.toString(workId,""))) continue;
+            var previous=JsonUtils.parseObject(JsonUtils.toJsonString(row.get("payload")),OrderInput.class);
+            if (previous.materialArrivals()==null || input.materialArrivals()==null)
+                throw new ServiceException("旧版整单到料需先改为按物料安排，再增加其他到料单");
+            // 旧依据的其他单据保留原状并单列待复核，避免两张旧单互相阻塞换料。
+            // 当前提交的依据稍后由 groupedDocument 与实际 BOM 比对，不能自行指定版本绕过校验。
+            if (!Objects.equals(previous.materialBasis(),input.materialBasis())) continue;
+            appendArrangements(all,previous.materialArrivals(),defaults);
+        }
+        if (input.materialArrivals()==null) return mergeWork("arrival",saved,input);
+        appendArrangements(all,input.materialArrivals(),defaults);
+        var merged=new OrderInput(input.revision(),null,null,input.arrivalMode(),input.materialDate(),
+            input.arrivals(),null,null,List.copyOf(all.values()),input.materialBasis(),null,null);
+        return mergeWork("arrival",saved,merged);
+    }
+
+    static void checkDefaultStages(Set<String> defaults,List<Arrangement> arrangements,List<ProductionPlanMaterialService.Row> materials) {
+        if (defaults.isEmpty()) return;
+        var recommended=new HashMap<String,String>();
+        for (var material:materials) recommended.put(material.key(),material.suggestedStage());
+        for (var row:arrangements) {
+            if (defaults.contains(row.key()) && row.stageKey()!=null && !row.stageKey().equals(recommended.get(row.key())))
+                throw new ServiceException("同一物料的到料单引用了不同工段，请先核对");
+        }
+    }
+
+    static void appendArrangements(Map<String,Arrangement> all,List<Arrangement> rows,Set<String> defaults) {
+        var keys=new HashSet<String>();
+        for (var row:rows) {
+            if (row==null || row.key()==null || !keys.add(row.key())) throw new ServiceException("单内物料重复或缺失");
+            if (row.batches()==null || row.batches().isEmpty()) {
+                all.putIfAbsent(row.key(),row);
+                continue;
+            }
+            if (row.stageKey()==null) defaults.add(row.key());
+            var previous=all.get(row.key());
+            if (previous==null || previous.batches()==null || previous.batches().isEmpty()) all.put(row.key(),row);
+            else {
+                if (previous.stageKey()!=null && row.stageKey()!=null && !previous.stageKey().equals(row.stageKey()))
+                    throw new ServiceException("同一物料的到料单引用了不同工段，请先核对");
+                var batches=new ArrayList<>(previous.batches());
+                batches.addAll(row.batches());
+                all.put(row.key(),new Arrangement(row.key(),row.stageKey()==null?previous.stageKey():row.stageKey(),batches));
+            }
+        }
     }
 
     static OrderInput mergeWork(String work,OrderInput saved,OrderInput request) {
@@ -876,6 +1102,7 @@ public class ProductionPlanController {
     @Transactional(readOnly=true)
     public R<ProductionPlanMaterialService.Preview> previewWorkDemand(@PathVariable Long id,@RequestParam Integer revision) {
         var row=read(id,false);
+        rejectSelfForLegacyWork(row);
         assertRevision(row,revision);
         return R.ok(calculateWorkDemand(row,order(Long.valueOf(text(row,"orderId")),false)));
     }
@@ -936,11 +1163,32 @@ public class ProductionPlanController {
     @SaCheckPermission({"production:plan:list","production:plan:add"})
     @Log(title="新增投产计划",businessType=BusinessType.INSERT,isSaveRequestData=false,isSaveResponseData=false)
     public R<Map<String,Object>> createOutput(@PathVariable Long orderId,@RequestBody OutputInput input) {
-        var source=order(orderId,true);
-        var document=outputDocument(orderId,null,source,input,Map.of("stages",defaultStages(true)));
-        Long id=insert(orderId,source.get("revision"),null,null,document);
+        return createOutput(new PlanSource(orderId,false),input);
+    }
+
+    /** 自主来源使用专用入口，原客户入口的裸订单 ID 始终只解释为客户订单。 */
+    @PostMapping("/from-self-order/{orderId}/output")
+    @Transactional
+    @RepeatSubmit
+    @SaCheckPermission({"production:plan:list","production:plan:add"})
+    @Log(title="新增投产计划",businessType=BusinessType.INSERT,isSaveRequestData=false,isSaveResponseData=false)
+    public R<Map<String,Object>> createSelfOutput(@PathVariable Long orderId,@RequestBody OutputInput input) {
+        return createOutput(new PlanSource(orderId,true),input);
+    }
+
+    private R<Map<String,Object>> createOutput(PlanSource ref,OutputInput input) {
+        var source=outputOrder(ref,true);
+        var document=outputDocument(ref,null,source,input,Map.of("stages",defaultStages(true)));
+        if (!ref.self()) {
+            String style=singleOutputStyle(document);
+            if (style==null) throw new ServiceException("每张投产计划只能承接一个款式，可选择该款式的多个 PO 或批次");
+            document.put("productionStyleId",style);
+            document.put("productionStyleMode",productionStyleMode(document));
+        }
+        Long id=ref.self()?insertSelfOutput(ref.id(),source.get("revision"),document)
+            :insert(ref.id(),source.get("revision"),null,null,document);
         BusinessAudit.record("新增投产计划",id,"planNo",Map.of(),outputAudit(read(id,false)));
-        return orderDetail(id);
+        return outputDetail(id);
     }
 
     @PutMapping("/{id}/output")
@@ -963,8 +1211,8 @@ public class ProductionPlanController {
     }
 
     private R<Map<String,Object>> writeOutput(Long id,Integer revision,OutputInput input) {
-        Long orderId=orderId(id);
-        var source=order(orderId,true);
+        var ref=planSource(id);
+        var source=outputOrder(ref,true);
         var before=draft(id,revision);
         if (before.get("outputConfirmedAt")!=null) throw new ServiceException("投产计划已审核");
         var saved=editableSnapshot(before);
@@ -973,7 +1221,7 @@ public class ProductionPlanController {
             // 确认只使用已保存的投产范围，确认请求不能同时改数量。
             input=JsonUtils.parseObject(JsonUtils.toJsonString(saved),OutputInput.class);
         }
-        var document=outputDocument(orderId,id,source,input,saved);
+        var document=outputDocument(ref,id,source,input,saved);
         if (confirming) {
             if (((Number)document.get("productionTotal")).longValue()<=0) throw new ServiceException("审核投产计划前，投产合计须大于 0");
             document.put("outputConfirmedAt",java.time.Instant.now().toString());
@@ -982,7 +1230,7 @@ public class ProductionPlanController {
         updateGrouped(id,source,document,false);
         if (confirming) OrderAdjustmentTaskLifecycle.productionPlanApproved(jdbc,id);
         BusinessAudit.record(confirming?"审核投产计划":"编辑投产计划",id,"planNo",outputAudit(before),outputAudit(read(id,false)));
-        return orderDetail(id);
+        return outputDetail(id);
     }
 
     /** 生产权限允许读取经过裁剪的来源字段；列表、详情均不返回订单价格。 */
@@ -993,13 +1241,15 @@ public class ProductionPlanController {
                                       @RequestParam(defaultValue="false") boolean outputView,
                                       @RequestParam(defaultValue="") String work,@RequestParam(defaultValue="") String availableFor,
                                       @RequestParam(required=false) Long sourceOrderId,
+                                      @RequestParam(defaultValue="") String sourceType,
                                       @RequestParam(defaultValue="false") boolean activeOnly) {
+        boolean selfFilter=!sourceType.isEmpty() && selfSource(sourceType);
         if (!work.isEmpty()) validateWork(work);
         if (!availableFor.isEmpty()) {
             validateWork(availableFor);
             StpUtil.checkPermission("production:plan:add");
         }
-        if ("arrival".equals(work)) return R.ok(arrivalList(keyword,status,page,size));
+        if ("arrival".equals(work)) return R.ok(arrivalList(keyword,status,page,size,sourceOrderId,sourceType,selfFilter,activeOnly));
         boolean scoped=!work.isEmpty();
         // 投产视图区分已确认投产与待确认。原生产计划状态仍用于调度视图。
         String statusExpression=outputView || scoped
@@ -1009,6 +1259,7 @@ public class ProductionPlanController {
             WHERE p.deleted_at IS NULL AND (?='' OR %s=?)
               AND (p.plan_no ILIKE ? OR 'TP'||substr(p.plan_no,3) ILIKE ? OR p.po_number ILIKE ?
                   OR p.document->>'orderNo' ILIKE ? OR p.document->>'customerName' ILIKE ?
+                  OR p.document->>'companyName' ILIKE ? OR p.document->>'batch' ILIKE ?
                   OR EXISTS (SELECT 1 FROM jsonb_array_elements(p.document->'groups') g WHERE g->>'poNumber' ILIKE ?))
             """.formatted(statusExpression);
         String match = "%" + keyword.trim() + "%";
@@ -1017,12 +1268,17 @@ public class ProductionPlanController {
             params.add(work);
             from=from.replace("OR p.po_number ILIKE ?", "OR p.po_number ILIKE ? OR w.work_no ILIKE ? OR w.document->>'vendor' ILIKE ?");
         }
-        params.addAll(List.of(status,status,match,match,match,match,match,match));
+        params.addAll(List.of(status,status,match,match,match,match,match,match,match,match));
         if (scoped) params.addAll(List.of(match,match));
+        if (!sourceType.isEmpty()) from+=selfFilter?" AND p.self_order_id IS NOT NULL":" AND p.order_id IS NOT NULL";
         if (sourceOrderId!=null) {
-            from+=" AND p.order_id=?";
+            // 旧调用只传原单主键时仍按客户过滤，避免请求歧义泄漏同号自主计划。
+            from+=selfFilter?" AND p.self_order_id=?":" AND p.order_id=?";
             params.add(sourceOrderId);
         }
+        if (!outputView && !scoped && availableFor.isEmpty()) {
+            from+=" AND p.order_id IS NOT NULL";
+        } else from+=selfOrderFilter("p",sourceType,selfFilter,params);
         if (activeOnly) from+=" AND p.status<>'cancelled'";
         if (!availableFor.isEmpty()) {
             // 产量计划未取消且尚无同类单据；选择后仍在事务内复核。
@@ -1039,7 +1295,7 @@ public class ProductionPlanController {
                        WHERE NOT EXISTS (
                          SELECT 1 FROM biz_production_work x
                          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(NULLIF(x.document->'groups','null'::jsonb),'[]'::jsonb)) h
-                         WHERE x.plan_id=p.id AND x.kind='schedule' AND h->>'poNumber'=g->>'poNumber'
+                         WHERE x.plan_id=p.id AND x.kind='schedule' AND COALESCE(h->>'poNumber','')=COALESCE(g->>'poNumber','')
                            AND h->>'deliveryIndex' IS NOT DISTINCT FROM g->>'deliveryIndex'))
                      """;
             }
@@ -1062,28 +1318,53 @@ public class ProductionPlanController {
         return R.ok(Map.of("rows",rows,"total",total));
     }
 
-    /** 同一列表读取订单直接来源及投产范围来源。订单号由必填外键取值，投产以左联接显示。 */
-    private Map<String,Object> arrivalList(String keyword,String status,int page,int size) {
+    /** 在统计与分页前应用自主订单范围。客户订单仍按生产模块既有授权读取。 */
+    private static String selfOrderFilter(String alias,String sourceType,boolean selfFilter,List<Object> params) {
+        if (CUSTOMER_ORDER.equals(sourceType)) return "";
+        if (!selfFilter && !StpUtil.hasPermission(SelfOrderProductionSource.LIST_PERMISSION)) {
+            return " AND "+alias+".self_order_id IS NULL";
+        }
+        var access=SelfOrderProductionSource.access();
+        if (access.all()) return "";
+        params.add(access.userId());
+        return " AND ("+alias+".self_order_id IS NULL OR EXISTS (SELECT 1 FROM biz_self_order permitted WHERE permitted.id="
+            +alias+".self_order_id AND permitted.created_by=?))";
+    }
+
+    /** 订单级客户到料可暂不关联投产；自主到料始终关联同一来源的投产。 */
+    private Map<String,Object> arrivalList(String keyword,String status,int page,int size,Long sourceOrderId,
+                                           String sourceType,boolean selfFilter,boolean activeOnly) {
         String from="""
-            FROM biz_production_work w JOIN biz_customer_order o ON o.id=w.order_id
+            FROM biz_production_work w LEFT JOIN biz_customer_order o ON o.id=w.order_id
+            LEFT JOIN biz_self_order s ON s.id=w.self_order_id
             LEFT JOIN biz_production_plan p ON p.id=w.plan_id
-            WHERE w.kind='arrival'
+            WHERE w.kind='arrival' AND (p.id IS NULL OR p.deleted_at IS NULL)
               AND (?='' OR (CASE WHEN w.order_based THEN 'draft'
                    WHEN p.document->>'outputConfirmedAt' IS NOT NULL AND p.status='draft' THEN 'confirmed' ELSE p.status END)=?)
-              AND (w.work_no ILIKE ? OR o.order_no ILIKE ? OR ('TP'||substr(p.plan_no,3)) ILIKE ?
-                   OR o.document->>'customerName' ILIKE ? OR EXISTS (
+              AND (w.work_no ILIKE ? OR COALESCE(o.order_no,s.order_no) ILIKE ? OR ('TP'||substr(p.plan_no,3)) ILIKE ?
+                   OR o.document->>'customerName' ILIKE ? OR s.document->>'companyName' ILIKE ? OR s.document->>'batch' ILIKE ? OR EXISTS (
                        SELECT 1 FROM jsonb_array_elements(o.document->'pos') po WHERE po->>'number' ILIKE ?))
             """;
         String match="%"+keyword.trim()+"%";
-        var args=new ArrayList<Object>(List.of(status,status,match,match,match,match,match));
+        var args=new ArrayList<Object>(List.of(status,status,match,match,match,match,match,match,match));
+        if (!sourceType.isEmpty()) from+=selfFilter?" AND w.self_order_id IS NOT NULL":" AND w.order_id IS NOT NULL";
+        if (sourceOrderId!=null) {
+            from+=selfFilter?" AND w.self_order_id=?":" AND w.order_id=?";
+            args.add(sourceOrderId);
+        }
+        if (activeOnly) from+=" AND (w.order_based OR p.status<>'cancelled')";
+        from+=selfOrderFilter("w",sourceType,selfFilter,args);
         Long total=jdbc.queryForObject("SELECT count(*) "+from,Long.class,args.toArray());
         int limit=Math.clamp(size,1,100);
         args.add(limit);
         args.add((Math.max(page,1)-1L)*limit);
         var rows=jdbc.queryForList("""
             SELECT p.id::text AS id,w.id::text AS "workId",w.work_no AS "workNo",w.updated_at AS "workSavedAt",
-                   w.order_based AS "orderBased",o.id::text AS "orderId",o.order_no AS "orderNo",
-                   o.document->>'customerName' AS "customerName",p.plan_no AS "planNo",
+                   CASE WHEN w.self_order_id IS NULL THEN 'CUSTOMER_ORDER' ELSE 'SELF_ORDER' END AS "sourceType",
+                   COALESCE(w.self_order_id,w.order_id)::text AS "sourceOrderId",
+                   w.order_based AS "orderBased",o.id::text AS "orderId",COALESCE(o.order_no,s.order_no) AS "orderNo",
+                   o.document->>'customerName' AS "customerName",s.document->>'companyName' AS "companyName",
+                   s.document->>'batch' AS batch,p.plan_no AS "planNo",
                    CASE WHEN p.plan_no LIKE 'PP%' THEN 'TP'||substr(p.plan_no,3) WHEN p.id IS NOT NULL THEN 'TP-'||p.plan_no END AS "outputNo",
                    CASE WHEN w.order_based THEN 'draft' ELSE p.status END AS status,
                    CASE WHEN NOT w.order_based THEN p.document->>'outputConfirmedAt' END AS "outputConfirmedAt",
@@ -1128,6 +1409,7 @@ public class ProductionPlanController {
     @GetMapping("/{id}")
     public R<Map<String,Object>> detail(@PathVariable Long id) {
         var plan = read(id,false);
+        rejectSelfForLegacyWork(plan);
         if ("draft".equals(plan.get("status")) && plan.get("poNumber")!=null) {
             // 编辑草稿时重新查询可承接量，本单占用应从其他计划的合计中扣除。
             Long orderId=Long.valueOf((String)plan.get("orderId"));
@@ -1213,6 +1495,17 @@ public class ProductionPlanController {
             JsonUtils.toJsonString(document),userId,userId);
     }
 
+    private Long insertSelfOutput(Long orderId,Object orderRevision,Map<String,Object> document) {
+        String prefix="PP"+LocalDate.now(ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.BASIC_ISO_DATE)+"-";
+        Long userId=LoginHelper.getUserId();
+        // 自主订单仅写自主外键。投产单号仍共用原计划序列。
+        return jdbc.queryForObject("""
+            WITH n AS (SELECT nextval(pg_get_serial_sequence('biz_production_plan','id')) AS id)
+            INSERT INTO biz_production_plan (id,plan_no,self_order_id,order_revision,document,created_by,updated_by)
+            SELECT n.id,? || n.id::text,?,?,?::jsonb,?,? FROM n RETURNING id
+            """,Long.class,prefix,orderId,orderRevision,JsonUtils.toJsonString(document),userId,userId);
+    }
+
     @PutMapping("/{id}")
     @Transactional
     @RepeatSubmit
@@ -1275,9 +1568,8 @@ public class ProductionPlanController {
     @SaCheckPermission({"production:plan:list","production:plan:cancel"})
     @Log(title="取消生产计划",businessType=BusinessType.UPDATE,isSaveRequestData=false,isSaveResponseData=false)
     public R<Map<String,Object>> cancel(@PathVariable Long id,@RequestBody Action action) {
-        Long orderId=orderId(id);
         // 先锁订单再锁投产。需求建单也先锁订单，因此不能在下游检查通过后插入新需求。
-        jdbc.queryForObject("SELECT id FROM biz_customer_order WHERE id=? FOR UPDATE",Long.class,orderId);
+        lockOutputOrder(planSource(id));
         var before=read(id,true);
         // 过期页面或已取消计划不得覆盖最新状态和历史原因。
         assertRevision(before,action.revision());
@@ -1285,6 +1577,7 @@ public class ProductionPlanController {
         String reason=limited(action.reason(),500,"取消原因");
         if (reason.isEmpty()) throw new ServiceException("请填写取消原因");
         requireNoActiveOutputDemand(id);
+        ProductionTaskService.requireNoExecution(jdbc,id);
         // 状态、修订和审计时间同事务保存，后续查询按新状态释放承接量。
         jdbc.update("""
             UPDATE biz_production_plan SET status='cancelled',revision=revision+1,cancel_reason=?,updated_by=?,
@@ -1301,8 +1594,7 @@ public class ProductionPlanController {
     @SaCheckPermission({"production:plan:list","production:plan:delete"})
     @Log(title="删除生产计划",businessType=BusinessType.DELETE,isSaveRequestData=false,isSaveResponseData=false)
     public R<Void> delete(@PathVariable Long id,@RequestParam Integer revision) {
-        Long orderId=orderId(id);
-        jdbc.queryForObject("SELECT id FROM biz_customer_order WHERE id=? FOR UPDATE",Long.class,orderId);
+        lockOutputOrder(planSource(id));
         var before=read(id,true);
         assertRevision(before,revision);
         // 有分项时须走分项维护入口。已完成投产审核的旧草稿也不能直接删除。
@@ -1312,6 +1604,7 @@ public class ProductionPlanController {
             throw new ServiceException("仅草稿和已取消的生产计划可删除");
         }
         requireNoActiveOutputDemand(id);
+        ProductionTaskService.requireNoExecution(jdbc,id);
         // 保留确认及取消记录，只标记本次删除并推进修订号。
         Long actor=LoginHelper.getUserId();
         jdbc.update("""
@@ -1339,9 +1632,44 @@ public class ProductionPlanController {
     }
 
     private Long orderId(Long id) {
+        var ref=planSource(id);
+        if (ref.self()) throw new ServiceException("自主订单投产计划请使用独立投产入口");
+        return ref.id();
+    }
+
+    /** 计划来源由存储的外键确定，编辑、取消和旧入口均不接收请求指定的来源。 */
+    private PlanSource planSource(Long id) {
         var matches=jdbc.queryForList("SELECT order_id FROM biz_production_plan WHERE id=? AND deleted_at IS NULL",Long.class,id);
         if (matches.isEmpty()) throw new ServiceException("生产计划不存在");
-        return matches.getFirst();
+        Long customer=matches.getFirst();
+        if (customer!=null) return new PlanSource(customer,false);
+        Long self=jdbc.queryForObject("SELECT self_order_id FROM biz_production_plan WHERE id=?",Long.class,id);
+        return new PlanSource(self,true);
+    }
+
+    private void lockOutputOrder(PlanSource ref) {
+        if (ref.self()) {
+            SelfOrderProductionSource.requireAccess(jdbc,ref.id());
+            SelfOrderProductionSource.lock(jdbc,ref.id());
+        } else jdbc.queryForObject("SELECT id FROM biz_customer_order WHERE id=? FOR UPDATE",Long.class,ref.id());
+    }
+
+    private Map<String,Object> outputOrder(PlanSource ref,boolean lock) {
+        return ref.self()?SelfOrderProductionSource.read(jdbc,ref.id(),lock):order(ref.id(),lock);
+    }
+
+    private static boolean selfSource(String sourceType) {
+        if (SELF_ORDER.equals(sourceType)) return true;
+        if (CUSTOMER_ORDER.equals(sourceType)) return false;
+        throw new ServiceException("请选择有效的订单来源");
+    }
+
+    private static boolean isSelfPlan(Map<String,Object> row) {
+        return SELF_ORDER.equals(row.get("sourceType"));
+    }
+
+    private static void rejectSelfForLegacyWork(Map<String,Object> row) {
+        if (isSelfPlan(row)) throw new ServiceException("自主订单投产计划暂不支持旧分项单据，无法在此办理");
     }
 
     private Map<String,Object> order(Long id,boolean lock) {
@@ -1464,7 +1792,8 @@ public class ProductionPlanController {
             int committed=selected.committed(), extra=selected.extra();
             var sourceLine=byKey.get(selected.lineKey());
             // 承接量决定来源订单的占用，减产只影响本行实际计划投产数量。
-            if (sourceLine==null || committed<=0 || committed>number(sourceLine.get("available"))) {
+            if (sourceLine==null || committed<=0 || committed>PLAN_LINE_QUANTITY_LIMIT
+                || committed>longQuantity(sourceLine.get("available"))) {
                 throw new ServiceException("色码已失效或承接量超出可分配范围，请重新核对");
             }
             // 使用长整数先校验求和，避免接口传入极端数值时溢出；减至 0 的明细仍保留承接记录。
@@ -1573,9 +1902,19 @@ public class ProductionPlanController {
         var groups=new ArrayList<Map<String,Object>>();
         for (var candidate:candidates) {
             var detail=sourceData(orderId,text(candidate,"poNumber"),batchIndex(candidate),except,order);
-            if (objects(detail.get("lines")).stream().anyMatch(line -> number(line.get("available"))>0)) groups.add(detail);
+            if (hasAvailableLines(detail)) groups.add(detail);
         }
         return groups;
+    }
+
+    private List<Map<String,Object>> availableOutputGroups(PlanSource ref,Long except,Map<String,Object> order) {
+        if (!ref.self()) return availableGroups(ref.id(),except,order);
+        var group=SelfOrderProductionSource.group(jdbc,ref.id(),except,order);
+        return hasAvailableLines(group)?List.of(group):List.of();
+    }
+
+    private static boolean hasAvailableLines(Map<String,Object> group) {
+        return objects(group.get("lines")).stream().anyMatch(line -> longQuantity(line.get("available"))>0);
     }
 
     /** 历史单 PO 快照按同样的表单结构回读，兼容读取时不变更数据库。 */
@@ -1592,9 +1931,14 @@ public class ProductionPlanController {
         return snapshot;
     }
 
-    private Map<String,Object> outputDocument(Long orderId,Long id,Map<String,Object> source,OutputInput input,
+    private Map<String,Object> outputDocument(PlanSource ref,Long id,Map<String,Object> source,OutputInput input,
                                               Map<String,Object> saved) {
-        if (input.groups()==null || input.groups().isEmpty()) throw new ServiceException("请至少纳入一个 PO 或交付批次");
+        if (input.groups()==null || input.groups().isEmpty()) throw new ServiceException("请至少纳入一个投产范围");
+        if (ref.self() && (input.groups().size()!=1 || input.demandBasis()!=null
+            || input.planningMethod()!=null && !"quantity".equals(input.planningMethod())
+            || input.estimatedSupplies()!=null && !input.estimatedSupplies().isEmpty())) {
+            throw new ServiceException("自主订单仅支持按投产量编制一个承接范围");
+        }
         var previous=JsonUtils.parseObject(JsonUtils.toJsonString(saved),OrderInput.class);
         var savedGroups=new HashMap<SourceKey,GroupInput>();
         if (previous.groups()!=null) {
@@ -1604,6 +1948,12 @@ public class ProductionPlanController {
         var groups=new ArrayList<GroupInput>();
         for (var group:input.groups()) {
             if (group==null) throw new ServiceException("投产范围不能为空");
+            // 自主订单的范围是原单，客户 PO 和批次不能借此路由带入同号计划。
+            if (ref.self() && (!SelfOrderProductionSource.SCOPE.equals(group.scopeKey())
+                || !clean(group.poNumber()).isEmpty() || group.deliveryIndex()!=null)
+                || !ref.self() && SelfOrderProductionSource.SCOPE.equals(group.scopeKey())) {
+                throw new ServiceException("投产范围与订单来源不一致");
+            }
             var key=sourceKey(group.poNumber(),group.deliveryIndex());
             selected.add(key);
             var original=savedGroups.get(key);
@@ -1617,6 +1967,12 @@ public class ProductionPlanController {
             // 即使排期单尚未填日期，已选入的交付批次也不能从投产计划直接移除。
             for (var row:workRows(id)) {
                 if (!MULTI_WORK.contains(text(row,"kind"))) continue;
+                if ("arrival".equals(row.get("kind"))) {
+                    // 变更依据后，待复核原单不再参与齐料，但其历史 PO 引用依然有效。
+                    var own=JsonUtils.parseObject(JsonUtils.toJsonString(row.get("payload")),OrderInput.class);
+                    rejectRemovingArrangedSources(own,savedGroups,selected);
+                    continue;
+                }
                 var references=objects(object(row.get("payload")).get("groups"));
                 if (references.stream().anyMatch(group->!selected.contains(groupKey(group)))) {
                     throw new ServiceException("请先在分项单 "+text(row,"workNo")+" 调整被移除的 PO 或交付批次");
@@ -1629,7 +1985,13 @@ public class ProductionPlanController {
         var request=new OrderInput(input.revision(),groups,previous.stages(),previous.arrivalMode(),
             previous.materialDate(),previous.arrivals(),previous.shippingDate(),previous.remark(),materials,null,
             method,supplies);
-        var document=groupedDocument(orderId,id,source,request,false,MaterialCalculation.OUTPUT);
+        var document=groupedDocument(ref,id,source,request,false,MaterialCalculation.OUTPUT);
+        if (ref.self()) {
+            String previousGroup=text(saved,"productionGroupKey");
+            if (!previousGroup.isEmpty() && !previousGroup.equals(text(document,"productionGroupKey"))) {
+                throw new ServiceException("已保存的自主订单投产计划不能更换生产款式或用途");
+            }
+        } else preserveOutputStyle(saved,document);
         // 引用作为投产编制依据随本单保存。已保存单据只能更新同一需求单的有效修订。
         var savedBasis=object(saved.get("demandBasis"));
         var reference=input.demandBasis();
@@ -1638,7 +2000,7 @@ public class ProductionPlanController {
         if (reference!=null) {
             if (id!=null && !Objects.equals(savedBasis.get("id"),reference.id()))
                 throw new ServiceException("已保存投产计划不能更换物料需求来源");
-            var demand=checkedDemandBasis(reference,orderId,source,true);
+            var demand=checkedDemandBasis(reference,ref.id(),source,true);
             document.put("demandBasis",ProductionDemandBasisService.reference(demand));
         }
         if (saved.containsKey("materialPlan")) {
@@ -1675,7 +2037,7 @@ public class ProductionPlanController {
         }
     }
 
-    private void rejectRemovingArrangedSources(OrderInput previous, Map<SourceKey,GroupInput> savedGroups,
+    static void rejectRemovingArrangedSources(OrderInput previous, Map<SourceKey,GroupInput> savedGroups,
                                                 Set<SourceKey> selected) {
         var removed=new HashSet<>(savedGroups.keySet());
         removed.removeAll(selected);
@@ -1683,7 +2045,7 @@ public class ProductionPlanController {
         boolean arranged=removed.stream().map(savedGroups::get).anyMatch(group->group.shippingOverride()!=null
             || group.stageOverrides()!=null && !group.stageOverrides().isEmpty()
             || group.outsourcing()!=null && !group.outsourcing().isEmpty());
-        boolean legacyArrival=previous.arrivals()!=null && previous.arrivals().stream().flatMap(batch->batch.targets().stream())
+        boolean legacyArrival=previous.arrivals()!=null && previous.arrivals().stream().filter(batch->batch.targets()!=null).flatMap(batch->batch.targets().stream())
             .anyMatch(target->removed.contains(sourceKey(target.poNumber(),target.deliveryIndex())));
         boolean detailedArrival=previous.materialArrivals()!=null && previous.materialArrivals().stream()
             // 历史草稿可留空批次及分配字段。只有实际关联到 PO 或交付批次的记录影响移除。
@@ -1692,7 +2054,7 @@ public class ProductionPlanController {
             .filter(item->item.target()!=null)
             .anyMatch(item->removed.contains(sourceKey(item.target().poNumber(),item.target().deliveryIndex())));
         if (arranged || legacyArrival || detailedArrival) {
-            throw new ServiceException("待移除的 PO 或交付批次已有到料、排期或外协安排，请先在生产计划单中处理");
+            throw new ServiceException("待移除的 PO 或交付批次已有到料、排期或外协安排，请先在对应分项原单中处理");
         }
     }
 
@@ -1715,12 +2077,45 @@ public class ProductionPlanController {
 
     private static void preserveOutputConfirmation(Map<String,Object> before,Map<String,Object> document) {
         var saved=object(before.get("document"));
+        preserveOutputStyle(saved,document);
         if (saved.get("outputConfirmedAt")==null) return;
         if (!outputQuantities(saved).equals(outputQuantities(document))) {
             throw new ServiceException("投产计划已审核，不能直接修改承接范围或加裁量");
         }
         document.put("outputConfirmedAt",saved.get("outputConfirmedAt"));
         document.put("outputConfirmedBy",saved.get("outputConfirmedBy"));
+    }
+
+    private static String singleOutputStyle(Map<?,?> document) {
+        var styles=new HashSet<String>();
+        for (var group:objects(document.get("groups"))) {
+            for (var line:objects(group.get("lines"))) styles.add(text(line,"styleId"));
+        }
+        return styles.size()==1 && !styles.contains("")?styles.iterator().next():null;
+    }
+
+    // 同款不同 PO 可能保留不同套装生产方式，不能将两种生产任务按款号合并。
+    static String productionStyleMode(Map<?,?> document) {
+        var modes=new HashSet<String>();
+        for (var group:objects(document.get("groups"))) {
+            for (var line:objects(group.get("lines"))) {
+                String mode=text(line,"productionMode");
+                modes.add(mode.isEmpty() && text(line,"setSpecId").isEmpty()?"single":mode);
+            }
+        }
+        if (modes.size()!=1) throw new ServiceException("不同生产方式请分开投产");
+        return modes.iterator().next();
+    }
+
+    private static void preserveOutputStyle(Map<?,?> saved,Map<String,Object> document) {
+        // 仅统一入口新建的客户计划保存款式锁，历史多款计划继续沿用既有承接规则。
+        String style=text(saved,"productionStyleId");
+        if (style.isEmpty()) return;
+        if (!style.equals(singleOutputStyle(document))) throw new ServiceException("已保存的客户订单投产计划不能更换或混入其他款式");
+        String mode=productionStyleMode(document);
+        if (!mode.equals(text(saved,"productionStyleMode"))) throw new ServiceException("投产计划不能更换生产方式");
+        document.put("productionStyleMode",mode);
+        document.put("productionStyleId",style);
     }
 
     private Map<String,Object> outputAudit(Map<String,Object> row) {
@@ -1732,6 +2127,7 @@ public class ProductionPlanController {
             var scope=new LinkedHashMap<String,Object>();
             scope.put("poNumber",group.get("poNumber"));
             scope.put("deliveryIndex",group.get("deliveryIndex"));
+            if (isSelfPlan(row)) scope.put("scopeKey",group.get("scopeKey"));
             scope.put("lines",objects(group.get("lines")).stream().map(line->Map.of(
                 "lineKey",text(line,"lineKey"),"committed",number(line.get("committed")),"extra",number(line.get("extra")))).toList());
             return scope;
@@ -1746,6 +2142,23 @@ public class ProductionPlanController {
 
     private Map<String,Object> groupedDocument(Long orderId,Long except,Map<String,Object> order,OrderInput input,
                                                boolean confirm,MaterialCalculation calculation) {
+        return groupedDocument(new PlanSource(orderId,false),except,order,input,confirm,calculation);
+    }
+
+    private Map<String,Object> groupedDocument(PlanSource ref,Long except,Map<String,Object> order,OrderInput input,
+                                               boolean confirm,MaterialCalculation calculation) {
+        return buildGrouped(ref,except,order,input,confirm,calculation,null);
+    }
+
+    private Map<String,Object> workDocument(PlanSource ref,Long except,Map<String,Object> order,OrderInput input,
+                                            Map<String,Object> before,MaterialCalculation calculation) {
+        return buildGrouped(ref,except,order,input,false,calculation,editableSnapshot(before));
+    }
+
+    private Map<String,Object> buildGrouped(PlanSource ref,Long except,Map<String,Object> order,OrderInput input,
+                                            boolean confirm,MaterialCalculation calculation,Map<String,Object> original) {
+        boolean workOnly=original!=null;
+        boolean locked=workOnly && original.get("outputConfirmedAt")!=null;
         if (input.groups()==null || input.groups().isEmpty()) throw new ServiceException("请至少纳入一个 PO 或交付批次");
         Set<SourceKey> selected=new LinkedHashSet<>();
         for (var group:input.groups()) {
@@ -1790,9 +2203,23 @@ public class ProductionPlanController {
         long committed=0,production=0;
         for (var request:input.groups()) {
             SourceKey key=sourceKey(request.poNumber(),request.deliveryIndex());
-            var source=sourceData(orderId,key.poNumber(),key.deliveryIndex(),except,order);
-            if (!clean(request.dueDate()).equals(text(source,"dueDate"))) {
-                throw new ServiceException(key.poNumber()+" 的来源交期已变化，请重新读取订单");
+            var source=ref.self()?SelfOrderProductionSource.group(jdbc,ref.id(),except,order)
+                :sourceData(ref.id(),key.poNumber(),key.deliveryIndex(),except,order);
+            String groupLabel=ref.self()?"自主订单":key.poNumber()+(key.deliveryIndex()==null?"":" 第 "+(key.deliveryIndex()+1)+" 批");
+            // 分项由服务端合并，按当前交期评估风险。投产编制仍严格校验来源日期。
+            if (!workOnly && !clean(request.dueDate()).equals(text(source,"dueDate"))) {
+                throw new ServiceException(groupLabel+" 的来源日期已变化，请重新读取订单");
+            }
+            // 审核后分项只维护日期及分配。原单减量不直接改写已投产范围，数量差异交调整任务处理。
+            if (locked) {
+                var old=objects(original.get("groups")).stream().filter(g -> groupKey(g).equals(key)).findFirst().orElseThrow();
+                var frozen=new LinkedHashMap<>(source);
+                frozen.put("lines",objects(old.get("lines")).stream().map(line -> {
+                    var copy=new LinkedHashMap<>(line);
+                    copy.put("available",line.get("committed"));
+                    return copy;
+                }).toList());
+                source=frozen;
             }
             LocalDate ready="unified".equals(mode)?input.materialDate():incomplete.contains(key)?null:readyDates.get(key);
             LocalDate shipping=request.shippingOverride()!=null?request.shippingOverride():input.shippingDate();
@@ -1805,29 +2232,38 @@ public class ProductionPlanController {
             try {
                 group=document(source,lineInput,confirm,useStageMaterials);
             } catch (ServiceException error) {
-                throw new ServiceException(key.poNumber()+(key.deliveryIndex()==null?"":" 第 "+(key.deliveryIndex()+1)+" 批")+"："+error.getMessage());
+                throw new ServiceException(groupLabel+"："+error.getMessage());
             }
+            if (ref.self()) recordSelfProductionGroup(group);
             group.put("materialDate",ready);
             group.put("stageOverrides",overrides);
             group.put("shippingOverride",request.shippingOverride());
-            var available=new HashMap<String,Integer>();
-            for (var row:objects(source.get("lines"))) available.put(text(row,"lineKey"),number(row.get("orderAvailable")));
+            var available=new HashMap<String,Long>();
+            for (var row:objects(source.get("lines"))) available.put(text(row,"lineKey"),longQuantity(row.get("orderAvailable")));
             for (var row:objects(group.get("lines"))) {
                 String lineKey=text(row,"lineKey");
                 long total=plannedUse.merge(List.of(key.poNumber(),lineKey),(long)number(row.get("committed")),Long::sum);
-                if (total>available.get(lineKey)) throw new ServiceException(key.poNumber()+" 各批承接合计超过订单规格剩余数量");
+                if (!locked && total>available.get(lineKey)) throw new ServiceException(key.poNumber()+" 各批承接合计超过订单规格剩余数量");
             }
             committed+=((Number)group.get("committedTotal")).longValue();
             production+=((Number)group.get("productionTotal")).longValue();
             groups.add(group);
         }
         var result=new LinkedHashMap<String,Object>();
-        result.put("orderId",orderId.toString());
+        result.put("orderId",ref.self()?null:ref.id().toString());
         result.put("orderNo",order.get("order_no"));
         result.put("orderRevision",order.get("revision"));
         var orderSnapshot=JsonUtils.parseMap(order.get("document").toString());
         result.put("supply",ProductionPlanMaterialService.supply(Map.of(),orderSnapshot,Map.of()));
         result.put("customerName",groups.getFirst().get("customerName"));
+        if (ref.self()) {
+            // 保存原范围和子款实际承接的标识，后续汇总不得将子款承接量误认为套数。
+            for (String field:List.of("sourceType","sourceOrderId","companyId","companyName","targetDate","batch","scopeKey",
+                "productionGroupKey","productionMode","supply")) result.put(field,groups.getFirst().get(field));
+        }
+        if (locked && !outputQuantities(original).equals(outputQuantities(Map.of("groups",groups)))) {
+            throw new ServiceException("分项办理不能修改已审核的投产数量");
+        }
         result.put("dueDate",groups.stream().map(group->text(group,"dueDate")).filter(date->!date.isBlank()).min(String::compareTo).orElse(""));
         result.put("groups",groups);
         result.put("stages",template);
@@ -1857,6 +2293,17 @@ public class ProductionPlanController {
         result.put("productionTotal",production);
         result.put("remark",limited(input.remark(),500,"计划备注"));
         return result;
+    }
+
+    private static void recordSelfProductionGroup(Map<String,Object> group) {
+        var lines=objects(group.get("lines"));
+        var first=lines.getFirst();
+        String key=text(first,"productionGroupKey");
+        if (lines.stream().anyMatch(line->!key.equals(text(line,"productionGroupKey")))) {
+            throw new ServiceException("自主订单每张投产计划只能承接同一款式及生产用途");
+        }
+        group.put("productionGroupKey",key);
+        group.put("productionMode",first.containsKey("unitsPerSet")?"separate":first.get("productionMode"));
     }
 
     private static void putMaterialReview(Map<String,Object> document,ProductionPlanMaterialService.Preview materials) {
@@ -1922,7 +2369,7 @@ public class ProductionPlanController {
             }
             row.put("sourceSummary",groups.stream().map(group->{
                 var summary=new LinkedHashMap<String,Object>();
-                for (String field:List.of("poNumber","deliveryIndex","dueDate","committedTotal","productionTotal",
+                for (String field:List.of("poNumber","deliveryIndex","scopeKey","dueDate","committedTotal","productionTotal",
                     "stages","materialDate","shippingDate")) summary.put(field,group.get(field));
                 return summary;
             }).toList());
@@ -1937,6 +2384,7 @@ public class ProductionPlanController {
             +(lock?" FOR UPDATE OF p":""),id);
         if (rows.isEmpty()) throw new ServiceException("生产计划不存在");
         var row=rows.getFirst();
+        if (isSelfPlan(row)) SelfOrderProductionSource.requireAccess(jdbc,Long.parseLong(text(row,"sourceOrderId")));
         row.put("document",JsonUtils.parseMap(row.get("document").toString()));
         return row;
     }
@@ -1946,6 +2394,17 @@ public class ProductionPlanController {
         assertRevision(row,revision);
         if (!"draft".equals(row.get("status"))) throw new ServiceException("只有草稿可以保存或确认");
         return row;
+    }
+
+    private Map<String,Object> workPlan(Long id,Integer revision,boolean lock) {
+        var row=read(id,lock);
+        assertRevision(row,revision);
+        assertWorkingPlan(row);
+        return row;
+    }
+
+    private static void assertWorkingPlan(Map<String,Object> row) {
+        if (!"draft".equals(row.get("status"))) throw new ServiceException("仅有效的生产计划草稿可办理生产分项");
     }
 
     private void assertRevision(Map<String,Object> row,Integer revision) {
@@ -1970,6 +2429,10 @@ public class ProductionPlanController {
     private Map<String,Object> audit(Map<String,Object> row) {
         var audit=new LinkedHashMap<String,Object>();
         for (String field:List.of("planNo","status","revision","productionTotal","cancelReason")) audit.put(field,row.get(field));
+        if (isSelfPlan(row)) {
+            audit.put("订单来源",row.get("sourceType"));
+            audit.put("原单主键",row.get("sourceOrderId"));
+        }
         var document=object(row.get("document"));
         // 记下编制依据，审计可以查到预计客供、自采的前后值。
         audit.put("计划编制方式","material".equals(document.get("planningMethod"))?"按物料量算投产":"按投产量算料");
@@ -1985,6 +2448,7 @@ public class ProductionPlanController {
     }
     private static String text(Map<?,?> row,String field) { return Objects.toString(row.get(field),""); }
     private static int number(Object value) { return value instanceof Number n?n.intValue():0; }
+    private static long longQuantity(Object value) { return value instanceof Number n?n.longValue():0L; }
     private static Map<?,?> object(Object value) { return value instanceof Map<?,?> map?map:Map.of(); }
 
     @SuppressWarnings("unchecked")

@@ -1,4 +1,18 @@
 <!--
+修改标记：ZY-ERP-20261221-生产计划工作台，双来源工作台办理、分项预览与迁移验证
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试状态：本地隔离验证，未部署
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试状态：本地回归范围和结果见生产计划任务记录
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
 文件版本：1.1.2
 文件用途：织云可复用测试资产入口
 功能目的：从业务场景找到已有测试、复跑方法和清理边界
@@ -87,3 +101,12 @@ bash tests/integration/flyway-drift.sh
 - [列类型漂移与事务回滚](integration/flyway-drift.sh)在合成库将整数改成文本。预期历史校验仍通过，目录对比能发现差异。随后故意违反非空约束，验证本次加列、数据和历史是否一同回滚。
 
 这些脚本不接收业务库地址，不参与应用启动。任何非预期失败都应停止放行，禁止在共享环境用清库或重写历史消除错误。
+
+统一投产回归使用 `integration/order-adjustment-upgrade.sh` 创建隔离 PostgreSQL，核对历史客户投产快照、双来源迁移重跑，再以隔离库环境运行 OrderAdjustmentContractTest、UnifiedProductionPlanTest、SelfOrderContractTest 和 BrandReferenceContractTest。Flyway 演练使用 `integration/flyway-order-upgrade.sh` 的 V14。生产计划工作台回归另含 ProductionWorkbenchTest 和 ProductionPlanWorkTest，核对双来源、分项权限、分次到料与跨单汇总。不得指向业务库。
+
+工作台双来源回归按顺序追加自主投产分项来源、自主投产物料需求迁移。Flyway 校验至第 16 项，隔离库运行 ProductionWorkbenchTest、ProductionScheduleBomBasisTest 和 OutputDemandBomBasisTest。
+
+### 生产工作台和班组执行
+
+- 在 frontend 运行 `pnpm exec vitest run --config vitest.config.ts tests/productionWorkbench.vitest.js tests/workbenchDemand.vitest.js tests/productionTaskPanel.vitest.js`。核对范围联动、预算与正式量、领退料、完工和独立班组入口。
+- 在仓库根目录运行 `bash tests/integration/order-adjustment-upgrade.sh bash -c 'cd RuoYi-Vue-Plus && ./mvnw -B -pl ruoyi-admin -am -DskipTests=false -Dtest=ProductionTaskTest -Dsurefire.failIfNoSpecifiedTests=false test'`。核对 6 项执行且未跳过。隔离实例中的领料、退料、两班组部分交接用真实数据库，BOM 需求、身份与权限使用测试替身。工作台浏览器实测另行记录。

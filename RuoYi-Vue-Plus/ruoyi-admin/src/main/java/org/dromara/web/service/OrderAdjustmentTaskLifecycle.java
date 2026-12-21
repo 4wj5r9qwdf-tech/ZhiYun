@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.0.0
+ * 文件版本：1.1.0
  * 文件用途：在关联物料需求真实审核或受阻后核对订单调整待办。
  * 功能目的：保留已生效订单和下游事实，依据正式需求状态记录处理结果。
  * 设计思路：对同一来源订单和下游编号校验正式生效的订单口径需求，无法证明已处理时保留待办。
@@ -17,6 +17,13 @@
  * 测试人员：JY
  * 测试状态：待复测。
  * 测试范围与记录位置：OrderAdjustmentContractTest。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，审核后按来源版本与规格核销可证实的自主投产待办。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 package org.dromara.web.service;
 
@@ -44,15 +51,24 @@ public class OrderAdjustmentTaskLifecycle {
             UPDATE biz_order_adjustment_task t SET status='DONE',outcome='AUTO_VERIFIED',
                 resolution='投产计划 ' || p.plan_no || ' 已审核并核对承接数量及交期（投产版本 ' || p.revision || '）',
                 resolved_by=?,resolved_at=now()
-            FROM biz_production_plan p JOIN biz_customer_order o ON o.id=p.order_id, biz_order_adjustment a
+            FROM biz_production_plan p
+            LEFT JOIN biz_customer_order customer ON customer.id=p.order_id
+            LEFT JOIN biz_self_order self_order ON self_order.id=p.self_order_id
+            CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(p.document->'groups')='array'
+                THEN p.document->'groups' ELSE jsonb_build_array(p.document) END AS scopes) plan_scope,
+            biz_order_adjustment a
             CROSS JOIN LATERAL jsonb_array_elements(a.impacts) impact
             WHERE p.id=? AND t.target_type='PRODUCTION_PLAN' AND t.status='OPEN'
                 AND COALESCE((SELECT r.replacement_id FROM biz_order_adjustment_task_replacement r
                     WHERE r.task_id=t.id AND r.superseded_at IS NULL),t.target_id)=p.id
                 AND NOT EXISTS (SELECT 1 FROM biz_order_adjustment_task_replacement r WHERE r.task_id=t.id AND r.superseded_at IS NULL
-                    AND r.production_scope IS DISTINCT FROM zy_adjustment_production_scope(p.document,p.po_number,p.delivery_index))
-                AND a.id=t.adjustment_id AND a.status='EFFECTIVE' AND a.source_type='CUSTOMER_ORDER' AND a.order_id=o.id
-                AND o.status='approved' AND p.order_revision=o.revision AND p.order_revision>a.source_revision
+                    AND r.production_scope IS DISTINCT FROM zy_adjustment_production_scope(p.document,
+                        CASE WHEN p.self_order_id IS NOT NULL THEN 'self' ELSE p.po_number END,p.delivery_index))
+                AND a.id=t.adjustment_id AND a.status='EFFECTIVE' AND p.order_revision>a.source_revision
+                AND ((a.source_type='CUSTOMER_ORDER' AND a.order_id=customer.id
+                        AND customer.status='approved' AND p.order_revision=customer.revision)
+                    OR (a.source_type='SELF_ORDER' AND a.order_id=self_order.id
+                        AND self_order.status='approved' AND p.order_revision=self_order.revision))
                 AND p.deleted_at IS NULL AND (p.status='confirmed' OR p.status='draft' AND p.document->>'outputConfirmedAt' IS NOT NULL)
                 AND impact->>'targetType'=t.target_type AND impact->>'targetId'=t.target_id::text
                 AND CASE WHEN jsonb_typeof(impact->'targetChanges')='array'
@@ -60,12 +76,17 @@ public class OrderAdjustmentTaskLifecycle {
                 AND NOT EXISTS (
                     SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(impact->'targetChanges')='array'
                         THEN impact->'targetChanges' ELSE '[]'::jsonb END) change
+                    -- 自主拆套承接的是子款件数。证据不足时即使原规格键已不存在也不能按减至零核销。
+                    WHERE (a.source_type='SELF_ORDER' AND change->>'afterQuantity' IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM jsonb_array_elements(plan_scope.scopes) scope
+                        WHERE scope->>'scopeKey'='self' AND scope->>'productionMode' IN ('single','combined')
+                    ))
                     -- 目标减至零时，查到该承接行即未生效；其余目标必须查到匹配范围和承接值。
-                    WHERE COALESCE(change->'afterQuantity'='0'::jsonb,false) = EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.document->'groups')='array'
-                            THEN p.document->'groups' ELSE jsonb_build_array(p.document) END) scope
-                        WHERE lower(scope->>'poNumber')=lower(change->>'poNumber')
-                            AND (scope->>'deliveryIndex') IS NOT DISTINCT FROM (change->>'deliveryIndex')
+                    OR COALESCE(change->'afterQuantity'='0'::jsonb,false) = EXISTS (
+                        SELECT 1 FROM jsonb_array_elements(plan_scope.scopes) scope
+                        WHERE ((a.source_type='CUSTOMER_ORDER' AND lower(scope->>'poNumber')=lower(change->>'poNumber')
+                                AND (scope->>'deliveryIndex') IS NOT DISTINCT FROM (change->>'deliveryIndex'))
+                            OR (a.source_type='SELF_ORDER' AND scope->>'scopeKey'='self' AND change->>'scopeKey'='self'))
                             AND (change->>'afterDate' IS NULL OR scope->>'dueDate'=change->>'afterDate')
                             AND (change->>'afterQuantity' IS NULL OR EXISTS (
                                 SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(scope->'lines')='array'
@@ -108,7 +129,8 @@ public class OrderAdjustmentTaskLifecycle {
             WHERE p.id=? AND t.target_type='MATERIAL_DEMAND_PLAN' AND t.status='OPEN'
                 AND COALESCE((SELECT r.replacement_id FROM biz_order_adjustment_task_replacement r
                     WHERE r.task_id=t.id AND r.superseded_at IS NULL),t.target_id)=p.id
-                AND a.id=t.adjustment_id AND a.status='EFFECTIVE' AND a.source_type='CUSTOMER_ORDER' AND a.order_id=p.order_id
+                AND a.id=t.adjustment_id AND a.status='EFFECTIVE' AND ((a.source_type='CUSTOMER_ORDER' AND a.order_id=p.order_id)
+                    OR (a.source_type='SELF_ORDER' AND a.order_id=p.self_order_id))
                 AND t.resolution IS DISTINCT FROM (? || '（需求版本 ' || p.revision || '）')
             RETURNING t.owner_id
             """, Long.class, result, planId, result).stream()

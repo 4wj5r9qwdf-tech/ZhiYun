@@ -1,4 +1,18 @@
 <!--
+修改标记：ZY-ERP-20261221-生产计划工作台，双来源工作台办理、分项预览与迁移验证
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试状态：本地隔离验证，未部署
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试状态：本地回归范围和结果见生产计划任务记录
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
 修改标记：ZY-ERP-20261221-公共订单调整，接入任务交接和办结结果
 最近修改人员：JY（Codex 辅助）
 最近修改时间：2026-12-21
@@ -455,3 +469,36 @@ sourceType 取 CUSTOMER_ORDER 或 SELF_ORDER。reason 必填，调整客户承�
 批量创建、提审和审核按原单独立事务返回。某一项写入异常时保留其错误，继续处理后续项。调用方应先刷新核对该项实际状态，避免重复发起。直接审核须同时满足实时调整权限及原单访问范围。流程办理在进引擎前复核账号、待办、调整查看和审批权限。已办结任务以相同说明重试不新增办结审计，不同说明拒绝覆盖。
 
 列表和详情的 canMaintain 指示当前人员是否具备制单人身份，操作仍须核对权限和单据状态。workflowManaged 表示当前实例由审批流程办理。本人任务返回 taskId、adjustmentNo、targetType、targetId、targetNo、message、taskStatus、resolution、createdAt、resolvedAt、taskOutcome 和 targetChanges，不返回原订单正文、客户确认内容或其他任务的调整项。办理本人任务需 list 和 handle 权限，状态为 OPEN 或 DONE。待分配清单及人工指派还需 approve 权限和来源单据访问范围。已办结任务不可转派。原订单详情的 approvedScheduleLocked 标识反审核后应保护的交期，批次已有 batchKey 须原样传回。
+
+### 统一投产来源（第二批，本地验证）
+
+- 款式新增、编辑及查询增加布尔字段 `setOnly`，仅单款有效。默认允许独立下单，更新省略时保留旧值。开启后两个订单入口均不允许新增该独立规格，原单原规格和套装组成保留。
+- `GET /production/plans/order-options` 及 `GET /production/plans/order-options/{orderId}` 接收 `sourceType`，缺省为 `CUSTOMER_ORDER`，自主订单传 `SELF_ORDER`。返回按 `sourceType + sourceOrderId` 区分来源，旧 `orderId` 仅表示客户订单。自主选单须有自主订单查询权限，按原单可见范围过滤。
+- `POST /production/plans/from-self-order/{orderId}/output` 复用投产请求。仅传一个组，`scopeKey=self`，PO、交付批次索引及需求单依据留空。使用候选返回的 `lineKey`、实际承接量 `committed` 及加放 `extra`，分开生产按子款件数提交。生产批次文本不作主键。
+- `GET /production/plans?outputView=true` 查投产，`GET/PUT /production/plans/{id}/output` 查看、修改投产，`POST /production/plans/{id}/output/confirm` 审核，取消、删除沿用原操作及权限。订单改期后的草稿须复核保存，原审核快照不重写。自主来源按投产核算正式物料需求，到料、排期和外协复用下节分项接口。
+
+### 生产计划工作台
+
+- 列表 focus 可选 pending、demand、arrival、schedule、late、review、risk，按权限过滤后分页。详情 arrivalCoverage 表示预计分配。订单需求 budgetCoverage 按 PO、交付批次列出已审核正式需求覆盖的承接量与剩余订单量，不含加裁。
+- 两种来源统一从 GET /production/plans/work/{work}/from-output/{id} 读取投产基础，以 POST 同路径新增 arrival、schedule、outsourcing。回读与保存使用分项 workId。到料预览在新增路径追加 /preview，修改时传 workId。排期 POST /production/plans/work/schedule/from-output/{id}/preview 或 /production/plans/work/schedule/{workId}/preview，提交 WorkSave，返回 groups 的前后日期、风险与外协影响，不落库。
+
+- `GET /production/workbench` 按订单分页，支持 keyword、sourceType、poNumber、page、size。返回 rows、total。来源为 CUSTOMER_ORDER 或 SELF_ORDER。未投产的已审核订单也可从这里承接。
+- `GET /production/workbench/{sourceType}/{orderId}` 可按 planId、poNumber 限定查看范围。返回 order、plans、demands、arrivals、schedules、outsourcing、arrivalBatches、arrivalUnplanned、risks。越范围的投产编号不允许混用。到料依据已变的单据保留原始批次供复核，当前汇总排除这些历史安排。实收未接入时为空。
+- 两接口只读，沿用 production:plan:list。自主来源追加订单可见范围，物料需求追加原单列表权限和分类限制。汇总不包含订单价格，不新增工作台审核权限。
+- 到料沿用 `/production/plans/work/arrival`。按订单从 `/from-customer-order/{orderId}` 新建，按投产从 `/from-output/{id}` 新建，均为 POST。新建不复用同来源已有单号。GET `/{workId}` 按单回读，PUT `/{workId}` 修改投产到料，PUT `/{workId}/order-arrival` 修改订单到料。修改核对单据修订，按投产保存还须核对主计划修订及用料依据。订单预览可带 workId 校验当前单。
+
+### 工段任务与实收分配（2026-12-21）
+
+根路径 `/production/tasks`。ID 按字符串处理，数量以任务件数或对应物料库存单位传递。工作台沿用原订单与投产权限，物料预算明细另取 `GET /order/material-demand-plans/{id}`。工作台投产分组补充规格行，排期与外协保留交期上下文，禁止透出订单单价。
+
+| 方法及相对路径 | 用途 |
+| --- | --- |
+| GET 根路径、GET /{id} | 按 planId 查任务、查看任务详情，列表需任务查看或物料权限，详情按计划或班组范围校验 |
+| GET /mine、GET /groups | 当前班组任务（planId 可省略）和可选班组。执行权限仅允许本组办理及指定接收。 |
+| GET /options/{planId}、POST 根路径 | 返回可派范围，提交 scheduleId、poNumber、deliveryIndex、stageKey、lineKey、workshopId、groupId、quantity、processVersionId |
+| POST /{id}/{action} | 传 revision，按动作附 quantity、qualifiedQuantity、groupId 或 reason。cancel 归下达岗，issue-material、return-material 归库管，start、report、complete、transfer、receive 归执行岗。 |
+| GET /materials/{planId} | 查询可管仓库、实收批次与物料分配 |
+| POST /materials/receipts、/materials/allocations | 实收传 planId、warehouseId、receiptNo、batchNo、materialKey、supply、receivedQuantity、qualifiedQuantity、remark。分配传 planId、receiptId、poNumber、deliveryIndex、stageKey、lineKey、quantity。 |
+| POST /materials/allocations/{id}/release、/materials/receipts/{id}/void | 传 reason，释放余额或冲销无占用批次。 |
+
+权限前缀 `production:task:`，分别为 list、issue、execute、material。任务选项可由下达或物料岗读取。执行岗从 `/production/my-tasks` 进入，无需取得整个计划工作台权限。提交冲突须重读后再办理。

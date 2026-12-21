@@ -1,4 +1,11 @@
 /*
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 文件用途：为织云 ERP 的款式档案接口提供服务端 HTTP 接口。
  * 文件版本：1.0.1
  * 功能目的：维护款式档案及单款当前的尺寸规格。
@@ -64,7 +71,7 @@ public class StyleController {
                s.style_name AS name,s.customer_id::text AS "customerId",c.customer_name AS "customerName",
                s.brand_id::text AS "brandId",brand.name AS "brandName",
                s.category_id::text AS "categoryId",b.category_name AS "categoryName",s.season,s.description,
-               s.cover_oss_id::text AS "coverOssId",s.status,s.remark,s.production_mode AS "productionMode",s.same_hanger AS "sameHanger",s.create_time AS "createTime",s.update_time AS "updateTime",
+               s.cover_oss_id::text AS "coverOssId",s.status,s.remark,s.production_mode AS "productionMode",s.same_hanger AS "sameHanger",s.set_only AS "setOnly",s.create_time AS "createTime",s.update_time AS "updateTime",
                (SELECT u.nick_name FROM sys_user u WHERE u.user_id=s.create_by) AS "creatorName",
                (SELECT u.nick_name FROM sys_user u WHERE u.user_id=s.update_by) AS "updaterName",
                ARRAY(SELECT r.tag_id::text FROM sys_tag_relation r
@@ -525,7 +532,14 @@ public class StyleController {
                              String season, String description, Long coverOssId, String remark, List<Long> tagIds,
                              String productionMode, Boolean sameHanger, List<Member> members,
                              List<Long> colorIds, List<Long> sizeIds, List<SpecPair> excludedPairs, List<AttachmentInput> attachments,
-                             List<SetSpec> setSpecs, StyleMeasurements.Document measurements, String brandId) {
+                             List<SetSpec> setSpecs, StyleMeasurements.Document measurements, String brandId, Boolean setOnly) {
+        public StyleInput(String styleCode, String name, Long customerId, Long categoryId, String season, String description,
+                          Long coverOssId, String remark, List<Long> tagIds, String productionMode, Boolean sameHanger,
+                          List<Member> members, List<Long> colorIds, List<Long> sizeIds, List<SpecPair> excludedPairs,
+                          List<AttachmentInput> attachments, List<SetSpec> setSpecs, StyleMeasurements.Document measurements, String brandId) {
+            this(styleCode,name,customerId,categoryId,season,description,coverOssId,remark,tagIds,productionMode,sameHanger,
+                members,colorIds,sizeIds,excludedPairs,attachments,setSpecs,measurements,brandId,null);
+        }
         public StyleInput(String styleCode, String name, Long customerId, Long categoryId, String season, String description,
                           Long coverOssId, String remark, List<Long> tagIds, String productionMode, Boolean sameHanger,
                           List<Member> members, List<Long> colorIds, List<Long> sizeIds, List<SpecPair> excludedPairs,
@@ -590,8 +604,11 @@ public class StyleController {
             return R.fail("已作为子款使用的档案必须保留为单款");
         }
         Map<String,Object> beforeConfig = configurationAudit(styleId);
+        // 老客户端未提交该设置时保留原值，转换为套装时自动解除单款限制。
+        boolean setOnly = "single".equals(mode) && (input.setOnly() == null
+            ? Boolean.TRUE.equals(before.get("setOnly")) : input.setOnly());
         Object[] values = {name,customerId,categoryId,
-            season,field(input.description(),1000,"款式说明"),ossId,field(input.remark(),500,"备注"),mode,sameHanger,user};
+            season,field(input.description(),1000,"款式说明"),ossId,field(input.remark(),500,"备注"),mode,sameHanger,setOnly,user};
         Long savedId;
         try {
             var args = new ArrayList<>(Arrays.asList(values));
@@ -599,8 +616,8 @@ public class StyleController {
                 args.addFirst(code);
                 savedId = jdbc.queryForObject("""
                     INSERT INTO rd_style(internal_code,style_name,customer_id,category_id,season,
-                                         description,cover_oss_id,remark,production_mode,same_hanger,create_by)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING style_id
+                                         description,cover_oss_id,remark,production_mode,same_hanger,set_only,create_by)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING style_id
                     """, Long.class, args.toArray());
             } else {
                 // 修改款号保留原款式 ID；唯一索引约束并发重复，审计快照记录修改前后的款号。
@@ -608,7 +625,7 @@ public class StyleController {
                 args.add(styleId);
                 jdbc.update("""
                     UPDATE rd_style SET internal_code=?,style_name=?,customer_id=?,category_id=?,season=?,description=?,
-                                        cover_oss_id=?,remark=?,production_mode=?,same_hanger=?,update_by=?,update_time=now() WHERE style_id=?
+                                        cover_oss_id=?,remark=?,production_mode=?,same_hanger=?,set_only=?,update_by=?,update_time=now() WHERE style_id=?
                     """, args.toArray());
                 savedId = styleId;
             }
@@ -992,6 +1009,7 @@ public class StyleController {
         fields.put("品牌",row.get("brandName"));
         fields.put("款式标签ID",row.get("tagIds"));
         fields.put("生产模式",row.get("productionMode"));
+        fields.put("仅限套装使用",Boolean.TRUE.equals(row.get("setOnly")));
         fields.put("要求同架生产",row.get("sameHanger"));
         return fields;
     }

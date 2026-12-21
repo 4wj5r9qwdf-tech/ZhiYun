@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.0.0
+ * 文件版本：1.1.0
  * 文件用途：验证并保存订单调整任务的替代业务单据。
  * 功能目的：旧草稿已取消时，允许有权人员明确指定同来源及同范围的新单。
  * 设计思路：保留最初目标及历次绑定；绑定与关联审批均按实际业务状态核对。
@@ -17,6 +17,13 @@
  * 测试人员：JY
  * 测试状态：待复测。
  * 测试范围与记录位置：OrderAdjustmentReplacementTest。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，同一自主来源及规格的投产替代单。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 package org.dromara.web.service;
 
@@ -36,7 +43,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static org.dromara.web.service.OrderAdjustmentSource.Type.CUSTOMER_ORDER;
+import static org.dromara.web.service.OrderAdjustmentSource.Type;
+import static org.dromara.web.service.OrderAdjustmentSource.Type.SELF_ORDER;
 
 @Service
 @RequiredArgsConstructor
@@ -88,22 +96,25 @@ public class OrderAdjustmentReplacement {
         if (!access.canHandle() || !access.canApprove()) throw new ServiceException("缺少订单调整单查看、任务办理或审核权限");
         var task = task(taskId, false);
         long orderId = id(task, "order_id");
-        if (!CUSTOMER_ORDER.name().equals(task.get("source_type")) || !assignees.canAssignForOrder(CUSTOMER_ORDER, orderId, actor))
+        var sourceType = Type.parse(task.get("source_type").toString());
+        if (!assignees.canAssignForOrder(sourceType, orderId, actor))
             throw new ServiceException("调整任务不存在或超出可见范围");
         var type = target(task.get("target_type"));
+        if (sourceType == SELF_ORDER && type == Target.MATERIAL_DEMAND_PLAN)
+            throw new ServiceException("自主订单投产暂不支持正式需求替代单");
         if (!access.canReadTarget(type.readPermission) || !StpUtil.hasPermission(type.readPermission))
             throw new ServiceException("缺少目标业务单据查看权限");
 
         // 先锁原单，和下游建单、审核与连续调整使用同一串行顺序。
-        var source = sources.read(CUSTOMER_ORDER, orderId, true, access);
+        var source = sources.read(sourceType, orderId, true, access);
         if (!"approved".equals(source.status()) || source.reversing()) throw new ServiceException("原订单当前无法绑定替代单");
         var currentLink = jdbc.queryForList(ACTIVE_LINK, taskId);
         long originalTarget = id(task, "target_id");
         long currentTarget = currentLink.isEmpty() ? originalTarget : id(currentLink.getFirst(), "replacement_id");
-        var replacement = document(type, orderId, input.replacementNo().strip(), null);
+        var replacement = document(type, sourceType, orderId, input.replacementNo().strip(), null);
         long replacementId = id(replacement, "id");
         // 先锁并复核目标单据，再锁任务。拒绝、取消与人工办理均不能覆盖已经落库的关联。
-        var previous = document(type, orderId, null, currentTarget);
+        var previous = document(type, sourceType, orderId, null, currentTarget);
         if (type == Target.MATERIAL_DEMAND_PLAN) {
             requireMaterialVisibility(currentTarget);
             if (replacementId != currentTarget) requireMaterialVisibility(replacementId);
@@ -155,11 +166,12 @@ public class OrderAdjustmentReplacement {
         };
     }
 
-    private Map<String,Object> document(Target type, long orderId, String number, Long targetId) {
+    private Map<String,Object> document(Target type, Type sourceType, long orderId, String number, Long targetId) {
         String sql = switch (type) {
             case PRODUCTION_PLAN -> """
                 SELECT p.id,p.plan_no,p.status,p.order_revision,
-                    zy_adjustment_production_scope(p.document,p.po_number,p.delivery_index)::text AS scope,
+                    zy_adjustment_production_scope(p.document,
+                        CASE WHEN p.self_order_id IS NOT NULL THEN 'self' ELSE p.po_number END,p.delivery_index)::text AS scope,
                     (p.confirmed_at IS NOT NULL OR p.document->>'outputConfirmedAt' IS NOT NULL
                         OR EXISTS (SELECT 1 FROM biz_production_work w WHERE w.plan_id=p.id)
                         OR EXISTS (SELECT 1 FROM biz_material_demand_plan d WHERE d.output_plan_id=p.id)) AS has_execution
@@ -175,7 +187,9 @@ public class OrderAdjustmentReplacement {
                 FROM biz_material_demand_plan p
                 """;
         };
-        var documents = jdbc.queryForList(sql + " WHERE p.order_id=? AND p.deleted_at IS NULL AND "
+        // 自主投产用固定的 self 范围规范化键，不写入虚构 PO；正式需求只查询客户来源。
+        String orderColumn = type == Target.PRODUCTION_PLAN ? sourceType.productionOrderColumn : "order_id";
+        var documents = jdbc.queryForList(sql + " WHERE p." + orderColumn + "=? AND p.deleted_at IS NULL AND "
             + (targetId == null ? "p.plan_no=?" : "p.id=?") + " FOR UPDATE OF p", orderId, targetId == null ? number : targetId);
         if (documents.isEmpty()) throw new ServiceException("业务单据不存在、不可见或不属于同一来源订单");
         return documents.getFirst();
@@ -199,13 +213,17 @@ public class OrderAdjustmentReplacement {
         } else {
             var existing = productionScopes(previous);
             var removed = JsonUtils.parseArray(targets, OrderAdjustmentSource.ChangeView.class).stream()
-                .filter(change -> Integer.valueOf(0).equals(change.afterQuantity()) && change.poNumber() != null).toList();
-            // 只有已经生效且明确减到 0 的同批次规格可以移出。其余批次和规格必须完全匹配旧单。
-            var expected = existing.stream().filter(line -> removed.stream().noneMatch(change -> line.po.equalsIgnoreCase(change.poNumber())
-                && Objects.equals(line.deliveryIndex,Objects.toString(change.deliveryIndex(),null)) && line.lineKey.equals(change.lineKey())))
+                .filter(change -> Integer.valueOf(0).equals(change.afterQuantity())).toList();
+            // 只有生效后明确减到零的同来源、同批次规格可以移出。子款计划仍按原子款范围核对。
+            var expected = existing.stream().filter(line -> removed.stream().noneMatch(change -> {
+                String scope = source.type() == SELF_ORDER ? change.scopeKey() : change.poNumber();
+                return line.po.equalsIgnoreCase(scope) && Objects.equals(line.deliveryIndex, Objects.toString(change.deliveryIndex(), null))
+                    && line.lineKey.equals(change.lineKey());
+            }))
                 .collect(Collectors.toSet());
             if (existing.isEmpty() || expected.isEmpty() || !expected.equals(productionScopes(replacement))) {
-                throw new ServiceException("替代投产单须覆盖与旧单相同的 PO、交付批次及承接规格");
+                throw new ServiceException(source.type() == SELF_ORDER ? "替代投产单须覆盖与旧单相同的承接规格"
+                    : "替代投产单须覆盖与旧单相同的 PO、交付批次及承接规格");
             }
         }
     }

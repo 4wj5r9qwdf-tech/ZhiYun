@@ -1,0 +1,202 @@
+<mxfile host="app.diagrams.net">
+  <diagram name="03 单据关联与数量追溯" id="stage03">
+    <mxGraphModel pageWidth="1540" pageHeight="900" pageScale="1">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="paper" parent="1" vertex="1" value="" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=none;fontSize=16;fontColor=#163653;fontStyle=0;">
+          <mxGeometry x="0" y="0" width="1540" height="900" as="geometry" />
+        </mxCell>
+        <mxCell id="head" parent="1" vertex="1" value="织云 ERP     /     生产履约      03  ·  单据关联与数量追溯                              业务规划   /   非上线状态" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#132e48;strokeColor=none;fontSize=23;fontColor=#ffffff;fontStyle=1;">
+          <mxGeometry x="16" y="12" width="1508" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="c0" parent="1" vertex="1" value="01    来源" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#edf2f7;strokeColor=none;fontSize=16;fontColor=#22405c;fontStyle=1;">
+          <mxGeometry x="190" y="94" width="218" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="c1" parent="1" vertex="1" value="02    关联单据" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#edf2f7;strokeColor=none;fontSize=16;fontColor=#22405c;fontStyle=1;">
+          <mxGeometry x="458" y="94" width="218" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="c2" parent="1" vertex="1" value="03    办理依据" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#edf2f7;strokeColor=none;fontSize=16;fontColor=#22405c;fontStyle=1;">
+          <mxGeometry x="726" y="94" width="218" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="c3" parent="1" vertex="1" value="04    执行记录" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#edf2f7;strokeColor=none;fontSize=16;fontColor=#22405c;fontStyle=1;">
+          <mxGeometry x="994" y="94" width="218" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="c4" parent="1" vertex="1" value="05    数量核对" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#edf2f7;strokeColor=none;fontSize=16;fontColor=#22405c;fontStyle=1;">
+          <mxGeometry x="1262" y="94" width="218" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="bg0" parent="1" vertex="1" value="" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#f0f5fb;strokeColor=none;fontSize=16;fontColor=#163653;fontStyle=0;">
+          <mxGeometry x="16" y="148" width="1508" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="role0" parent="1" vertex="1" value="订单与投产" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#254967;strokeColor=none;fontSize=17;fontColor=#ffffff;fontStyle=1;">
+          <mxGeometry x="24" y="156" width="140" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="bg1" parent="1" vertex="1" value="" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#f5f7fa;strokeColor=none;fontSize=16;fontColor=#163653;fontStyle=0;">
+          <mxGeometry x="16" y="276" width="1508" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="role1" parent="1" vertex="1" value="研发与物控" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#254967;strokeColor=none;fontSize=17;fontColor=#ffffff;fontStyle=1;">
+          <mxGeometry x="24" y="284" width="140" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="bg2" parent="1" vertex="1" value="" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#f0f5fb;strokeColor=none;fontSize=16;fontColor=#163653;fontStyle=0;">
+          <mxGeometry x="16" y="404" width="1508" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="role2" parent="1" vertex="1" value="采购与仓储" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#254967;strokeColor=none;fontSize=17;fontColor=#ffffff;fontStyle=1;">
+          <mxGeometry x="24" y="412" width="140" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="bg3" parent="1" vertex="1" value="" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#f5f7fa;strokeColor=none;fontSize=16;fontColor=#163653;fontStyle=0;">
+          <mxGeometry x="16" y="532" width="1508" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="role3" parent="1" vertex="1" value="排期与执行" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#254967;strokeColor=none;fontSize=17;fontColor=#ffffff;fontStyle=1;">
+          <mxGeometry x="24" y="540" width="140" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="bg4" parent="1" vertex="1" value="" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#f0f5fb;strokeColor=none;fontSize=16;fontColor=#163653;fontStyle=0;">
+          <mxGeometry x="16" y="660" width="1508" height="122" as="geometry" />
+        </mxCell>
+        <mxCell id="role4" parent="1" vertex="1" value="成品与履约" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#254967;strokeColor=none;fontSize=17;fontColor=#ffffff;fontStyle=1;">
+          <mxGeometry x="24" y="668" width="140" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="n00" parent="1" vertex="1" value="客户单或自主单&#10;来源类型与明细" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="190" y="172" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="n01" parent="1" vertex="1" value="交付或生产批次&#10;款式、色码、数量" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="458" y="172" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en00n01" parent="1" edge="1" source="n00" target="n01" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n02" parent="1" vertex="1" value="投产计划&#10;按剩余范围分次承接" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="726" y="172" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en01n02" parent="1" edge="1" source="n01" target="n02" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n03" parent="1" vertex="1" value="投产明细&#10;关联原单和批次" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="994" y="172" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en02n03" parent="1" edge="1" source="n02" target="n03" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n04" parent="1" vertex="1" value="待承接量&#10;目标量扣已承接量" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#def6ef;strokeColor=#007568;fontSize=16;fontColor=#007568;fontStyle=1;">
+          <mxGeometry x="1262" y="172" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en03n04" parent="1" edge="1" source="n03" target="n04" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#007568;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n10" parent="1" vertex="1" value="款式与已审核 BOM&#10;保留用料版本" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="190" y="300" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="n11" parent="1" vertex="1" value="物料需求计划&#10;订单估算或投产算料" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="458" y="300" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en10n11" parent="1" edge="1" source="n10" target="n11" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n12" parent="1" vertex="1" value="需求明细&#10;投产覆盖同范围估算" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="726" y="300" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en11n12" parent="1" edge="1" source="n11" target="n12" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n13" parent="1" vertex="1" value="供货批次与库存分配&#10;按物料关联需求" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="994" y="300" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en12n13" parent="1" edge="1" source="n12" target="n13" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n14" parent="1" vertex="1" value="未满足需求&#10;扣除已满足的份额" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#def6ef;strokeColor=#007568;fontSize=16;fontColor=#007568;fontStyle=1;">
+          <mxGeometry x="1262" y="300" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en13n14" parent="1" edge="1" source="n13" target="n14" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#007568;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n20" parent="1" vertex="1" value="采购需求或客供安排&#10;区分供料方式" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="190" y="428" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="n21" parent="1" vertex="1" value="采购单或客供来料单&#10;预计到料可先登记" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="458" y="428" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en20n21" parent="1" edge="1" source="n20" target="n21" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n22" parent="1" vertex="1" value="收货单与检验记录&#10;实收、批号、合格量" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="726" y="428" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en21n22" parent="1" edge="1" source="n21" target="n22" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n23" parent="1" vertex="1" value="入库与分配记录&#10;按批次关联投产" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="994" y="428" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en22n23" parent="1" edge="1" source="n22" target="n23" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n24" parent="1" vertex="1" value="本批可用料&#10;剔除不合格和他单占用" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#def6ef;strokeColor=#007568;fontSize=16;fontColor=#007568;fontStyle=1;">
+          <mxGeometry x="1262" y="428" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en23n24" parent="1" edge="1" source="n23" target="n24" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#007568;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n30" parent="1" vertex="1" value="投产明细与工艺版本&#10;对应批次和工段" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="190" y="556" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="n31" parent="1" vertex="1" value="排期单&#10;工段起止、预计发货" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="458" y="556" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en30n31" parent="1" edge="1" source="n30" target="n31" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n32" parent="1" vertex="1" value="生产任务单&#10;分组、分批、领退料" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="726" y="556" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en31n32" parent="1" edge="1" source="n31" target="n32" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n33" parent="1" vertex="1" value="报工与工段交接&#10;外协按回厂验收" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="994" y="556" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en32n33" parent="1" edge="1" source="n32" target="n33" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n34" parent="1" vertex="1" value="后道可下达量&#10;受余量、可用料及交接约束" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#def6ef;strokeColor=#007568;fontSize=16;fontColor=#007568;fontStyle=1;">
+          <mxGeometry x="1262" y="556" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en33n34" parent="1" edge="1" source="n33" target="n34" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#007568;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n40" parent="1" vertex="1" value="合格完成记录&#10;来源、批次与规格" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="190" y="684" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="n41" parent="1" vertex="1" value="成品入库单&#10;核对合格件数" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="458" y="684" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en40n41" parent="1" edge="1" source="n40" target="n41" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n42" parent="1" vertex="1" value="按来源分流&#10;自主核对目标入库" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="726" y="684" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en41n42" parent="1" edge="1" source="n41" target="n42" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n43" parent="1" vertex="1" value="客户装箱与发货单&#10;按交付批次累计实发" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#335b84;fontSize=16;fontColor=#335b84;fontStyle=1;">
+          <mxGeometry x="994" y="684" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en42n43" parent="1" edge="1" source="n42" target="n43" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#335b84;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n44" parent="1" vertex="1" value="客户未交量&#10;交付目标扣有效实发" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#def6ef;strokeColor=#007568;fontSize=16;fontColor=#007568;fontStyle=1;">
+          <mxGeometry x="1262" y="684" width="218" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="en43n44" parent="1" edge="1" source="n43" target="n44" style="exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;strokeWidth=2;strokeColor=#007568;dashed=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="key" parent="1" vertex="1" value="横向箭头表示单据引用或核对关系，不限定建单顺序。自主生产在目标入库处结束，右侧发货仅适用客户单。" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#e9eff6;strokeColor=none;fontSize=16;fontColor=#163653;fontStyle=0;">
+          <mxGeometry x="16" y="798" width="1508" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="foot" parent="1" vertex="1" value="同一投产明细可关联多笔任务。按来源明细、批次、色码和工段追溯，避免跨单或跨工段重复累计。" style="rounded=1;arcSize=10;whiteSpace=wrap;fillColor=#132e48;strokeColor=none;fontSize=16;fontColor=#ffffff;fontStyle=0;">
+          <mxGeometry x="16" y="844" width="1508" height="46" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

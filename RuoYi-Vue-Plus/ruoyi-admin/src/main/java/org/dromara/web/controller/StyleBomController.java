@@ -1,4 +1,11 @@
 /*
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 文件用途：为织云 ERP 的款式BOM接口提供服务端 HTTP 接口。
  * 文件版本：1.0.1
  * 功能目的：为织云 ERP 的款式BOM接口提供服务端 HTTP 接口。
@@ -83,7 +90,7 @@ public class StyleBomController {
     public R<List<Map<String,Object>>> styles() {
         var sql = new StringBuilder("""
             SELECT s.style_id::text AS id,s.internal_code AS "styleCode",s.style_name AS name,
-                   s.production_mode AS "productionMode",s.status,s.category_id::text AS "categoryId",c.category_name AS "categoryName",
+                   s.production_mode AS "productionMode",s.set_only AS "setOnly",s.status,s.category_id::text AS "categoryId",c.category_name AS "categoryName",
                    cu.customer_name AS "customerName",s.brand_id::text AS "brandId"
             FROM rd_style s LEFT JOIN base_category c ON c.category_id=s.category_id
             LEFT JOIN customer_master cu ON cu.customer_id=s.customer_id WHERE

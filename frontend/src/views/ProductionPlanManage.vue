@@ -1,4 +1,13 @@
 <!--
+修改标记：ZY-ERP-20261221-生产工作台穿透与多张到料单
+AI辅助工具：Codex
+修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试状态：本地回归范围和结果见生产计划任务记录
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
 文件版本：1.30.0
 文件用途：生产计划单列表及多 PO 订单计划表单。
 功能目的：编制投产与独立分项，并在生产计划单汇总调度。
@@ -15,6 +24,7 @@
 最近测试时间：2026-12-17
 测试人员：待确认（Codex 辅助）
 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
+修改标记：ZY-ERP-20261219-自主订单统一投产，接入来源类型及生产款选择。
 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
 既有文件头记录（仅供追溯）
 -->
@@ -65,19 +75,19 @@ import {
   type PlanningMethod,type EstimatedSupply,type CapacityResult,
 } from '../utils/productionPlanMaterials'
 
-type SourceKey = { poNumber: string; deliveryIndex?: number | null }
-type Order = { orderId: string; orderNo: string; customerName: string; supply?:MaterialSupply }
+type SourceKey = { poNumber: string; deliveryIndex?: number | null; scopeKey?:string }
+type Order = { orderId: string; orderNo: string; customerName: string; supply?:MaterialSupply; sourceType?:string; sourceOrderId?:string; companyName?:string; batch?:string }
 type DemandBasis = {id:string;revision:number;planNo:string}
 type DemandOption = DemandBasis & {sourceOrderNo:string;customerName:string;poNumbers?:string}
 type DemandCapacity = CapacityResult & {
   materialLabels:Record<string,string>;demandBasis:DemandBasis
   shareOptions?:{key:string;label:string;pos:string[]}[]
 }
-type OrderSource = Order & {groups:Group[];stages:Stage[];demandBasis?:DemandBasis}
+type OrderSource = Order & {invalidSpecs?:string[];groups:Group[];stages:Stage[];demandBasis?:DemandBasis}
 type StageDates = { key: string; start?: string; end?: string }
 type Stage = StageDates & { name: string }
 type Line = Omit<PlanSpecification,'children'> & {
-  lineKey: string; styleName: string; styleId:string; ordered:number; batchQuantity:number
+  lineKey: string; styleName: string; styleId:string; productionGroupKey?:string; setSpecId?:string; productionMode?:string; styleCode?:string; skuCode?:string; supplementedSku?:{code:string}; setStyleName?:string; ordered:number; batchQuantity:number
   available?:number; orderAvailable?:number; committed?:number; extra?:number
   children?: (NonNullable<PlanSpecification['children']>[number] & {styleName:string;quantity:number})[]
 }
@@ -90,7 +100,7 @@ type PlanDocument = { groups: Group[]; stages: Stage[]; arrivalMode?: 'unified' 
   materialDate?: string; arrivals: Arrival[]; shippingDate?: string; remark: string
   planningMethod?:PlanningMethod; estimatedSupplies?:EstimatedSupply[]
   materialArrivals?:MaterialArrangement[]; materialPlan?:PlanMaterialPreview; materialBasis?:string
-  materialDemand?:PlanMaterialPreview; workProgress?:WorkProgress; demandBasis?:DemandBasis }
+  materialDemand?:PlanMaterialPreview; workProgress?:WorkProgress; demandBasis?:DemandBasis; batch?:string }
 type WorkProgress = Partial<Record<ProductionWork,{savedAt:string; savedBy:string}>>
 type WorkDocument = {id:string;workNo:string;revision:number;savedAt:string;orderBased?:boolean;vendor?:string;targets?:SourceKey[]
   payload?:{remark?:string;vendor?:string;stages?:Stage[];shippingDate?:string;groups?:Array<SourceKey & Pick<Group,'stageOverrides'|'shippingOverride'|'outsourcing'>>}}
@@ -106,10 +116,9 @@ type OrderOption = Order & { poCount: number }
 const props=defineProps<{outputOnly?:boolean;work?:ProductionWork}>()
 const route=useRoute(), router=useRouter()
 const workPage=props.work ? PRODUCTION_WORK[props.work] : undefined
-const pageRoute=workPage?.route ?? (props.outputOnly?'OutputPlanManage':'ProductionPlanManage')
+const pageRoute=workPage?.route ?? (props.outputOnly?'OutputPlanManage':'LegacyProductionPlanManage')
 const pageTitle=workPage?.title ?? (props.outputOnly?'投产计划':'生产计划单')
 const works=Object.entries(PRODUCTION_WORK) as [ProductionWork,(typeof PRODUCTION_WORK)[ProductionWork]][]
-const multiWork=(key:ProductionWork)=>key==='schedule' || key==='outsourcing'
 const showWork=(work:ProductionWork)=>props.work===work
 const overview=!props.work && !props.outputOnly
 const schedulePage=props.work==='schedule'
@@ -173,19 +182,19 @@ const sourceRows=ref<OrderOption[]>([]), sourcePage=ref(1), sourceTotal=ref(0), 
 const sourceError=ref('')
 const canReadDemand=computed(()=>can('order:material-demand-plan:list'))
 const outputSourceOpen=ref(false), outputSourceSelected=ref<string[]>([])
-const outputSourceType=ref<'order'|'demand'>('order')
+const outputSourceType=ref<'order'|'self'|'demand'>('order')
 const switchingToDemand=computed(()=>outputSourceType.value==='demand')
 const demandKeyword=ref('')
 const demandChoices=ref<DemandOption[]>([]), demandPage=ref(1), demandTotal=ref(0)
 const demandLoading=ref(false), demandError=ref('')
 let demandSearchId=0
 const demandItems=computed(()=>demandChoices.value.map(row=>({...row,name:row.planNo,orgId:''})))
-const orderPickerItems=computed(()=>sourceRows.value.map(row=>({...row,id:String(row.orderId),name:row.orderNo,orgId:''})))
-const orderPickerColumns=[
+const orderPickerItems=computed(()=>sourceRows.value.map(row=>({...row,id:String(row.sourceOrderId || row.orderId),orderId:String(row.sourceOrderId || row.orderId),name:row.orderNo,orgId:''})))
+const orderPickerColumns=computed(()=>outputSourceType.value==='self' ? [{title:'自主订单',dataIndex:'orderNo',key:'orderNo',width:200},{title:'公司',dataIndex:'companyName',key:'companyName',width:180},{title:'目标日期',dataIndex:'targetDate',key:'targetDate',width:120}] : [
   {title:'客户订单',dataIndex:'orderNo',key:'orderNo',width:200},
   {title:'客户',dataIndex:'customerName',key:'customerName',width:180},
   {title:'客户 PO 数',dataIndex:'poCount',key:'poCount',width:120},
-]
+])
 const demandColumns=[
   {title:'需求计划单号',dataIndex:'planNo',key:'planNo'}, {title:'来源订单',dataIndex:'sourceOrderNo',key:'sourceOrderNo'},
   {title:'客户',dataIndex:'customerName',key:'customerName'}, {title:'客户 PO',dataIndex:'poNumbers',key:'poNumbers'},
@@ -195,7 +204,7 @@ const outputReference=computed(()=>{
   if(!plan?.orderId) return undefined
   const demand=plan.document.demandBasis
   return demand ? {id:demand.id,name:'物料需求计划 · '+demand.planNo}
-    : {id:plan.orderId,name:'客户订单 · '+plan.orderNo}
+    : {id:plan.orderId,name:(plan.sourceType==='SELF_ORDER'?'自主订单 · ':'客户订单 · ')+plan.orderNo}
 })
 const outputPickerLoading=computed(()=>switchingToDemand.value?demandLoading.value:sourceLoading.value)
 const outputPickerError=computed(()=>switchingToDemand.value?demandError.value:sourceError.value)
@@ -206,6 +215,23 @@ const demandSharedMaterials=ref<string[]>([])
 const demandShareChoices=ref<{value:string;label:string}[]>([])
 const demandTrialPlan=ref<Plan>(), demandTrialSignature=ref('')
 let demandTrialId=0
+const selfStyleOpen=ref(false), selfStyle=ref<string>()
+// 新建投产先确定生产款，客户来源只列所选 PO 中仍可承接的款式。
+function productionKey(line:Line) {
+  if(line.productionGroupKey) return line.productionGroupKey
+  if(line.productionMode==='combined' || line.productionMode==='separate') return line.styleId+':'+line.productionMode
+  return line.setSpecId && !line.productionMode?line.styleId+':unknown':line.styleId
+}
+const selfStyleOptions=computed(()=>{
+  const source=pendingOrderSource.value
+  const groups=source?.groups.filter(group=>source.sourceType==='SELF_ORDER' || sourcePoSelection.value.includes(group.poNumber)) || []
+  const lines=groups.flatMap(group=>group.lines).filter(line=>(line.available||0)>0)
+  return [...new Map(lines.map(line=>{
+    const value=productionKey(line)
+    const label=[line.setStyleName,line.styleCode || line.styleId,line.styleName,line.productionMode==='combined'?'合并生产':line.productionMode==='separate'?'分开生产':null].filter(Boolean).join(' · ')
+    return [value,{value,label}] as const
+  })).values()]
+})
 const pendingOrderSource=ref<OrderSource>(), sourcePoOpen=ref(false), sourcePoSelection=ref<string[]>([]), sourcePoKeyword=ref('')
 let sourceRequestId=0
 const sourceGroups=ref<Group[]>([]), addKeys=ref<string[]>([]), savedPayload=ref('')
@@ -247,10 +273,12 @@ const workSourceColumns=[
 watch(workSourceOpen, open => { if (open) workSourceSelection.value=[] })
 const attachArrivalReference=ref(false)
 let workSourceRequest=0
-const currentWork=computed(()=>props.work ? form.value?.workRecord ?? (!multiWork(props.work) ? form.value?.workDocuments?.[props.work] : undefined) : undefined)
+const currentWork=computed(()=>props.work ? form.value?.workRecord : undefined)
 const scheduleRemark=ref('')
 const scheduledKeys=ref<string[]>([])
 const workVendor=ref('')
+const arrivalFocusPo=ref<string>()
+const arrivalEditorVersion=ref(0)
 // 工段提示只用于到料。核对正式用量时比较真实需求与 BOM 版本，排期变更不产生用量差异。
 const arrivalDemandMismatch=computed(()=>{
   const saved=form.value?.document.materialDemand, arrival=form.value?.document.materialPlan
@@ -409,15 +437,15 @@ const extraPreview=computed(() => {
 })
 
 function groupKey(source:SourceKey) { return JSON.stringify([source.poNumber,source.deliveryIndex??null]) }
-function batchLabel(row:SourceKey) { return row.deliveryIndex==null?'整 PO':`第 ${row.deliveryIndex+1} 批` }
-function groupLabel(row:SourceKey) { return row.deliveryIndex==null?row.poNumber:`${row.poNumber} · ${batchLabel(row)}` }
+function batchLabel(row:SourceKey) { return row.scopeKey==='self'?'自主订单':row.deliveryIndex==null?'整 PO':`第 ${row.deliveryIndex+1} 批` }
+function groupLabel(row:SourceKey) { return row.scopeKey==='self'?'自主订单':row.deliveryIndex==null?row.poNumber:`${row.poNumber} · ${batchLabel(row)}` }
 function lineSpecification(line:Line) {
   return [line.colorName||line.setSpecColorName,line.sizeName||line.setSpecSizeName].filter(Boolean).join(' / ')
 }
 // 订单快照以“款号 · 款名”存储显示文本；旧快照若只有名称，不把内部 ID 冒充款号。
 function styleParts(line:Line) {
   const label=(line.styleName||'').trim(), separator=' · ', index=label.indexOf(separator)
-  return index<0 ? {code:'—',name:label||'—'} : {code:label.slice(0,index).trim()||'—',name:label.slice(index+separator.length).trim()||'—'}
+  return index<0 ? {code:line.styleCode || '—',name:label||'—'} : {code:label.slice(0,index).trim()||'—',name:label.slice(index+separator.length).trim()||'—'}
 }
 function lineTitle(line:Line) { return [line.styleName||line.styleId,lineSpecification(line)].filter(Boolean).join(' / ') }
 function canSetQuantity(line:Line,field:'committed'|'extra') {
@@ -532,6 +560,7 @@ function deletePlan(row:ListRow) {
 }
 
 function summaryText(list:Summary[],column:string) {
+  if(list.some(group=>group.scopeKey==='self')) return column==='poNumber' ? '自主订单' : column==='batch' ? '—' : (list[0]?.dueDate || '未设交期')
   if(column==='poNumber') {
     const pos=[...new Set(list.map(group=>group.poNumber))]
     return pos.length>1?`${pos.length} 个 PO`:pos[0]||'—'
@@ -572,6 +601,11 @@ function newPlan() {
   }
   createEntrySession.value=true
   demandTrialApplied.value=false
+  pendingOrderSource.value=undefined
+  outputSourceType.value='order'
+  outputSourceOpen.value=false
+  sourcePoOpen.value=false
+  selfStyleOpen.value=false
   form.value={orderId:'',orderNo:'',customerName:'',status:'draft',
     document:{groups:[],stages:[],arrivals:[],materialArrivals:[],planningMethod:'quantity',remark:''}}
   sourceGroups.value=[]; clearEditorSelection()
@@ -720,7 +754,7 @@ function chooseOutputSource() {
 
 /** 两个页签共享一个单选弹窗；切换只改变候选，已带入的来源在确认 PO 前保持原样。 */
 function changeOutputSource(type:string|number) {
-  if(busy.value || type!=='order' && type!=='demand' || type==='demand' && !canReadDemand.value) return
+  if(busy.value || type!=='order' && type!=='self' && type!=='demand' || type==='demand' && !canReadDemand.value) return
   outputSourceType.value=type
   outputSourceSelected.value=[]
   if(type==='demand') {
@@ -772,7 +806,7 @@ async function loadSources(next:number) {
   sourcePage.value=next; sourceLoading.value=true
   sourceError.value=''
   try {
-    const result=response<{rows:OrderOption[];total:number}>(await api.get(`${base}/order-options`,{params:{keyword:appliedSourceKeyword.value,page:next}}))
+    const result=response<{rows:OrderOption[];total:number}>(await api.get(`${base}/order-options`,{params:{keyword:appliedSourceKeyword.value,page:next,sourceType:outputSourceType.value==='self'?'SELF_ORDER':'CUSTOMER_ORDER'}}))
     // 连续查询或切页时，以最后一次查询结果为准。
     if(requestId!==sourceRequestId) return
     sourceRows.value=result.rows; sourceTotal.value=result.total
@@ -792,21 +826,35 @@ async function loadSources(next:number) {
 function initialGroup(group:Group):Group {
   return {...group,lines:group.lines.map(line=>({...line,committed:line.available||0,extra:0})),stageOverrides:[],outsourcing:[]}
 }
-async function selectOrder(row:Pick<OrderOption,'orderId'>) {
+async function selectOrder(row:Pick<OrderOption,'orderId'>,preferredPo?:string) {
+  const draft=form.value
+  const selfOrder=outputSourceType.value==='self'
   busy.value=true
   try {
-    const source=response<OrderSource>(await api.get(`${base}/order-options/${row.orderId}`))
-    if(!source.groups.length) { message.info('该订单已全部承接'); return }
-    if(props.outputOnly) chooseSourcePos(source)
+    const source=response<OrderSource>(await api.get(`${base}/order-options/${row.orderId}`,{params:{sourceType:selfOrder?'SELF_ORDER':'CUSTOMER_ORDER'}}))
+    if(form.value!==draft) return
+    if(source.invalidSpecs?.length) {
+      message.warning('以下历史规格的配套资料不完整，无法承接，请核对原单。'+source.invalidSpecs.join('、'))
+      if(!source.groups.length) return
+    } else if(!source.groups.length) { message.info('该订单已全部承接'); return }
+    if(selfOrder) {
+      source.orderId=String(source.sourceOrderId || row.orderId); source.sourceType='SELF_ORDER'
+      source.customerName=source.companyName || ''
+      source.groups.forEach(group=>{group.poNumber='自主批次'})
+      pendingOrderSource.value=source; selfStyle.value=undefined; selfStyleOpen.value=true; outputSourceOpen.value=false
+    } else if(props.outputOnly) chooseSourcePos(source,preferredPo)
     else applyOrderSource(source,source.groups.map(group=>group.poNumber))
   } catch(error) { report(error) } finally { busy.value=false }
 }
 
 /** 两种来源共用可承接 PO 选择；确认前保留原草稿。 */
-function chooseSourcePos(source:OrderSource) {
+function chooseSourcePos(source:OrderSource,preferredPo?:string) {
   pendingOrderSource.value=source
   sourcePoKeyword.value=''
-  sourcePoSelection.value=[...new Set(source.groups.map(group=>group.poNumber))]
+  const choices=[...new Set(source.groups.map(group=>group.poNumber))]
+  // 工作台选中的 PO 不再可承接时，留给经办人重新选范围，避免自动扩大到其他 PO。
+  sourcePoSelection.value=preferredPo?choices.filter(po=>po===preferredPo):choices
+  if(preferredPo && !sourcePoSelection.value.length) message.warning('所选 PO 已无可承接明细，请重新选择范围')
   sourceOpen.value=false
   outputSourceOpen.value=false
   sourcePoOpen.value=true
@@ -852,7 +900,7 @@ function pickDemand(ids:string[]) {
 function applyOrderSource(source:OrderSource,pos:string[]) {
   const selected=new Set(pos), selectedGroups=source.groups.filter(group=>selected.has(group.poNumber))
   if(!selectedGroups.length) { message.warning('请至少选择一个可承接的 PO');return }
-  form.value={orderId:source.orderId,orderNo:source.orderNo,customerName:source.customerName,supply:source.supply,status:'draft',
+  form.value={orderId:source.orderId,sourceOrderId:source.sourceOrderId || source.orderId,sourceType:source.sourceType || 'CUSTOMER_ORDER',orderNo:source.orderNo,customerName:source.customerName,supply:source.supply,batch:source.batch,status:'draft',
     document:{groups:selectedGroups.map(initialGroup),stages:source.stages,arrivals:[],materialArrivals:[],planningMethod:'quantity',
       demandBasis:source.demandBasis,remark:''}}
   demandTrialApplied.value=false
@@ -860,19 +908,33 @@ function applyOrderSource(source:OrderSource,pos:string[]) {
   clearEditorSelection()
   savedPayload.value='';sourceOpen.value=false;sourcePoOpen.value=false;pendingOrderSource.value=undefined
 }
+function confirmSelfStyle() {
+  const source=pendingOrderSource.value
+  if(!source || !selfStyle.value) return
+  const selected={...source,groups:source.groups.map(group=>({...group,lines:group.lines.filter(line=>(productionKey(line))===selfStyle.value)})).filter(group=>group.lines.length)}
+  selfStyleOpen.value=false
+  applyOrderSource(selected,source.sourceType==='SELF_ORDER'?['自主批次']:sourcePoSelection.value)
+  if(source.demandBasis) openDemandTrial()
+}
 function confirmOrderPos() {
   const source=pendingOrderSource.value
   if(!source || !sourcePoSelection.value.length) return
+  if(selfStyleOptions.value.length) {
+    selfStyle.value=selfStyleOptions.value.length===1?selfStyleOptions.value[0].value:undefined
+    if(selfStyle.value) confirmSelfStyle()
+    else { sourcePoOpen.value=false; selfStyleOpen.value=true }
+    return
+  }
   applyOrderSource(source,sourcePoSelection.value)
   if(source.demandBasis) openDemandTrial()
 }
 function pickOrder(row:Pick<OrderOption,'orderId'>) {
   if(props.work==='arrival') {
     sourceOpen.value=false
-    void router.replace({name:pageRoute,query:{orderId:row.orderId}})
+    void router.replace({name:pageRoute,query:{create:'1',orderId:row.orderId}})
     return
   }
-  if(form.value?.orderId===row.orderId && !form.value.document.demandBasis) {
+  if(form.value?.orderId===row.orderId && (form.value.sourceType || 'CUSTOMER_ORDER')===(outputSourceType.value==='self'?'SELF_ORDER':'CUSTOMER_ORDER') && !form.value.document.demandBasis) {
     sourceOpen.value=false
     outputSourceOpen.value=false
     return
@@ -914,8 +976,16 @@ function removeGroup(group:Group) {
   Modal.confirm({title:`移除 ${groupLabel(group)}？`,content:'本次草稿中该来源的数量和单独安排将一并移除。',okText:'移除',cancelText:'保留',onOk:remove})
 }
 
-function applyPlan(plan:Plan) {
-  const options=plan.sourceGroups||[]
+function applyPlan(plan:Plan,preferredPo?:string) {
+  let dueDateChanged=false
+  if(plan.sourceType==='SELF_ORDER') {
+    plan.orderId=String(plan.sourceOrderId || '')
+    plan.customerName=plan.companyName || plan.customerName || ''
+    plan.batch ||= plan.document.batch
+    ;[...plan.document.groups,...(plan.sourceGroups||[])].forEach(group=>{group.poNumber='自主批次'})
+  }
+  const selectedKeys=new Set(plan.document.groups.flatMap(group=>group.lines.map(line=>productionKey(line))))
+  const options=(plan.sourceGroups||[]).map(group=>props.outputOnly && selectedKeys.size===1 ? {...group,lines:group.lines.filter(line=>selectedKeys.has(productionKey(line)))} : group)
   const excludedAfterLoad:Record<string,string[]>={}
   // 历史计划按既有投产量编制口径展示和保存。
   plan.document.planningMethod||='quantity'
@@ -925,6 +995,11 @@ function applyPlan(plan:Plan) {
     const current=options.find(option=>groupKey(option)===groupKey(group))
     group.supply ||= current?.supply
     if(!editableGroup(plan) || plan.outputConfirmedAt) continue
+    // 未审核投产需复核新交期再保存，已审核的交期保留原快照。
+    if(props.outputOnly && current?.dueDate && current.dueDate!==group.dueDate) {
+      group.dueDate=current.dueDate
+      dueDateChanged=true
+    }
     const saved=new Map(group.lines.map(line=>[line.lineKey,line]))
     // 保存快照仅含已承接行；来源中缺席的行留作可重新纳入的候选。
     if(props.outputOnly && current) excludedAfterLoad[groupKey(group)]=current.lines.filter(line=>!saved.has(line.lineKey)).map(line=>line.lineKey)
@@ -944,15 +1019,21 @@ function applyPlan(plan:Plan) {
     for(const group of plan.document.groups) group.shippingOverride ||= plan.document.shippingDate
     plan.document.shippingDate=undefined
   }
-  loadOwnWork(plan)
+  loadOwnWork(plan,preferredPo)
+  if(props.work==='arrival') {
+    // 换单后独立核对新单的物料，上一单仍在途的核对结果不影响当前单据。
+    materialRequest++
+    materialLoading.value=false
+  }
   form.value=plan; sourceGroups.value=options
   lastMaterialScope.value=materialScope.value
   lastMaterialReview.value=detailedArrival.value && !plan.document.materialBasis?'':materialReview.value
-  savedPayload.value=JSON.stringify(savePayload(plan))
+  savedPayload.value=dueDateChanged?'':JSON.stringify(savePayload(plan))
+  if(dueDateChanged) message.warning('来源交期已调整，请复核投产数量和新交期，保存后再审核。')
 }
 
 // 调度快照包含所有分项，这里的编辑表单只取当前单据自己的范围、时间和数量。
-function loadOwnWork(plan:Plan) {
+function loadOwnWork(plan:Plan,preferredPo?:string) {
   scheduledKeys.value=[]
   workVendor.value=''
   const own=plan.workRecord?.payload
@@ -972,7 +1053,9 @@ function loadOwnWork(plan:Plan) {
     // 仅新增自动纳入。打开已有单据（包括已移出全部范围的单据）时按保存范围回读。
     if(plan.workRecord) scheduledKeys.value=(own?.groups || []).map(groupKey)
     else if(plan.status==='draft' && !plan.sourceProblem && permission('add')) {
-      scheduledKeys.value=scheduleScopeOptions(plan).filter(option=>!option.disabled).map(option=>option.value)
+      const available=new Set(scheduleScopeOptions(plan).filter(option=>!option.disabled).map(option=>option.value))
+      scheduledKeys.value=plan.document.groups.filter(group=>!preferredPo || group.poNumber===preferredPo)
+        .map(groupKey).filter(key=>available.has(key))
     }
   } else if(props.work==='outsourcing') {
     workVendor.value=own?.vendor || ''
@@ -982,27 +1065,68 @@ function loadOwnWork(plan:Plan) {
   }
 }
 function editableGroup(plan:Plan) { return plan.status==='draft' && !!plan.sourceGroups }
-async function open(row:Pick<ListRow,'id'|'workId'>,section='source') {
+async function open(row:Pick<ListRow,'id'|'workId'>,section='source',preferredPo?:string) {
   busy.value=true
   try {
-    const endpoint=props.work && row.workId?`${base}/work/${props.work}/${row.workId}`:`${base}/${row.id}/document`
+    const endpoint=props.work ? (row.workId?`${base}/work/${props.work}/${row.workId}`:`${base}/work/${props.work}/from-output/${row.id}`) : `${base}/${row.id}/${props.outputOnly?'output':'document'}`
     const plan=response<Plan>(await api.get(endpoint))
+    if(props.work && !row.workId) {
+      // 直接穿透和列表选用共同复核来源状态，排期沿用可纳入范围规则。
+      if(plan.status!=='draft' || plan.sourceProblem) {
+        message.warning(plan.sourceProblem || '该投产计划当前不可用于新增分项')
+        return
+      }
+      if(preferredPo && !plan.document.groups.some(group=>group.poNumber===preferredPo)) {
+        message.warning('所选 PO 不在当前投产计划范围，请返回工作台重新选择')
+        if(!form.value) void load()
+        return
+      }
+      if(props.work==='schedule' && !scheduleScopeOptions(plan).some(option=>!option.disabled)) {
+        message.warning('该投产计划暂无可排期的 PO 或交付批次')
+        return
+      }
+      if(props.work==='arrival') {
+        // 调度快照带有合计到料信息。新单按同一投产范围重新核对 BOM，并从空批次开始。
+        Object.assign(plan.document,{arrivalMode:undefined,materialDate:undefined,arrivals:[],
+          materialArrivals:[],materialPlan:undefined,materialBasis:undefined})
+      }
+    }
     // 先清理上一单的勾选，再按已保存快照恢复未纳入规格。
+    const sameSavedWork=!!row.workId && row.workId===currentWork.value?.id
     clearEditorSelection()
-    applyPlan(plan)
+    applyPlan(plan,row.workId?undefined:preferredPo)
+    if(!sameSavedWork) focusNewWorkPo(row.workId?undefined:preferredPo)
     createEntrySession.value=false
+    if(props.work && !row.workId && route.name===pageRoute && route.query.planId===row.id)
+      await router.replace({name:pageRoute})
     if(section==='schedule' && overview) { await nextTick(); goToSection('overview') }
     else if(section!=='source') { await nextTick(); goToSection(section) }
   }
   catch(error) { report(error) } finally { busy.value=false }
 }
-async function openOrderArrival(orderId:string) {
+async function openOrderArrival(orderId:string,preferredPo?:string) {
   busy.value=true
   try {
-    applyPlan(response(await api.get(`${base}/work/arrival/for-order/${orderId}`)))
+    const plan=response<Plan>(await api.get(`${base}/work/arrival/for-order/${orderId}`))
+    if(preferredPo && !plan.document.groups.some(group=>group.poNumber===preferredPo)) {
+      message.warning('所选 PO 不在到料来源，请返回工作台重新选择')
+      if(!form.value) void load()
+      return
+    }
     clearEditorSelection()
-    await replaceWithWorkRoute()
+    applyPlan(plan)
+    focusNewWorkPo(preferredPo)
+    if(route.name===pageRoute && route.query.orderId===orderId) await router.replace({name:pageRoute})
   } catch(error) { report(error) } finally { busy.value=false }
+}
+
+function focusNewWorkPo(preferredPo?:string) {
+  if(props.work==='arrival') {
+    arrivalFocusPo.value=preferredPo
+    arrivalEditorVersion.value++
+  } else if(props.work==='outsourcing' && preferredPo) selectPo(preferredPo)
+  else if(props.work==='schedule' && preferredPo && !scheduledKeys.value.length)
+    message.warning('所选 PO 暂无可排期批次，请核对范围后再保存')
 }
 
 function goRelatedPlan() {
@@ -1013,18 +1137,19 @@ function goRelatedPlan() {
 function openWork(work:ProductionWork,workId?:string) {
   const plan=form.value
   if(!plan?.id) return
-  const id=workId ?? (!multiWork(work) ? plan.workDocuments?.[work]?.id : undefined)
-  void router.push({name:PRODUCTION_WORK[work].route,query:id?{workId:id}:{planId:plan.id}})
+  void router.push({name:PRODUCTION_WORK[work].route,query:workId?{workId}:{create:'1',planId:plan.id}})
 }
 
 function relatedWork(work:ProductionWork) {
-  return form.value?.workDocumentsByKind?.[work] || []
+  const plan=form.value
+  const legacy=plan?.workDocuments?.[work]
+  return plan?.workDocumentsByKind?.[work] ?? (legacy?[legacy]:[])
 }
 
 function canStartRelatedWork(work:ProductionWork) {
   if(!permission('add') || form.value?.status!=='draft') return false
   if(work==='schedule') return relatedWork(work).reduce((count,row)=>count+(row.targets?.length || 0),0)<groups.value.length
-  return multiWork(work) || !relatedWork(work).some(row=>!row.orderBased)
+  return true
 }
 
 function startWork() {
@@ -1113,7 +1238,7 @@ function savePayload(plan:Plan) {
   return {revision:plan.revision,
     demandBasis:plan.document.demandBasis,
     groups:payload(plan).groups.map(({poNumber,deliveryIndex,dueDate,lines})=>
-    ({poNumber,deliveryIndex,dueDate,lines}))}
+    ({poNumber:plan.sourceType==='SELF_ORDER'?null:poNumber,deliveryIndex,dueDate,lines,scopeKey:plan.sourceType==='SELF_ORDER'?'self':undefined}))}
 }
 function payload(plan:Plan) {
   const doc=plan.document
@@ -1135,18 +1260,22 @@ function payload(plan:Plan) {
   }
 }
 
-async function refreshMaterials(reload:boolean) {
+let materialRequest=0
+async function refreshMaterials(reload:boolean,initial=false) {
   const plan=form.value
   if(!plan?.orderId || !detailedArrival.value || !editable.value || materialLoading.value) return
   const scope=materialScope.value, review=materialReview.value
+  const request=++materialRequest
+  const workId=currentWork.value?.id
   materialLoading.value=true
   try {
     const materialArrivals=reload?[]:plan.document.materialArrivals
     const result=response<PlanMaterialPreview>(await (plan.orderBased
-      ?api.post(`${base}/work/arrival/for-order/${plan.orderId}/preview`,{revision:plan.revision,materialArrivals},{timeout:60_000})
-      :api.post(`${base}/from-order/${plan.orderId}/materials`,{...payload(plan),materialArrivals},{params:{planId:plan.id},timeout:60_000})))
+      ?api.post(`${base}/work/arrival/for-order/${plan.orderId}/preview`,{revision:plan.revision,materialArrivals,workId},{timeout:60_000})
+      :api.post(`${base}/work/arrival/from-output/${plan.id}/preview`,{...payload(plan),materialArrivals},{params:{workId},timeout:60_000})))
     // 防止晚回的请求覆盖换单或试算期间修改的投产范围。
-    if(form.value!==plan || materialScope.value!==scope) return
+    if(request!==materialRequest || form.value!==plan || materialScope.value!==scope) return
+    const cleanNewSheet=initial && !workId && !dirty.value
     const doc=plan.document
     if(reload && !doc.materialPlan && doc.arrivalMode==='unified' && doc.materialDate && !doc.materialArrivals?.length) {
       // 旧整单日期可作为每种物料的预计日期；分批旧单没有物料范围，不能自动分摊。
@@ -1161,7 +1290,10 @@ async function refreshMaterials(reload:boolean) {
     lastMaterialScope.value=scope
     // 重新带出请求没有提交到料安排，结果也没有核对已填的工段和批次。
     lastMaterialReview.value=reload && doc.materialArrivals?.some(row=>row.stageKey || row.batches.length)?'':review
-  } catch(error) { report(error) } finally { materialLoading.value=false }
+    // 初次自动核对只带回算料依据。保持表单干净，避免把系统字段变化当成用户填写的批次。
+    if(cleanNewSheet) savedPayload.value=JSON.stringify(savePayload(plan))
+  } catch(error) { if(request===materialRequest) report(error) }
+  finally { if(request===materialRequest) materialLoading.value=false }
 }
 
 /** 按当前承接和加裁试算用料；请求期间发生数量或来源变化时丢弃旧结果。 */
@@ -1171,7 +1303,7 @@ async function previewOutputMaterials() {
   const scope=materialScope.value
   outputMaterialsOpen.value=true; outputMaterials.value=undefined; outputMaterialsError.value=''; outputMaterialsLoading.value=true
   try {
-    const result=response<PlanMaterialPreview>(await api.post(`${base}/from-order/${plan.orderId}/materials`,payload(plan),{params:{planId:plan.id},timeout:60_000}))
+    const result=response<PlanMaterialPreview>(await api.post(`${base}/${plan.sourceType==='SELF_ORDER'?'from-self-order':'from-order'}/${plan.orderId}/materials`,payload(plan),{params:{planId:plan.id},timeout:60_000}))
     if(form.value!==plan || materialScope.value!==scope) { outputMaterialsError.value='投产范围或数量已变化，请重新试算。'; return }
     outputMaterials.value=result; outputMaterialsScope.value=scope
   } catch(error:any) {
@@ -1259,16 +1391,31 @@ function applyDemandTrial() {
   closeDemandTrial()
   message.success('建议投产量已应用到草稿')
 }
-watch([() => form.value?.orderId,() => form.value?.id,detailedArrival],() => {
+watch([form,detailedArrival],() => {
   if(!showWork('arrival')) return
-  if(detailedArrival.value && !form.value?.document.materialPlan) void refreshMaterials(true)
+  if(detailedArrival.value && !form.value?.document.materialPlan) void refreshMaterials(true,true)
   // 旧草稿的物料快照没有单位选项，打开编辑时从现有到料试算接口补齐。
   else if(detailedArrival.value && !form.value?.document.materialPlan?.units) void refreshMaterials(false)
 })
 
+const schedulePreviewOpen=ref(false)
+const schedulePreview=ref<any[]>([])
+const schedulePreviewLoading=ref(false)
+async function previewSchedule() {
+  const plan=form.value
+  if(!plan?.id || schedulePreviewLoading.value) return
+  schedulePreviewLoading.value=true
+  try {
+    const record=currentWork.value
+    const endpoint=record?`${base}/work/schedule/${record.id}/preview`:`${base}/work/schedule/from-output/${plan.id}/preview`
+    const result=response<{groups:any[]}>(await api.post(endpoint,{input:savePayload(plan),workRevision:record?.revision}))
+    schedulePreview.value=result.groups || []
+    schedulePreviewOpen.value=true
+  } catch(error) { report(error) } finally { schedulePreviewLoading.value=false }
+}
 async function save() {
   const plan=form.value
-  if(!plan?.orderId||busy.value) return
+  if(!plan?.orderId || busy.value || !editable.value) return
   if(props.outputOnly && plan.document.demandBasis && !plan.id && !demandTrialApplied.value) {
     message.warning('请先核对并应用需求单试算结果')
     return
@@ -1305,7 +1452,7 @@ async function save() {
     const input=savePayload(plan)
     if(plan.orderBased) {
       const record=currentWork.value
-      const body={...input,workRevision:record?.revision}
+      const body={...input,workId:record?.id,workRevision:record?.revision}
       // 保存会在来源锁内重算 BOM，使用与到料试算相同的等待时间。
       const result=record ? await api.put(`${base}/work/arrival/${record.id}/order-arrival`,body,{timeout:60_000})
         : await api.post(`${base}/work/arrival/from-customer-order/${plan.orderId}`,body,{timeout:60_000})
@@ -1322,7 +1469,7 @@ async function save() {
       message.success(`${pageTitle}已保存`)
     } else {
       const result=plan.id?await api.put(`${base}/${plan.id}/output`,input)
-        :await api.post(`${base}/from-order/${plan.orderId}/output`,input)
+        :await api.post(`${base}/${plan.sourceType==='SELF_ORDER'?'from-self-order':'from-order'}/${plan.orderId}/output`,input)
       applyPlan(response(result))
       message.success(`${pageTitle}草稿已保存`)
     }
@@ -1332,7 +1479,7 @@ async function save() {
 
 async function replaceWithWorkRoute() {
   const id=currentWork.value?.id
-  if(id && route.query.workId!==id) await router.replace({name:pageRoute,query:{workId:id}})
+  if(id && route.name===pageRoute && route.query.workId!==id) await router.replace({name:pageRoute,query:{workId:id}})
 }
 
 function saveNewPlanFromKeyboard() {
@@ -1364,7 +1511,7 @@ async function transition(action:'confirm'|'cancel') {
       return
     }
     response(await api.post(`${base}/${plan.id}/${action}`,{revision:plan.revision,reason:action==='cancel'?cancelReason.value.trim():undefined}))
-    const updated=response<Plan>(await api.get(`${base}/${plan.id}/document`))
+    const updated=response<Plan>(await api.get(`${base}/${plan.id}/${props.outputOnly?"output":"document"}`))
     applyPlan(updated); cancelOpen.value=false
     message.success(action==='confirm'?'生产计划已确认':'生产计划已取消')
   } catch(error) { report(error) } finally { busy.value=false }
@@ -1470,7 +1617,7 @@ function groupRisk(group:Group) {
 }
 function confirm() {
   if(props.outputOnly) {
-    Modal.confirm({title:'审核投产计划？',content:'审核通过后锁定本单的承接范围和色码投产量。可继续在生产计划单安排到料、排期和外协。',
+    Modal.confirm({title:'审核投产计划？',content:form.value?.sourceType==='SELF_ORDER'?'审核通过后锁定本单的承接范围和规格投产量。':'审核通过后锁定本单的承接范围和色码投产量。可继续在生产计划单安排到料、排期和外协。',
       okText:'审核通过',cancelText:'返回',onOk:()=>transition('confirm')})
     return
   }
@@ -1509,32 +1656,46 @@ function goToSection(key:string) {
   activeSection.value=key
   document.getElementById(`production-plan-${key}`)?.scrollIntoView({behavior:'smooth',block:'start'})
 }
-// 两个标签各自缓存。跨入口按单据 ID 回读最新修订，目标标签上的未保存编辑须先处理。
-watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.query.workId,route.query.orderId]:undefined,selection=>{
+// 工作台穿透与列表选择共用编辑入口。按分项 ID 回读旧单，按来源 ID 准备新单。
+function documentId(value:unknown): value is string {
+  return typeof value==='string' && /^\d+$/.test(value)
+}
+watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.query.workId,route.query.orderId,route.query.sourceType,route.query.poNumber]:undefined,selection=>{
   if(!selection) return
   // 从 BOM 标签返回沿用本页缓存的投产草稿，不重新执行创建或覆盖未保存的数量。
   if(returningFromOutputBom){returningFromOutputBom=false;return}
-  const [id,create,workId,orderId]=selection
-  const validOrder=props.work==='arrival' && typeof orderId==='string' && /^\d+$/.test(orderId)
-  const validWork=props.work && typeof workId==='string' && /^\d+$/.test(workId)
-  if((typeof id!=='string' || !/^\d+$/.test(id)) && !validWork && !validOrder && !(props.outputOnly && create==='1')) {
+  const [id,create,workId,orderId,sourceType,poNumber]=selection
+  const preferredPo=typeof poNumber==='string' && poNumber?poNumber:undefined
+  const validOrder=props.work==='arrival' && documentId(orderId)
+  const validWork=!!props.work && documentId(workId)
+  const newOutput=props.outputOnly && create==='1' && !documentId(id)
+  if(!documentId(id) && !validWork && !validOrder && !newOutput) {
     if(!form.value) void load()
     return
   }
-  if(dirty.value && typeof id==='string' && id===form.value?.id) return
-  const continueToPlan=()=>{
-    if(validWork && busy.value && workId===currentWork.value?.id) return
-    if(validWork && typeof workId==='string') void open({id:'',workId})
-    else if(typeof id==='string' && /^\d+$/.test(id)) void open({id})
-    else if(validOrder) void openOrderArrival(orderId)
-    else {
+  if(validWork && workId===currentWork.value?.id && (busy.value || dirty.value)) return
+  if(!props.work && dirty.value && documentId(id) && id===form.value?.id) return
+  if((newOutput || props.work && !validWork) && !permission('add')) {
+    message.warning(`没有新增${pageTitle}的权限`)
+    if(!form.value) void load()
+    return
+  }
+  const continueToPlan=async()=>{
+    if(validWork) await open({id:'',workId})
+    else if(documentId(id)) await open({id},'source',preferredPo)
+    else if(validOrder) await openOrderArrival(orderId,preferredPo)
+    else if(newOutput) {
       newPlan()
-      void router.replace({name:pageRoute})
+      outputSourceType.value=sourceType==='SELF_ORDER'?'self':'order'
+      await router.replace({name:pageRoute})
+      if(documentId(orderId) && (sourceType===undefined || sourceType==='CUSTOMER_ORDER' || sourceType==='SELF_ORDER'))
+        await selectOrder({orderId},preferredPo)
     }
   }
   if(dirty.value) Modal.confirm({title:'放弃本次未保存的编辑？',okText:'放弃并继续',cancelText:'继续编辑',
-    onOk:continueToPlan,onCancel:()=>router.replace({name:pageRoute})})
-  else continueToPlan()
+    onOk:continueToPlan,onCancel:()=>router.replace({name:pageRoute,
+      query:currentWork.value?{workId:currentWork.value.id}:!props.work && form.value?.id?{planId:form.value.id}:{}})})
+  else void continueToPlan()
 },{immediate:true})
 </script>
 
@@ -1559,15 +1720,15 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
           <!-- 穿透沿用客户订单查看权限和订单详情路由，按来源 ID 定位单据。 -->
           <RouterLink v-if="row.orderId && row.orderNo && can('order:customer-order:list')"
             :to="{name:'CustomerOrderManage',query:{orderId:row.orderId}}">{{ row.orderNo }}</RouterLink>
-          <span v-else>{{ row.orderNo || '—' }}</span>
+          <span v-else>{{ row.sourceType==='SELF_ORDER' ? '自主 · ' : '' }}{{ row.orderNo || '—' }}</span>
         </template>
         <a-tag v-else-if="column.key==='status'" :color="displayStatus(row)==='confirmed'?'green':row.status==='draft'?'orange':undefined">{{ labels[displayStatus(row)] }}</a-tag>
         <span v-else-if="column.key==='workSavedAt'">{{ formatTime(row.workSavedAt) }}</span>
         <a-popover v-else-if="['poNumber','batch','dueDate'].includes(column.key)" title="交付来源明细" :trigger="['hover','focus','click']">
           <template #content><div class="source-popover"><table>
-            <thead><tr><th>客户 PO</th><th>交付批次</th><th>客户交期</th><th>承接量</th><th>投产量</th></tr></thead>
+            <thead><tr><th>{{ row.sourceType==='SELF_ORDER' ? '来源' : '客户 PO' }}</th><th>{{ row.sourceType==='SELF_ORDER' ? '范围' : '交付批次' }}</th><th>{{ row.sourceType==='SELF_ORDER' ? '目标日期' : '客户交期' }}</th><th>承接量</th><th>投产量</th></tr></thead>
             <tbody><tr v-for="group in row.sourceSummary" :key="groupKey(group)">
-              <td>{{ group.poNumber }}</td><td>{{ batchLabel(group) }}</td><td>{{ group.dueDate || '未设交期' }}</td>
+              <td>{{ group.scopeKey==='self' ? '自主订单' : group.poNumber }}</td><td>{{ group.scopeKey==='self' ? '—' : batchLabel(group) }}</td><td>{{ group.dueDate || '未设交期' }}</td>
               <td>{{ group.committedTotal ?? '—' }}</td><td>{{ group.productionTotal ?? '—' }}</td>
             </tr></tbody>
           </table></div></template>
@@ -1605,7 +1766,7 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
       </a-space>
       <StandardFormKeyboardHint v-if="outputOnly && createEntrySession && editable && quantityEditable" action="保存草稿" />
       <a-space v-if="!outputOnly && !schedulePage" wrap>
-        <a-button v-if="form.id || form.referencePlanId" :disabled="dirty || busy" @click="goRelatedPlan">{{ outputOnly || work ? '打开生产计划单':'打开投产计划' }}</a-button>
+        <a-button v-if="form.sourceType!=='SELF_ORDER' && (form.id || form.referencePlanId)" :disabled="dirty || busy" @click="goRelatedPlan">{{ outputOnly || work ? '打开生产计划单':'打开投产计划' }}</a-button>
         <a-button v-if="outputOnly && form.id && can('order:material-demand-plan:add') && can('order:material-demand-plan:list')"
           :disabled="dirty || busy" @click="router.push({name:'MaterialDemandPlanManage',query:{openOutput:form.id,sourceOrderId:form.orderId}})">物料需求计划</a-button>
         <a-button v-if="editable && (!outputOnly || quantityEditable)" :type="work || !form.id?'primary':'default'"
@@ -1629,7 +1790,7 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
             <div class="output-source-order">
               <div class="output-source-caption">
                 <span class="output-source-label">来源单据</span>
-                <RouterLink v-if="form.orderId && can('order:customer-order:list') && (!form.id || form.document.demandBasis)"
+                <RouterLink v-if="form.sourceType!=='SELF_ORDER' && form.orderId && can('order:customer-order:list') && (!form.id || form.document.demandBasis)"
                   :to="{name:'CustomerOrderManage',query:{orderId:form.orderId}}" :title="form.orderNo">
                   {{ form.document.demandBasis ? '来源订单 '+form.orderNo : '查看订单' }}
                 </RouterLink>
@@ -1640,14 +1801,15 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
               <div v-else class="output-source-readonly ant-input">
                 <RouterLink v-if="canReadDemand && form.document.demandBasis"
                   :to="{name:'MaterialDemandPlanManage',query:{planId:form.document.demandBasis.id}}">{{ outputReference?.name }}</RouterLink>
-                <RouterLink v-else-if="!form.document.demandBasis && form.orderId && can('order:customer-order:list')"
+                <RouterLink v-else-if="form.sourceType!=='SELF_ORDER' && !form.document.demandBasis && form.orderId && can('order:customer-order:list')"
                   :to="{name:'CustomerOrderManage',query:{orderId:form.orderId}}">{{ outputReference?.name }}</RouterLink>
                 <span v-else>{{ outputReference?.name || '—' }}</span>
               </div>
             </div>
-            <div><span class="output-source-label">客户</span><a-input :value="form.customerName || ''" readonly placeholder="选择订单后带出" /></div>
+            <div><span class="output-source-label">{{ form.sourceType==='SELF_ORDER' ? '公司' : '客户' }}</span><a-input :value="form.customerName || ''" readonly placeholder="选择订单后带出" /></div>
             <div><span class="output-source-label">订单默认供料</span><a-input :value="form.supply ? materialSupplyLabels[form.supply] : ''" readonly placeholder="选择订单后带出" /></div>
-            <div><span class="output-source-label">客户交期</span><a-input :value="form.orderId ? dateSpan(groups.map(group=>group.dueDate)) : ''" readonly placeholder="选择订单后带出" /></div>
+            <div v-if="form.sourceType==='SELF_ORDER'"><span class="output-source-label">生产批次</span><a-input :value="form.batch || '—'" readonly /></div>
+            <div><span class="output-source-label">{{ form.sourceType==='SELF_ORDER' ? '目标日期' : '客户交期' }}</span><a-input :value="form.orderId ? dateSpan(groups.map(group=>group.dueDate)) : ''" readonly placeholder="选择订单后带出" /></div>
             <div class="output-source-total"><span class="output-source-label">整单承接</span><a-input :value="form.orderId ? committedTotal : ''" readonly placeholder="—" /></div>
             <div class="output-source-total"><span class="output-source-label">整单加裁</span><a-input :value="form.orderId ? extraTotal : ''" readonly placeholder="—" /></div>
             <div class="output-source-total"><span class="output-source-label">整单投产</span><a-input :value="form.orderId ? committedTotal+extraTotal : ''" readonly placeholder="—" /></div>
@@ -1659,12 +1821,12 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
           <div class="output-source-heading"><h2>引用单据</h2></div>
           <div class="output-source-fields">
             <div class="output-source-order"><span class="output-source-label">客户订单</span><div class="output-source-readonly ant-input">
-              <RouterLink v-if="form.orderId && can('order:customer-order:list')" :to="{name:'CustomerOrderManage',query:{orderId:form.orderId}}">{{ form.orderNo }}</RouterLink><span v-else>{{ form.orderNo || '—' }}</span>
+              <RouterLink v-if="form.sourceType!=='SELF_ORDER' && form.orderId && can('order:customer-order:list')" :to="{name:'CustomerOrderManage',query:{orderId:form.orderId}}">{{ form.orderNo }}</RouterLink><span v-else>{{ form.orderNo || '—' }}</span>
             </div></div>
             <div class="output-source-order"><span class="output-source-label">关联投产计划</span><div class="output-source-readonly ant-input">
               <RouterLink v-if="form.outputNo" :to="{name:'OutputPlanManage',query:{planId:form.id}}">{{ form.outputNo }}</RouterLink><span v-else>—</span>
             </div></div>
-            <div><span class="output-source-label">客户</span><a-input :value="form.customerName || '—'" readonly /></div>
+            <div><span class="output-source-label">{{ form.sourceType==='SELF_ORDER' ? '公司' : '客户' }}</span><a-input :value="form.customerName || '—'" readonly /></div>
             <div><span class="output-source-label">订单默认供料</span><a-input :value="form.supply ? materialSupplyLabels[form.supply] : '—'" readonly /></div>
             <div><span class="output-source-label">排期范围</span><a-select v-if="editable" :id="scheduleScopeId" v-model:value="scheduledKeys" mode="multiple" :options="scheduleOptions" :max-tag-count="2" :disabled="busy" placeholder="重新纳入 PO 或批次" /><a-input v-else :value="scheduledKeys.length + ' 个 PO / 批次'" readonly /></div>
             <div><span class="output-source-label">备注</span><a-input v-model:value="scheduleRemark" :readonly="!editable" :disabled="busy" :maxlength="500" placeholder="填写排期备注（选填）" /></div>
@@ -1701,7 +1863,7 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
                   <span v-if="record.orderBased">订单口径</span>
                   <span v-if="record.vendor">{{ record.vendor }}</span>
                   <span v-if="record.targets?.length">{{ record.targets.map(groupLabel).join('、') }}</span>
-                  <span v-else-if="multiWork(key)">暂无安排范围</span>
+                  <span v-else>暂无安排范围</span>
                 </div>
                 <a-button size="small" :disabled="busy" @click="openWork(key,record.id)">打开</a-button>
               </div>
@@ -1725,18 +1887,20 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
         <section v-if="!outputOnly && !schedulePage" id="production-plan-source" class="plan-section">
           <div class="section-heading">
             <h2>订单来源</h2>
-            <a-button v-if="editable && !form.id && !currentWork && !form.orderBased" type="primary"
+            <a-button v-if="editable && !form.id && !currentWork" type="primary"
               :disabled="busy" @click="chooseOrder">{{ form.orderId?'更换订单':'选择订单' }}</a-button>
           </div>
           <a-empty v-if="!form.orderId" description="选择已审核客户订单后带入可承接的 PO 和批次" />
           <template v-else>
             <dl class="source-grid">
-              <div><dt>客户订单</dt><dd><RouterLink v-if="form.orderId && can('order:customer-order:list')"
+              <div><dt>客户订单</dt><dd><RouterLink v-if="form.sourceType!=='SELF_ORDER' && form.orderId && can('order:customer-order:list')"
                 :to="{name:'CustomerOrderManage',query:{orderId:form.orderId}}">{{ form.orderNo }}</RouterLink><span v-else>{{ form.orderNo }}</span></dd></div>
               <div><dt>关联投产计划</dt><dd>
                 <a-space wrap>
                   <RouterLink v-if="form.outputNo" :to="{name:'OutputPlanManage',query:{planId:form.id || form.referencePlanId}}">{{ form.outputNo }}</RouterLink>
                   <span v-else>未关联</span>
+                  <a-button v-if="editable && form.id && !currentWork && !form.orderBased" size="small"
+                    :disabled="busy || materialLoading" @click="chooseWorkSource()">更换投产计划</a-button>
                   <a-button v-if="form.orderBased && currentWork && editable" size="small" :disabled="dirty || busy || materialLoading"
                     @click="chooseWorkSource(true)">{{ form.referencePlanId?'更换引用':'补关联' }}</a-button>
                   <a-button v-if="form.orderBased && form.referencePlanId && editable" size="small" :disabled="dirty || busy || materialLoading"
@@ -1760,12 +1924,12 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
           <section v-if="!work" id="production-plan-quantity" class="plan-section">
             <!-- PO 导航仅切换当前明细；每个 PO／批次的未保存数据和勾选各自保留。 -->
             <aside v-if="outputOnly && groups.length" class="output-po-sidebar" aria-label="客户 PO 导航">
-              <div class="output-po-sidebar-heading"><strong>客户 PO</strong><span>{{ poTabs.size }}</span></div>
+              <div class="output-po-sidebar-heading"><strong>{{ form.sourceType==='SELF_ORDER' ? '来源范围' : '客户 PO' }}</strong><span>{{ poTabs.size }}</span></div>
               <a-input v-if="poTabs.size>5" v-model:value="poNavigationKeyword" allow-clear size="small" placeholder="搜索 PO" aria-label="搜索客户 PO" data-form-keyboard-ignore />
               <nav class="output-po-list" aria-label="切换客户 PO">
                 <button v-for="po in visiblePoNavigation" :key="po" type="button" class="output-po-item"
                   :class="{active:activeGroup?.poNumber===po}" :aria-current="activeGroup?.poNumber===po?'page':undefined" @click="selectPo(po)">
-                  <strong>{{ po }}</strong><span>投产 {{ (poTabs.get(po)||[]).reduce((sum,group)=>sum+committed(group)+extraQuantity(group),0) }}</span>
+                  <strong>{{ form.sourceType==='SELF_ORDER' ? '自主订单' : po }}</strong><span>投产 {{ (poTabs.get(po)||[]).reduce((sum,group)=>sum+committed(group)+extraQuantity(group),0) }}</span>
                 </button>
                 <span v-if="!visiblePoNavigation.length" class="muted">没有匹配的 PO</span>
               </nav>
@@ -1775,21 +1939,21 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
               <div class="output-po-heading"><h2>投产明细</h2></div>
               <div v-if="activeGroup || (quantityEditable && addOptions.length)" class="output-po-context">
                 <div v-if="activeGroup" class="output-po-current">
-                  <strong>当前 PO：{{ activeGroup.poNumber }}</strong>
+                  <strong>{{ form.sourceType==='SELF_ORDER' ? '自主订单' : '当前 PO：'+activeGroup.poNumber }}</strong>
                   <template v-if="activeBatches.length>1">
                     <span>交付批次</span><a-select :value="groupKey(activeGroup)" :options="activeBatches.map(batch=>({value:groupKey(batch),label:batchLabel(batch)}))"
                       data-form-keyboard-ignore aria-label="当前交付批次" @change="value=>selectBatch(String(value))" />
                   </template>
                   <span v-else-if="activeGroup.deliveryIndex!=null">{{ batchLabel(activeGroup) }}</span>
-                  <span>交期 {{ activeGroup.dueDate || '未设交期' }}</span>
-                  <span>供料 {{ activeGroup.supply ? materialSupplyLabels[activeGroup.supply] : '—' }}</span>
+                  <span>{{ form.sourceType==='SELF_ORDER'?'目标日期':'交期' }} {{ activeGroup.dueDate || '未设交期' }}</span>
+                  <span v-if="form.sourceType!=='SELF_ORDER'">供料 {{ activeGroup.supply ? materialSupplyLabels[activeGroup.supply] : '—' }}</span>
                   <span>本次承接 {{ committed(activeGroup) }}</span><span>加裁 {{ extraQuantity(activeGroup) }}</span>
                   <strong class="output-po-total">投产 {{ committed(activeGroup)+extraQuantity(activeGroup) }}</strong>
                 </div>
                 <a-space v-if="quantityEditable" wrap class="output-po-range">
                   <a-select v-if="addOptions.length" data-form-keyboard-ignore v-model:value="addKeys" :options="addOptions" mode="multiple" placeholder="选择 PO 或批次" style="min-width:170px" />
                   <a-button v-if="addOptions.length" size="small" :disabled="!addKeys.length" @click="addGroups">纳入本单</a-button>
-                  <a-button v-if="activeGroup" size="small" danger @click="removeGroup(activeGroup)">{{ activeGroup.deliveryIndex==null?'移除 PO':'移除批次' }}</a-button>
+                  <a-button v-if="activeGroup" size="small" danger @click="removeGroup(activeGroup)">{{ form.sourceType==='SELF_ORDER'?'移除来源':activeGroup.deliveryIndex==null?'移除 PO':'移除批次' }}</a-button>
                 </a-space>
               </div>
               <span v-else-if="!form.orderId" class="muted">选用来源单据后带出 PO 和投产明细</span>
@@ -1824,7 +1988,7 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
                     <div><span>加裁量</span><strong>{{ extraQuantity(activeGroup) }}</strong></div>
                     <div><span>计划投产</span><strong class="po-production">{{ committed(activeGroup)+extraQuantity(activeGroup) }}</strong></div>
                   </div>
-                  <a-button v-if="quantityEditable" size="small" danger @click="removeGroup(activeGroup)">{{ activeGroup.deliveryIndex==null?'移除 PO':'移除批次' }}</a-button>
+                  <a-button v-if="quantityEditable" size="small" danger @click="removeGroup(activeGroup)">{{ form.sourceType==='SELF_ORDER'?'移除来源':activeGroup.deliveryIndex==null?'移除 PO':'移除批次' }}</a-button>
                 </div>
               </div>
               <div v-if="!outputOnly || quantityEditable" class="section-heading">
@@ -1837,7 +2001,7 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
                   <a-button v-if="excludedSpecifications.length" size="small" @click="openRestoreLines">重新纳入（{{ excludedSpecifications.length }}）</a-button>
                   <a-button size="small" :disabled="!committedTotal" @click="openBatchQuantity()">批量设定加裁</a-button>
                   <a-button v-if="form.document.demandBasis && canReadDemand" size="small" :disabled="!committedTotal || busy" @click="openDemandTrial">按计划备料量试算</a-button>
-                  <a-button v-if="outputOnly" size="small" :disabled="!committedTotal || busy" :loading="outputMaterialsLoading" @click="previewOutputMaterials">试算本次用料</a-button>
+                  <a-button v-if="outputOnly && form.sourceType!=='SELF_ORDER'" size="small" :disabled="!committedTotal || busy" :loading="outputMaterialsLoading" @click="previewOutputMaterials">试算本次用料</a-button>
                 </a-space>
               </div>
               <div class="specification-filters" data-form-keyboard-ignore>
@@ -1862,7 +2026,7 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
                   :checked="!!selectableLines.length && checkedLines.length===selectableLines.length"
                   :indeterminate="checkedLines.length>0 && checkedLines.length<selectableLines.length"
                   @change="event=>setExtraSelection(event.target.checked?selectableLines.map(line=>line.lineKey):[])" /></th>
-                <template v-if="outputOnly"><th>款号</th><th>款名</th><th>颜色</th><th>尺码</th></template><template v-else><th>款式</th><th>颜色尺码 / 套装配套</th></template><th>订单数量</th><th v-if="activeGroup?.deliveryIndex!=null">交付批次数量</th><th v-if="quantityEditable">可承接</th>
+                <template v-if="outputOnly"><th>款号</th><th>款名</th><th>颜色</th><th>尺码</th><th v-if="form.sourceType==='SELF_ORDER'">SKU</th></template><template v-else><th>款式</th><th>颜色尺码 / 套装配套</th></template><th>订单数量</th><th v-if="activeGroup?.deliveryIndex!=null">交付批次数量</th><th v-if="quantityEditable">可承接</th>
                 <th><a-tooltip v-if="quantityEditable" title="直接填写本单承接数量；剩余数量可用于后续投产计划">本单承接</a-tooltip><span v-else>本单承接</span></th>
                 <th>加裁</th>
                 <th><a-tooltip v-if="quantityEditable" title="与本单承接量的差额自动记为加裁，减产时为负数">计划投产量</a-tooltip><span v-else>计划投产量</span></th><th v-if="quantityEditable">操作</th>
@@ -1873,7 +2037,7 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
                 <template v-if="outputOnly"><td>{{ styleParts(line).code }}</td><td>{{ styleParts(line).name }}</td></template>
                 <td v-else>{{ line.styleName||line.styleId }}</td>
                 <td>{{ outputOnly ? line.colorName || line.setSpecColorName || '—' : lineSpecification(line)||'—' }}<div v-if="line.children?.length && !line.colorName && !line.sizeName" class="muted">{{ line.children.map(child=>[child.styleName,child.colorName,child.sizeName,'×'+child.quantity].filter(Boolean).join(' ')).join('、') }}</div></td>
-                <td v-if="outputOnly">{{ line.sizeName || line.setSpecSizeName || '—' }}</td>
+                <td v-if="outputOnly">{{ line.sizeName || line.setSpecSizeName || '—' }}</td><td v-if="outputOnly && form.sourceType==='SELF_ORDER'">{{ line.skuCode || line.supplementedSku?.code || '—' }}<a-tag v-if="!line.skuCode && line.supplementedSku">后补</a-tag></td>
                 <td>{{ line.ordered }}</td><td v-if="activeGroup?.deliveryIndex!=null">{{ line.batchQuantity }}</td><td v-if="quantityEditable">{{ line.available }}</td>
                 <td><a-input v-if="quantityEditable" class="production-commitment-input" :value="line.committed || 0" :disabled="!canSetQuantity(line,'committed')"
                   :aria-label="'本单承接量 '+lineTitle(line)" inputmode="numeric" @blur="event=>setLineCommitment(line,event)" @press-enter="event=>onCommitmentEnter(line,event)" /><span v-else>{{ line.committed || 0 }}</span></td>
@@ -1926,9 +2090,9 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
                 <a-button type="primary" @click="useMaterialArrivals">改用物料到料明细</a-button>
               </template>
             </a-form>
-            <ProductionPlanMaterialArrival v-if="detailedArrival && form.document.materialArrivals" v-model="form.document.materialArrivals"
+            <ProductionPlanMaterialArrival v-if="detailedArrival && form.document.materialArrivals" :key="arrivalEditorVersion" v-model="form.document.materialArrivals"
               :preview="form.document.materialPlan" :stages="stageOptions" :editable="editable" :loading="materialLoading"
-              :stale="materialStale" :reviewed="reviewCurrent" @refresh="refreshMaterials" />
+              :stale="materialStale" :reviewed="reviewCurrent" :initial-po="arrivalFocusPo" @refresh="refreshMaterials" />
             <div v-if="form.document.arrivalMode==='split' && !detailedArrival && form.document.arrivals.length" class="table-scroll"><table>
                 <thead><tr><th>到料批次</th><th>预计到料日</th><th>覆盖的 PO 或交付批次</th><th v-if="editable">操作</th></tr></thead>
                 <tbody><tr v-for="(arrival,index) in form.document.arrivals" :key="index">
@@ -1977,8 +2141,8 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
     <footer v-if="outputOnly" class="output-footer" aria-label="投产单据操作">
       <a-space wrap>
         <a-button :disabled="busy" @click="close">返回列表</a-button>
-        <a-button v-if="form.id || form.referencePlanId" :disabled="dirty || busy" @click="goRelatedPlan">打开生产计划单</a-button>
-        <a-button v-if="form.id && can('order:material-demand-plan:add') && can('order:material-demand-plan:list')" :disabled="dirty || busy"
+        <a-button v-if="form.sourceType!=='SELF_ORDER' && (form.id || form.referencePlanId)" :disabled="dirty || busy" @click="goRelatedPlan">打开生产计划单</a-button>
+        <a-button v-if="form.sourceType!=='SELF_ORDER' && form.id && can('order:material-demand-plan:add') && can('order:material-demand-plan:list')" :disabled="dirty || busy"
           @click="router.push({name:'MaterialDemandPlanManage',query:{openOutput:form.id,sourceOrderId:form.orderId}})">物料需求计划</a-button>
         <a-button v-if="editable && quantityEditable" type="primary" :disabled="!groups.length || !!form.document.demandBasis && !form.id && !demandTrialApplied" :loading="busy" @click="save">保存草稿</a-button>
         <a-button v-if="form.id && form.status==='draft' && !form.sourceProblem && permission('confirm') && !form.outputConfirmedAt"
@@ -1990,12 +2154,24 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
       <a-space wrap>
         <a-button :disabled="busy" @click="close">返回列表</a-button>
         <a-button :disabled="dirty || busy" @click="goRelatedPlan">打开生产计划单</a-button>
+        <a-button v-if="editable" :loading="schedulePreviewLoading" @click="previewSchedule">预览改期影响</a-button>
         <a-button v-if="editable" type="primary" :loading="busy"
           :disabled="currentWork ? !dirty : !scheduledKeys.length" @click="save">保存生产排期</a-button>
       </a-space>
     </footer>
   </section>
 
+  <a-modal v-model:open="schedulePreviewOpen" title="排期影响预览" :footer="null" width="800px">
+    <p>以下为当前填写内容的预览，保存后才生效。</p>
+    <a-empty v-if="!schedulePreview.length" description="暂无影响范围" />
+    <section v-for="(group,index) in schedulePreview" :key="index">
+      <strong>{{ group.target?.poNumber || group.scopeKey || '自主批次' }}</strong>
+      <p>交期 {{ group.dueDate || '待定' }} · 预计齐料 {{ group.beforeReady || '待核实' }} → {{ group.afterReady || '待核实' }} · 预计发货 {{ group.beforeShipping || '待排' }} → {{ group.afterShipping || '待排' }}</p>
+      <p v-for="stage in group.stages" :key="stage.key">{{ stage.name }}：{{ stage.beforeStart || '待排' }}～{{ stage.beforeEnd || '待排' }} → {{ stage.afterStart || '待排' }}～{{ stage.afterEnd || '待排' }}</p>
+      <p v-for="(item,i) in group.outsourcing" :key="i">外协 {{ item.workNo || '—' }} · {{ item.vendor || '厂家待定' }} · {{ item.operation || item.stageKey || '工序待定' }} · 数量 {{ item.quantity ?? '待定' }} · 预计回厂 {{ item.returnDate || '待定' }} · 需回厂日期 {{ item.beforeRequiredDate || '待核实' }} → {{ item.afterRequiredDate || '待核实' }}</p>
+      <a-alert v-for="(risk,i) in group.risks" :key="i" type="warning" :message="typeof risk === 'string' ? risk : risk.message" />
+    </section>
+  </a-modal>
   <a-modal v-model:open="outputMaterialsOpen" title="本次投产用料试算" :width="'min(1050px, calc(100vw - 32px))'" :footer="null">
     <p class="output-material-help">这里根据当前投产数量和已审核 BOM 试算基础用量，仅供核对，不会生成物料需求计划。<br />正式算料请先保存并审核投产计划，再到「物料需求计划」手动做单，选择该投产计划进行计算。</p>
     <a-spin :spinning="outputMaterialsLoading">
@@ -2037,14 +2213,15 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
     :remote-keyword="switchingToDemand ? demandKeyword : sourceKeyword" :remote-page="switchingToDemand ? demandPage : sourcePage"
     :remote-total="switchingToDemand ? demandTotal : sourceTotal" :items-loading="outputPickerLoading"
     :remote-error="outputPickerError" :confirm-disabled="busy || outputPickerLoading || !!outputPickerError" :close-disabled="busy"
-    :search-placeholder="switchingToDemand ? '搜索需求单号、订单号、客户或 PO' : '搜索订单号、客户或 PO'"
-    :empty-description="switchingToDemand ? '没有可引用的订单物料需求计划' : '没有可引用的已审核客户订单'"
+    :search-placeholder="switchingToDemand ? '搜索需求单号、订单号、客户或 PO' : outputSourceType==='self' ? '搜索订单号、公司或批次' : '搜索订单号、客户或 PO'"
+    :empty-description="switchingToDemand ? '没有可引用的订单物料需求计划' : outputSourceType==='self' ? '没有可引用的已审核自主订单' : '没有可引用的已审核客户订单'"
     remote hide-tree row-select show-selected-filter keep-open-on-confirm ok-text="选用"
     @update:remote-keyword="setOutputSourceKeyword" @search="searchOutputSources" @reset="resetOutputSources"
     @page-change="loadOutputSources" @retry="loadOutputSources(switchingToDemand ? demandPage : sourcePage)" @confirm="pickOutputSource">
     <template #before-search>
       <a-tabs :active-key="outputSourceType" size="small" @change="changeOutputSource">
         <a-tab-pane key="order" tab="客户订单" :disabled="busy" />
+        <a-tab-pane key="self" tab="自主订单" :disabled="busy" />
         <a-tab-pane v-if="canReadDemand" key="demand" tab="物料需求计划" :disabled="busy" />
       </a-tabs>
     </template>
@@ -2096,9 +2273,13 @@ watch(()=>route.name===pageRoute?[route.query.planId,route.query.create,route.qu
       <a-button type="primary" :disabled="demandTrialLoading || !suggestedProduction" @click="applyDemandTrial">应用到草稿</a-button>
     </template>
   </a-modal>
+  <a-modal v-model:open="selfStyleOpen" title="选择本次生产款" ok-text="带入投产明细" :ok-button-props="{disabled:!selfStyle}" @ok="confirmSelfStyle">
+    <p>一张投产计划承接一个生产款，请选择本次生产的款式。</p>
+    <a-select v-model:value="selfStyle" :options="selfStyleOptions" placeholder="选择生产款" style="width:100%" />
+  </a-modal>
   <a-modal v-model:open="sourcePoOpen" :title="'选择本次承接的 PO · '+(pendingOrderSource?.orderNo||'')" :width="560"
     ok-text="带入投产明细" cancel-text="取消" :ok-button-props="{disabled:!sourcePoSelection.length}" @ok="confirmOrderPos" @cancel="pendingOrderSource=undefined">
-    <p class="muted">默认选中全部可承接 PO；所选 PO 的可承接交付批次会一并带入，未选 PO 后续仍可纳入。</p>
+    <p class="muted">从工作台进入时优先选中指定 PO，否则默认全选；所选 PO 的可承接交付批次会一并带入，未选 PO 后续仍可纳入。</p>
     <a-input v-if="pendingPoGroups.size>8" v-model:value="sourcePoKeyword" allow-clear placeholder="搜索 PO" aria-label="搜索待选择 PO" />
     <a-space><a-button size="small" type="link" @click="sourcePoSelection=[...pendingPoGroups.keys()]">全选</a-button><a-button size="small" type="link" :disabled="!sourcePoSelection.length" @click="sourcePoSelection=[]">清空</a-button><span class="muted">已选 {{ sourcePoSelection.length }} / {{ pendingPoGroups.size }} 个 PO</span></a-space>
     <a-checkbox-group v-model:value="sourcePoSelection" class="source-po-choices" aria-label="选择本次承接的 PO">

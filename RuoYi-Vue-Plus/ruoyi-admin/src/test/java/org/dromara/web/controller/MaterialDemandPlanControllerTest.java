@@ -1,5 +1,11 @@
 /*
- * 文件版本：1.0.0
+ * 修改标记：ZY-ERP-20261221-自主投产物料需求，验证自主范围、同编号客户隔离及订单授权。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 测试状态：后端结果见本次统一投产组合验证。
+ * 文件版本：1.1.0
  * 文件用途：验证物料需求计划控制器对嵌套请求字段和 ID 类型的处理。
  * 功能目的：确保请求中的业务 ID 保持十进制字符串，且空集合准确对应无变更。
  * 设计思路：先以 Jackson 3 反序列化真实 JSON 请求，再验证明细 ID 转换和参数校验。
@@ -17,6 +23,13 @@
  * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
  * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
  * 既有文件头记录（仅供追溯）
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，验证自主投产不得读取或写入客户正式需求关联。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 /*
  * 文件用途：验证物料需求计划控制器对嵌套请求字段和 ID 类型的处理。
@@ -93,6 +106,28 @@ class MaterialDemandPlanControllerTest {
         assertEquals(false,MaterialDemandPlanController.isSelectableDemand(25L,source,valid));
     }
 
+    @Test
+    void selfDemandSelectionRequiresItsProductionAndOwner() {
+        var source=Map.<String,Object>of("selfOrderId","10");
+        var ownDemand=Map.<String,Object>of("selfOrderId","10","status","approved","calculationStatus","ready","outputPlanId","25");
+        var customerDemand=Map.<String,Object>of("orderId","10","status","approved","calculationStatus","ready","outputPlanId","25");
+        assertEquals(true,MaterialDemandPlanController.isSelectableDemand(25L,source,ownDemand));
+        assertEquals(false,MaterialDemandPlanController.isSelectableDemand(26L,source,ownDemand));
+        assertEquals(false,MaterialDemandPlanController.isSelectableDemand(25L,source,customerDemand));
+
+        var jdbc=mock(JdbcTemplate.class);
+        when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(source));
+        var controller=new MaterialDemandPlanController(jdbc,null,null,null);
+        try (var session=mockStatic(LoginHelper.class); var permissions=mockStatic(StpUtil.class)) {
+            session.when(LoginHelper::getUserId).thenReturn(7L);
+            var readError=assertThrows(ServiceException.class,()->controller.forProduction(25L));
+            var writeError=assertThrows(ServiceException.class,()->controller.selectForProduction(25L,
+                new MaterialDemandPlanController.DemandSelection(1,"77")));
+            assertEquals("自主订单不存在或不可访问",readError.getMessage());
+            assertEquals(readError.getMessage(),writeError.getMessage());
+        }
+    }
+
     /** 计划明细 ID 在 JSON 中必须是十进制字符串，数值节点和非法字符串拒绝。 / Require decimal-string item IDs and reject numeric JSON values. */
     @Test
     void quantityChangesRequireStringIds() {
@@ -167,12 +202,13 @@ class MaterialDemandPlanControllerTest {
         MaterialDemandPlanController controller = new MaterialDemandPlanController(
             jdbc, mock(MaterialDemandPlanService.class), mock(BusinessApprovalWorkflowService.class), mock(CategoryAccessService.class));
 
-        try (var session = mockStatic(LoginHelper.class)) {
+        try (var session = mockStatic(LoginHelper.class); var permissions=mockStatic(StpUtil.class)) {
             controller.list(null, null, null, null, 1, 20);
         }
 
         assertEquals(1, jdbc.calls.size());
         assertEquals(List.of("", "%%", "%%", "%%", "%%", "%%", "", "", "", "", "", "%%", false, 20, 0L), jdbc.calls.getFirst().args());
+        assertEquals(true, jdbc.calls.getFirst().sql().contains("AND p.self_order_id IS NULL"));
         assertEquals(true, jdbc.calls.getFirst().sql().contains("AND (?='' OR p.status=?)"));
         assertEquals(true, jdbc.calls.getFirst().sql().contains("AND (?='' OR p.calculation_status=?)"));
     }

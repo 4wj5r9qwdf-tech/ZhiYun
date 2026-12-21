@@ -1,4 +1,5 @@
 <!--
+修改标记：ZY-ERP-20261221-工作台 PO 默认到料分配
 文件版本：1.2.0
 文件用途：在同一物料下编辑到料批次及各规格颜色明细。
 功能目的：物料共用首次用料工段，一批共用日期和供料来源，各规格颜色独立录入单位、预计量及 PO 分配。
@@ -42,12 +43,12 @@ import {
   allocateMaterialBatch,inventoryQuantityForEntry,materialStageChanges,materialSupplyLabels,newArrivalBatchKey,
   planSourceKey,planSourceLabel,readArrivalBatches,readMaterialStage,totalMaterialQuantity,writeArrivalBatches,
   type ArrivalBatchDraft,type ArrivalBatchLine,type ArrivalMaterial,type ArrivalSupply,type ArrivalUnit,
-  type MaterialArrangement,type MaterialSupply,type PlanMaterialRow,
+  type MaterialArrangement,type MaterialNeed,type MaterialSupply,type PlanMaterialRow,
 } from '../utils/productionPlanMaterials'
 
 const props=defineProps<{
   material:ArrivalMaterial; arrangements:MaterialArrangement[]; units:Record<string,ArrivalUnit[]>
-  stages:{value:string;label:string}[]; po?:string; supply?:MaterialSupply; editable:boolean; stale:boolean
+  stages:{value:string;label:string}[]; po?:string; poNumber?:string; supply?:MaterialSupply; editable:boolean; stale:boolean
 }>()
 const emit=defineEmits<{ close:[]; apply:[MaterialArrangement[]] }>()
 const rows=new Map(props.material.rows.map(row=>[row.key,row]))
@@ -80,10 +81,13 @@ function newBatch() {
   const key=newArrivalBatchKey()
   drafts.value.push({key,batchKey:key,supply:supplyOptions.length===1?supplyOptions[0]!.value:undefined,lines:[]})
 }
+function matchesPo(target:MaterialNeed['target']) {
+  return (!props.poNumber || props.poNumber===target.poNumber) && (!props.po || props.po===planSourceKey(target))
+}
 function eligibleRows(batch:ArrivalBatchDraft) {
   // 新增明细尊重列表的 PO 和供料筛选，已有批次仍完整显示以保留其他 PO 的数据。
   return props.material.rows.filter(row=>!batch.lines.some(line=>line.rowKey===row.key) && row.needs.some(need=>
-    (!props.po || props.po===planSourceKey(need.target)) && (!props.supply || props.supply===need.supply) &&
+    matchesPo(need.target) && (!props.supply || props.supply===need.supply) &&
     canSupply(need.supply,batch.supply)))
 }
 function targetOptions(row:PlanMaterialRow,source?:ArrivalSupply|null) {
@@ -96,7 +100,7 @@ function addLine(batch:ArrivalBatchDraft,key:string) {
   if(!row) return
   // 历史单项批次第一次增加其他规格颜色时才需要新标识。
   batch.batchKey ||= newArrivalBatchKey()
-  const options=targetOptions(row,batch.supply).filter(option=>!props.po || option.value===props.po)
+  const options=targetOptions(row,batch.supply).filter(option=>matchesPo(option.target))
   batch.lines.push({rowKey:key,automatic:true,allocations:options.map(option=>({target:option.target}))})
 }
 function addAll(batch:ArrivalBatchDraft) {

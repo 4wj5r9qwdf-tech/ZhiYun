@@ -1,4 +1,10 @@
 /*
+ * 修改标记：ZY-ERP-20261221-自主投产物料需求，覆盖自主投产先审核、有效需求唯一与历史套装配套。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 测试状态：后端结果见本次统一投产组合验证。
  * 文件用途：回归投产用料依据和正式物料需求之间的 BOM 版本一致性。
  * 文件版本：1.0.1
  * 功能目的：确认发布新版本后，预览、保存和重算仍能追溯投产采用的 BOM。
@@ -340,6 +346,70 @@ class OutputDemandBomBasisTest {
         });
     }
 
+    @Test
+    void selfDemandWaitsForConfirmationAndSavesItsOwnProductionQuantity() {
+        inRollbackTransaction(fixture -> {
+            long bom=fixture.publish(fixture.styleId,1,2);
+            long order=fixture.selfOrder();
+            // 历史色码仍属于下单快照。测试款当前档案没有挂这组色码，算料不能改读现档。
+            long color=fixture.jdbc.queryForObject("""
+                INSERT INTO base_color(color_code,color_name) VALUES ('QA-SELF','【测试】自主色') RETURNING color_id
+                """,Long.class);
+            long size=fixture.jdbc.queryForObject("INSERT INTO sys_size(name) VALUES ('【测试】自主码') RETURNING id",Long.class);
+            String lineKey="1234567890123456789:set:1234567890123456789:child:1234567890123456789";
+            long output=fixture.selfOutput(order,Map.of("lineKey",lineKey,"styleId",fixture.styleId,
+                "styleCode","QA-BOM","productionMode","single","committed",10,"production",12,"colorId",color,"sizeId",size));
+            var controller=new MaterialDemandPlanController(fixture.jdbc,fixture.demands,null,fixture.categories);
+            assertTrue(controller.previewSelfSource(output).getData().get("calculationMessage").toString().contains("请先审核投产计划"));
+            assertEquals(0,fixture.jdbc.queryForObject("SELECT count(*) FROM biz_material_demand_plan WHERE self_order_id=?",Integer.class,order));
+
+            fixture.jdbc.update("""
+                UPDATE biz_production_plan SET document=document || '{"outputConfirmedAt":"2026-12-21T10:00:00Z"}'::jsonb WHERE id=?
+                """,output);
+            var preview=controller.previewSelfSource(output).getData();
+            assertPreview(preview,bom,24);
+            var request=new MaterialDemandPlanService.Preparation(null,preview.get("calculationBasis").toString(),
+                null,null,"【测试】自主投产",null);
+            var saved=controller.generateSelfPrepared(output,null,null,request).getData();
+            assertPersisted(saved,bom,"1","24");
+            assertEquals(Long.toString(order),saved.get("selfOrderId"));
+            assertEquals("SELF_ORDER",saved.get("sourceType"));
+            assertNull(saved.get("orderId"));
+            assertEquals("",firstItem(saved).get("poNumber"));
+            assertEquals(lineKey,firstItem(saved).get("sourceLineKey"));
+            assertEquals("purchase",firstItem(saved).get("supplyMode"));
+            assertEquals(saved.get("id"),controller.previewSelfSource(output).getData().get("existingPlanId"));
+            assertThrows(ServiceException.class,()->controller.generateSelfPrepared(output,null,null,request));
+            assertEquals(1,fixture.jdbc.queryForObject("SELECT count(*) FROM biz_material_demand_plan WHERE self_order_id=?",Integer.class,order));
+        });
+    }
+
+    @Test
+    void combinedSelfDemandUsesTheFrozenChildConfiguration() {
+        inRollbackTransaction(fixture -> {
+            long child=fixture.createStyle("SELF-CHILD","single");
+            long specification=fixture.createSet(child);
+            long bom=fixture.publish(child,1,2);
+            var children=fixture.jdbc.queryForList("""
+                SELECT child_id::text AS "styleId",color_id::text AS "colorId",size_id::text AS "sizeId",
+                    'QA-CHILD' AS "styleCode",'测试子款' AS "styleName",'快照色' AS "colorName",'快照码' AS "sizeName",3 AS quantity
+                FROM rd_style_set_spec_item WHERE spec_id=?
+                """,specification);
+            long order=fixture.selfOrder();
+            long output=fixture.selfOutput(order,Map.of("lineKey",fixture.styleId+":set:"+specification,
+                "styleId",fixture.styleId,"styleCode","QA-BOM","setSpecId",specification,"productionMode","combined",
+                "production",4,"children",children));
+            fixture.jdbc.update("UPDATE rd_style_member SET quantity=9 WHERE style_id=?",fixture.styleId);
+            fixture.jdbc.update("UPDATE biz_production_plan SET status='confirmed' WHERE id=?",output);
+
+            var preview=fixture.demands.previewSelfCalculation(order,output);
+            assertPreview(preview,bom,24);
+            assertEquals(child,firstItem(preview).get("childStyleId"));
+            assertEquals("快照色",firstItem(preview).get("colorName"));
+            assertEquals("快照码",firstItem(preview).get("sizeName"));
+        });
+    }
+
     private static Map<?,?> firstItem(Map<String,Object> result) {
         return (Map<?,?>) ((List<?>) result.get("items")).getFirst();
     }
@@ -493,6 +563,23 @@ class OutputDemandBomBasisTest {
                 VALUES (?, ?,1,'QA','confirmed',?::jsonb,1,1) RETURNING id
                 """, Long.class, "QA-PP-" + source.orderId, source.orderId,
                 JsonUtils.toJsonString(outputDocument(source, saveBasis)));
+        }
+
+        long selfOrder() {
+            return jdbc.queryForObject("""
+                INSERT INTO biz_self_order(order_no,company_id,target_date,document,status,created_by)
+                SELECT 'QA-SELF',company_id,'2026-12-22','{"companyName":"【测试】公司"}'::jsonb,'approved',?
+                FROM sys_company ORDER BY company_id LIMIT 1 RETURNING id
+                """,Long.class,LoginHelper.getUserId());
+        }
+
+        long selfOutput(long order,Map<String,Object> line) {
+            var document=Map.of("groups",List.of(Map.of("scopeKey","self","dueDate","2026-12-22","lines",List.of(line))),
+                "productionTotal",line.get("production"));
+            return jdbc.queryForObject("""
+                INSERT INTO biz_production_plan(plan_no,self_order_id,order_revision,document,created_by,updated_by)
+                VALUES (?,?,1,?::jsonb,1,1) RETURNING id
+                """,Long.class,"QA-SELF-OUTPUT",order,JsonUtils.toJsonString(document));
         }
 
         void replaceOutputBasis(long output, Source source) {

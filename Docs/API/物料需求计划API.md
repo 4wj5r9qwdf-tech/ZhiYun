@@ -1,4 +1,11 @@
 <!--
+修改标记：ZY-ERP-20261221-生产计划工作台，按订单和投产范围汇总
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试状态：本地隔离验证，未部署
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
 文件版本：1.0.2
 文件用途：定义物料需求查询、算料、调整和审批
 功能目的：定义物料需求查询、算料、调整和审批
@@ -27,7 +34,7 @@
 
 > 功能分组：物料需求计划 `material_demand_plan`
 > 当前状态：需求计划普通审批已接入；本轮补充反审核审批代码和增量迁移，构建与开发库应用状态待本轮完成后更新；待用户验收。MCP 工具未注册，智能体 Skill 按验收后流程补充。
-> 业务边界：承接已审核客户订单的算料快照，不创建采购单、不收发库存；需求数量始终以库存单位保存。
+> 业务边界：从已审核客户订单或本次确认投产范围编制用料计划。需求数量以库存单位保存，采购和库存执行有各自的业务单据。
 
 ## 一、字段和状态
 
@@ -37,7 +44,9 @@
 |---|---|---|
 | `id` | string | 计划主键。数据库 bigint 在 JSON 中以字符串传输，前端不得转成 JS number。 |
 | `planNo` | string | 唯一计划单号，系统生成。 |
-| `orderId` / `sourceOrderNo` | string | 来源客户订单主键及单号快照。 |
+| `sourceType` / `sourceOrderId` | enum / string | 来源订单类型（`CUSTOMER_ORDER` 或 `SELF_ORDER`）与原单主键。 |
+| `orderId` / `selfOrderId` | string / string | 客户和自主订单的来源主键，只有对应来源一列有值。 |
+| `sourceOrderNo` | string | 原订单单号快照。 |
 | `orderRevision` | integer | 计划依据的订单修订号。 |
 | `customerId` / `document` | string / object | 客户主键快照及订单、PO、交期、默认供料等只读单头快照。 |
 | `status` | enum | `draft` 草稿、`submitted` 审批中、`approved` 已审核、`cancelled` 已取消。 |
@@ -87,7 +96,7 @@
 |---|---|
 | 方法 + 路径 | `GET /order/material-demand-plans/eligible-orders` |
 | 读/写类型 | 只读 |
-| 参数 | `keyword` 可选，匹配订单号或订单快照。`includeExisting=true` 时包含已有订单口径需求的订单。`requireActiveOutput=true` 时仅返回有未取消、未删除投产计划的订单。最多 200 张。 |
+| 参数 | `keyword` 可选，匹配订单号或订单快照。可传 `orderId` 在原权限范围内精确定位工作台来源订单。`includeExisting=true` 时包含已有订单口径需求的订单。`requireActiveOutput=true` 时仅返回有未取消、未删除投产计划的订单。最多 200 张。 |
 | 返回 | `orderId`、`orderNo`、`customerId`、`customerName`、`revision`、`orderDate`、`poCount`。 |
 | 权限 | 同时需要 `order:material-demand-plan:list` 与 `order:material-demand-plan:add`。启用投产筛选还需 `production:plan:list`。 |
 | 幂等/副作用/前置/审批 | 幂等只读。订单须已审核且不处于反审核审批中。 |
@@ -133,6 +142,16 @@
 投产来源的试算和正式算料按投产用料快照中各款式的已发布 BOM 主键展开。后续发布新版不替换已有依据。仅调整排期或外协时，到料日期和风险可待核对，需求仍使用与原投产快照匹配的 BOM。投产量变化后须重新核对已有用料。投产从未保存用料依据时沿用最新已发布版本。旧快照已失效、缺少所需版本或同款版本冲突时，需在生产计划重新核对并保存用料。
 
 列表和详情的 `outputPlanId` 为空时按订单，非空时按投产计划。投产口径明细使用 `deliveryIndex` 标明批次，历史 `orderQuantity` 字段展示本行算料数量。调度引用只读取已存需求，订单与投产的重叠用量不自动合计。
+
+### 按自主订单确认投产量编制物料需求
+
+| 方法与路径 | 契约 |
+|---|---|
+| `GET /order/material-demand-plans/self-output/{outputPlanId}/preview` | 从本次投产规格、确认投产量和适用的已审核 BOM 试算。返回 `items`、`summary` 与 `calculationBasis`，或可处理的 `calculationMessage`。已有有效需求时返回 `existingPlanId` 等定位信息。 |
+| `POST /order/material-demand-plans/self-output/{outputPlanId}/preview/backup` | 接收 `backups` 和预览依据，返回应用加备后的试算；无业务写入。 |
+| `POST /order/material-demand-plans/self-output/{outputPlanId}/prepared` | 接收试算依据以及可选的数量调整、加备、备注和单位设置。锁定来源订单，核对现行需求和试算后保存一张正式需求草稿。可选 `existingPlanId`、`existingRevision` 用于继续处理已有空草稿。 |
+
+三个入口均要求需求列表和新增权限、投产查看权限、原自主订单可见范围及整单物料分类范围。备货试算及保存还要需求编辑权限。需求单沿用现有审核和反审核流程。草稿投产仅提示先审核，正式算料依据来自确认规格和数量。单款及分别生产的子款按本次实际件数算料，整套生产按套数和确认投产中保存的下单配套算料。成品 SKU 缺失不影响算料。自主投产没有客户 PO 和交付批次，调度仅能引用该投产范围的已审核需求。
 
 ### 保存计划数量调整
 

@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+# 最近修改人员：JY（Codex 辅助）
+# 最近修改时间：2026-12-21
+# 最近测试时间：2026-12-21
+# 测试人员：待确认（Codex 自动化验证）
+# 测试状态：本地回归范围和结果见生产计划任务记录
+# 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
 # 修改标记：ZY-ERP-20261221-公共订单调整，接入任务交接和办结结果
 # 最近修改人员：JY（Codex 辅助）
 # 最近修改时间：2026-12-21
@@ -77,6 +84,11 @@ BEGIN
     IF EXISTS (SELECT 1 FROM sys_role_menu rm JOIN sys_menu m ON m.menu_id=rm.menu_id WHERE m.perms LIKE 'order:order-adjustment:%') THEN
         RAISE EXCEPTION '迁移自动扩大了已有角色权限';
     END IF;
+    IF (SELECT count(*) FROM sys_menu WHERE perms='production:task:execute' AND path='my-tasks'
+            AND menu_type='C' AND parent_id=1765100000000001000 AND status='0')<>1
+        OR EXISTS (SELECT 1 FROM sys_role_menu rm JOIN sys_menu m ON m.menu_id=rm.menu_id WHERE m.perms LIKE 'production:task:%') THEN
+        RAISE EXCEPTION '生产任务的独立菜单或权限边界有误';
+    END IF;
 END $$;
 SQL
 }
@@ -104,6 +116,10 @@ INSERT INTO biz_self_order(id,order_no,company_id,target_date,document,created_b
 SELECT -121902,'TEST-AOJ-SO',c.company_id,'2026-12-19','{"lines":[{"quantity":9}]}',u.user_id,'submitted',6
 FROM (SELECT company_id FROM sys_company ORDER BY company_id LIMIT 1) c
 CROSS JOIN (SELECT user_id FROM sys_user ORDER BY user_id LIMIT 1) u;
+INSERT INTO biz_production_plan(id,plan_no,order_id,order_revision,po_number,document,created_by,updated_by)
+VALUES(-121905,'TEST-LEGACY-PLAN',-121901,8,'PO-1','{"legacy":true}',-121901,-121901);
+INSERT INTO biz_production_task(id,order_id,order_revision,po_number,task_no,status,document,created_by)
+VALUES (-121906,-121901,8,'PO-1','TEST-LEGACY-TASK','approved','{"legacy":true}',-121901);
 INSERT INTO sys_approval_binding(business_type,flow_code,update_by) VALUES ('order_adjustment','adjustment_existing',-121901);
 INSERT INTO sys_approval_business_instance(business_key,business_type,business_id,business_revision,flow_code,state,initiator_id)
 VALUES ('legacy-release-1219','customer_order',-121901,8,'order_existing','approved',-121901);
@@ -111,6 +127,9 @@ SQL
 
 capture_history() {
     sql "$upgrade_db" -At <<'SQL'
+SELECT to_jsonb(t) - 'self_order_id' FROM biz_production_plan t WHERE id=-121905;
+SELECT id,order_id,order_revision,po_number,task_no,status,document,created_by
+FROM biz_production_task WHERE id=-121906;
 SELECT to_jsonb(t) FROM biz_customer_order t WHERE id=-121901;
 SELECT to_jsonb(t) FROM biz_self_order t WHERE id=-121902;
 SELECT to_jsonb(t) FROM sys_approval_binding t ORDER BY business_type;
@@ -124,7 +143,48 @@ apply_file "$upgrade_db" "$migration"
 apply_file "$upgrade_db" "$repo_dir/sql/订单调整任务人员交接_20261221.sql"
 apply_file "$upgrade_db" "$repo_dir/sql/公共订单调整任务结案_20261221.sql"
 apply_file "$upgrade_db" "$repo_dir/sql/公共订单调整替代单_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/统一投产来源_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/生产计划工作台_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/自主投产分项来源_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/自主投产物料需求_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/生产任务执行_20261221.sql"
 assert_registration "$upgrade_db"
+# 一个来源允许两张独立到料单，订单直建和按投产直建都需保持。
+sql "$upgrade_db" <<'SQL'
+INSERT INTO biz_production_work(work_no,order_id,plan_id,kind,order_based,document,created_by,updated_by)
+SELECT 'DL-TEST-'||n,-121901,CASE WHEN n>2 THEN -121905 END,'arrival',n<=2,'{}',-121901,-121901
+FROM generate_series(1,4) AS n;
+SQL
+
+# 在实际迁移结构上验证同 PO 拆分，以及客户和自主订单不能交叉引用排期。
+sql "$upgrade_db" <<'SQL'
+INSERT INTO biz_production_plan(id,plan_no,self_order_id,order_revision,document,created_by,updated_by)
+VALUES (-121926,'TEST-TASK-SELF-PLAN',-121902,6,'{"groups":[{"scopeKey":"self"}]}',-121901,-121901);
+INSERT INTO biz_production_work(id,work_no,order_id,self_order_id,plan_id,kind,order_based,document,created_by,updated_by)
+VALUES (-121927,'PQ-TASK-CUSTOMER',-121901,NULL,-121905,'schedule',false,'{}',-121901,-121901),
+       (-121928,'PQ-TASK-SELF',NULL,-121902,-121926,'schedule',false,'{}',-121901,-121901);
+INSERT INTO biz_production_task(id,order_id,self_order_id,order_revision,po_number,task_no,status,document,created_by,
+    plan_id,schedule_id,stage_key,line_key,workshop_id,group_id,quantity)
+VALUES (-121929,-121901,NULL,8,'PO-1','RW-TASK-C1','issued','{}',-121901,-121905,-121927,'cut','style-1',1,2,450),
+       (-121930,-121901,NULL,8,'PO-1','RW-TASK-C2','issued','{}',-121901,-121905,-121927,'cut','style-1',1,3,150),
+       (-121931,NULL,-121902,6,NULL,'RW-TASK-S1','issued','{}',-121901,-121926,-121928,'cut','style-1',1,2,5);
+DO $$
+BEGIN
+    BEGIN
+        UPDATE biz_production_task SET schedule_id=-121928 WHERE id=-121929;
+        RAISE EXCEPTION '客户任务引用了自主计划排期';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    BEGIN
+        UPDATE biz_production_task SET reported_quantity=451 WHERE id=-121929;
+        RAISE EXCEPTION '越界报工未拦截';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END $$;
+INSERT INTO biz_production_task_event(task_id,task_revision,action,quantity,actor_id)
+VALUES (-121929,1,'issue',450,-121901);
+SQL
+
 # 升级不推断历史单据何时审核过，以免把旧草稿值当作已审核值。
 [[ $(sql "$upgrade_db" -Atc 'SELECT count(*) FROM biz_order_approved_schedule') == 0 ]]
 
@@ -200,6 +260,11 @@ apply_file "$upgrade_db" "$migration"
 apply_file "$upgrade_db" "$repo_dir/sql/订单调整任务人员交接_20261221.sql"
 apply_file "$upgrade_db" "$repo_dir/sql/公共订单调整任务结案_20261221.sql"
 apply_file "$upgrade_db" "$repo_dir/sql/公共订单调整替代单_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/统一投产来源_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/生产计划工作台_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/自主投产分项来源_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/自主投产物料需求_20261221.sql"
+apply_file "$upgrade_db" "$repo_dir/sql/生产任务执行_20261221.sql"
 assert_registration "$upgrade_db"
 capture_history > "$ZY_TEST_WORK_DIR/adjustment-old.after"
 cmp "$ZY_TEST_WORK_DIR/adjustment-old.before" "$ZY_TEST_WORK_DIR/adjustment-old.after"
@@ -211,6 +276,9 @@ cmp "$ZY_TEST_WORK_DIR/adjustment-schedule.before" "$ZY_TEST_WORK_DIR/adjustment
 [[ $(sql "$upgrade_db" -Atc "SELECT status || ':' || review_reason FROM biz_order_adjustment WHERE id=-121904") == 'VOIDED:【测试】作废原因' ]]
 [[ $(sql "$upgrade_db" -Atc "SELECT resolution FROM biz_order_adjustment_task WHERE adjustment_id=-121903") == '【测试】下游处理记录' ]]
 printf '%s\n' '历史客户/自主订单、审批关联、绑定和角色授权保持；重复迁移保留两类调整及处理任务。'
+[[ $(sql "$upgrade_db" -Atc "SELECT count(*) FROM biz_production_task WHERE id BETWEEN -121931 AND -121929") == 3 ]]
+[[ $(sql "$upgrade_db" -Atc "SELECT quantity FROM biz_production_task_event WHERE task_id=-121929") == 450 ]]
+printf '%s\n' '生产任务在历史升级后支持同 PO 拆分与自主投产；重复迁移保留任务和执行事实。'
 printf '%s\n' '历史订单未回填交期；同号不同来源和历史修订的交期快照独立，重复迁移后原值保留。'
 
 # 可在候选新库继续跑审批契约测试；外层 PostgreSQL 入口负责统一清理。

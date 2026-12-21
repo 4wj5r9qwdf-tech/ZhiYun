@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>人员测算 · 织云生产计划</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f9;color:#17314b;font:16px/1.7 system-ui,sans-serif}main{max-width:980px;margin:5vh auto;padding:20px}header,form,section{padding:26px;border-radius:16px;margin-bottom:16px;background:white}header{background:#132e48;color:white}h1{margin:8px 0;font-size:28px}small{color:#a4e3dc}form,section{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:18px}input,button{font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #becddb;width:100%;margin-top:6px}button{cursor:pointer;background:#08746a;color:white;border:0;align-self:end}strong{display:block;color:#08746a;font-size:32px}p{grid-column:1/-1;margin:0}footer{font-size:14px;color:#50677e}a{color:#2456a0}
+</style>
+<main><header><small>织云 ERP　 /　生产计划工作台　 /　离线交互原型</small><h1>上拉链 · 单班人员测算</h1>修改任意参数即可重新计算。使用模拟数据，不连接 ERP 或模型服务。</header>
+<form>
+<label>目标数量（件）<input type="number" min="1" max="10000000" value="1000" required></label>
+<label>单件工时（秒）<input type="number" min="1" max="86400" value="150" required></label>
+<label>可用班次（分钟）<input type="number" min="1" max="1440" value="480" required></label>
+<label>有效效率（%）<input type="number" min="1" max="100" value="75" required></label>
+<label>可用熟练人员（人）<input type="number" min="0" max="1000000" value="5" placeholder="留空表示未知"></label>
+<button type="reset">恢复示例</button></form>
+<section aria-live="polite"><div>独立工位需求<strong></strong></div><div>人员缺口<strong></strong></div><div>现有人手班产能<strong></strong></div><p></p></section>
+<footer>可用时间已扣除休息和停机，效率中不重复扣减。按独立工位向上取整，未考虑跨工序兼岗及设备限制。输入范围仅用于演示。<br><a href="生产计划智能测算泳道图.svg">查看测算与采纳泳道图 →</a></footer></main>
+<script>
+const form=document.querySelector('form'), fields=[...form.querySelectorAll('input')];
+function calculate(){
+ const valid=fields.every(field=>field.validity.valid);
+ const [qty,seconds,minutes,eff,staff]=fields.map(field=>field.valueAsNumber);
+ const unknown=Number.isNaN(staff);
+ const work=qty*seconds, capacity=minutes*60*eff;
+ const need=Math.ceil(work*100/capacity);
+ const values=[need+' 人',unknown?'未知':Math.max(0,need-staff)+' 人',unknown?'未知':Math.floor(staff*capacity/(seconds*100))+' 件'];
+ document.querySelectorAll('strong').forEach((el,i)=>el.textContent=valid?values[i]:'—');
+ document.querySelector('p').textContent=valid?
+ '总工作量 '+work.toLocaleString()+' 秒 ÷ 每人有效时间 '+(capacity/100).toLocaleString()+' 秒，向上取整需 '+need+' 人。'+(unknown?'可用人数未填，无法判断缺口。':''):
+ '请检查输入范围。前四项为正整数，效率最高 100%，可用人数可填 0 或留空。';
+}
+form.oninput=calculate;form.onreset=()=>setTimeout(calculate,0);form.onsubmit=e=>e.preventDefault();calculate();
+</script></html>

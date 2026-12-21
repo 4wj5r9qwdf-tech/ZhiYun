@@ -1,4 +1,12 @@
 <!--
+修改标记：ZY-ERP-20261221-自主投产物料需求，统一需求入口支持自主投产与原单追溯。
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+最近测试时间：2026-12-21
+测试状态：productionDemandReference.vitest.js 定向回归通过。
+修改标记：ZY-ERP-20261221-生产工作台按订单预填物料需求
 文件用途：编制与维护引用客户订单或投产计划的物料需求单。
 文件版本：1.2.1
 功能目的：从客户订单或投产计划独立编制物料需求，按状态开放算料、调整与审批。
@@ -49,7 +57,7 @@ const supplyLabels:Record<string,string>={customer:'客供',purchase:'自采',mi
 const columns=[
   {key:'planNo',title:'需求计划单号',width:190}, {key:'sourceOrderNo',title:'来源订单',width:170},
   {key:'sourceLabel',title:'引用类型',width:100}, {key:'outputNo',title:'投产计划',width:150},
-  {key:'customerName',title:'客户',width:150}, {key:'poNumbers',title:'客户 PO',width:180},
+  {key:'customerName',title:'客户 / 公司',width:150}, {key:'poNumbers',title:'客户 PO',width:180},
   {key:'lineCount',title:'物料需求行',width:115,numeric:true}, {key:'materialCount',title:'物料种类',width:105,numeric:true},
   {key:'calculationStatusLabel',title:'算料状态',width:110}, {key:'statusLabel',title:'单据状态',width:110},
   {key:'createdByName',title:'制单人',width:120}, {key:'createdAt',title:'制单时间',width:175}, {key:'updatedAt',title:'修改时间',width:175},
@@ -76,18 +84,23 @@ const applied=ref({keyword:'',status:undefined as string|undefined,calculationSt
 type ReferenceType = 'customerOrder'|'outputPlan'
 type SourceRow = {
   orderId:string;orderNo:string;customerName?:string;id?:string;outputNo?:string
+  sourceType?:'CUSTOMER_ORDER'|'SELF_ORDER';sourceOrderId?:string;companyName?:string;targetDate?:string
   poCount?:number;productionTotal?:string|number;status?:string;outputConfirmedAt?:string
 }
 type SourceOption = SourceRow & {id:string;name:string;orgId:string}
 const creating=ref(false), referenceType=ref<ReferenceType>('customerOrder')
-const reference=ref<SourceOption>(), sourceOrderScope=ref<string>()
+const reference=ref<SourceOption>(), sourceOrderScope=ref<string>(), sourceOrderType=ref<SourceRow['sourceType']>()
+const focusedPo=ref<string>()
 const sourcePreview=ref<any>(), previewLoading=ref(false), previewError=ref('')
 const detailDocument=computed(()=>creating.value?sourcePreview.value:form.value)
 // 统计使用整张需求单的汇总和来源行，不受物料筛选影响。
 const demandCounts=computed(()=>({materials:detailDocument.value?.summary?.length || 0, sources:detailDocument.value?.items?.length || 0}))
 // 新来源缺 BOM 时不生成空单；历史待算料草稿仍可打开并在补齐后重新算料。
 const missingBom=computed(()=>String(detailDocument.value?.calculationMessage || '').includes('缺少已审核 BOM'))
-const cannotSaveMissingBom=computed(()=>creating.value && missingBom.value && !sourcePreview.value?.existingPlanId)
+const selfDemand=computed(()=>creating.value?reference.value?.sourceType==='SELF_ORDER':form.value?.sourceType==='SELF_ORDER')
+// 自主投产试算失败或无编辑权限时不能退回客户口径的空草稿入口。
+const cannotSaveMissingBom=computed(()=>creating.value && !sourcePreview.value?.existingPlanId &&
+  (selfDemand.value?!canSaveCalculation.value:missingBom.value))
 const referenceTypes=computed(()=>[
   {value:'customerOrder',label:'客户订单'},
   ...(can('production:plan:list')?[{value:'outputPlan',label:'投产计划'}]:[]),
@@ -109,7 +122,7 @@ const hasStagedPreparation=computed(()=>stagedBackups.value.length>0)
 let sourceRequestId=0
 const sourceColumns=computed(()=>outputReference.value
   ?[{title:'投产计划',dataIndex:'outputNo',key:'outputNo'},{title:'来源订单',dataIndex:'orderNo',key:'orderNo'},
-    {title:'客户',dataIndex:'customerName',key:'customerName'},{title:'投产数量',dataIndex:'productionTotal',key:'productionTotal'},
+    {title:'客户 / 公司',dataIndex:'counterparty',key:'counterparty'},{title:'投产数量',dataIndex:'productionTotal',key:'productionTotal'},
     {title:'投产状态',dataIndex:'statusText',key:'statusText'}]
   :[{title:'客户订单',dataIndex:'orderNo',key:'orderNo'},{title:'客户',dataIndex:'customerName',key:'customerName'},
     {title:'PO 数量',dataIndex:'poCount',key:'poCount'}])
@@ -120,6 +133,7 @@ function sourceOption(row:SourceRow):SourceOption {
 }
 
 const sourceItems=computed(()=>sources.value.map(row=>({...sourceOption(row),
+  counterparty:row.sourceType==='SELF_ORDER'?row.companyName:row.customerName,
   statusText:row.outputConfirmedAt || row.status==='confirmed'?'已审核':'草稿',
 })))
 const calcLabel=computed(()=>form.value?.outputPlanId?'按投产计划算料':'按订单算料')
@@ -204,6 +218,7 @@ function validateQuantityEdits() {
 }
 const listRows=computed(()=>rows.value.map(row=>({...row,
   sourceLabel:row.outputPlanId?'投产计划':'客户订单',
+  customerName:row.sourceType==='SELF_ORDER'?row.companyName:row.customerName,
   statusLabel:statusLabels[row.status]||row.status,calculationStatusLabel:calculationLabels[row.calculationStatus]||row.calculationStatus,
   createdAt:formatTime(row.createdAt),updatedAt:formatTime(row.updatedAt),
 })))
@@ -315,8 +330,10 @@ async function stageBackup(settings:BackupSetting[]) {
     groupKeys:previous.groupKeys.filter(key=>!groupKeys.has(key)),
     roundingGroupKeys:previous.roundingGroupKeys?.filter(key=>!groupKeys.has(key))}))
     .filter(previous=>previous.groupKeys.length),...settings]
-  const data=await call('post','/source-preview/'+selected.orderId+'/backup',{backups,calculationBasis:sourcePreview.value.calculationBasis},
-    {outputPlanId:outputReference.value?selected.id:undefined},60_000)
+  const self=selected.sourceType==='SELF_ORDER'
+  const path=self?'/self-output/'+selected.id+'/preview/backup':'/source-preview/'+selected.orderId+'/backup'
+  const data=await call('post',path,{backups,calculationBasis:sourcePreview.value.calculationBasis},
+    {outputPlanId:outputReference.value && !self?selected.id:undefined},60_000)
   const preview=prepare({...sourcePreview.value,...data})
   for (const item of preview.items)
     if (overrides.has(item.itemId)) item.plannedQuantity=overrides.get(item.itemId)
@@ -364,7 +381,7 @@ function deletePlan(row:{id:string;planNo:string;status:string;revision:number})
 }
 
 /** 从列表或深链打开计划；显示参数读取失败时回退默认值，不阻断单据查看。 / Open a listed or deep-linked plan without making it depend on the display-settings service. */
-async function open(row:any,savedDocument?:any){
+async function open(row:any,savedDocument?:any,preferredPo?:string){
   busy.value=true
   try{
     const [data,config]=await Promise.all([
@@ -374,6 +391,7 @@ async function open(row:any,savedDocument?:any){
     displayRules.value=readPrecision(config?.data)
     showFullPrecision.value=false
     form.value=prepare(data)
+    focusedPo.value=preferredPo
     manualTotalUnits.value={...(form.value.document?.manualTotalUnits || {})};savedManualTotalUnits.value={...manualTotalUnits.value}
     remarkValue.value=String(form.value.document?.demandRemark || '')
     savedRemark.value=remarkValue.value
@@ -410,7 +428,7 @@ function close(){
 }
 
 // 选用后先预览。保存时由服务端复核来源权限、订单范围和现行单据的唯一性。
-function startCreate(type:ReferenceType='customerOrder',preselected?:SourceRow,orderScope?:string) {
+function startCreate(type:ReferenceType='customerOrder',preselected?:SourceRow,orderScope?:string,preferredPo?:string) {
   creating.value=true
   remarkValue.value='';savedRemark.value='';allocationNotes.value=[]
   manualTotalUnits.value={};savedManualTotalUnits.value={}
@@ -418,6 +436,9 @@ function startCreate(type:ReferenceType='customerOrder',preselected?:SourceRow,o
   calculationItemId.value=undefined
   changeReferenceType(type)
   sourceOrderScope.value=orderScope
+  sourceOrderType.value=preselected?.sourceType
+  // PO 用于定位算料明细，正式需求继续沿用整张来源及有效单唯一性。
+  focusedPo.value=preferredPo
   if(preselected) reference.value=sourceOption(preselected)
 }
 
@@ -426,6 +447,8 @@ function changeReferenceType(type:ReferenceType) {
   referenceType.value=type
   reference.value=undefined
   sourceOrderScope.value=undefined
+  sourceOrderType.value=undefined
+  focusedPo.value=undefined
   sourceOpen.value=false
   sourceLoading.value=false
   sourceRequestId++
@@ -437,7 +460,7 @@ function closeCreate() {
     changeReferenceType('customerOrder')
     creating.value=false
     remarkValue.value=String(form.value?.document?.demandRemark || '');savedRemark.value=remarkValue.value
-    if(route.query.openOutput) void router.replace({query:form.value?{planId:String(form.value.id)}:{}})
+    if(route.query.openOutput || route.query.create==='1') void router.replace({query:form.value?{planId:String(form.value.id)}:{}})
   })
 }
 
@@ -460,7 +483,7 @@ async function loadSources(page=1) {
     if(outputReference.value) {
       // 投产计划已携带来源订单，可直接选用。由原订单进入时才限定在该订单下。
       const result=await api.get<unknown,ApiResult<{rows:SourceRow[];total:number}>>('/production/plans',{params:{
-        sourceOrderId:sourceOrderScope.value,keyword,page,size:10,activeOnly:true,outputView:true,
+        sourceOrderId:sourceOrderScope.value,...(sourceOrderType.value?{sourceType:sourceOrderType.value}:{}),keyword,page,size:10,activeOnly:true,outputView:true,
       }})
       if(result.code!==200) throw Error(result.msg)
       if(request!==sourceRequestId) return
@@ -487,7 +510,10 @@ function confirmSource(ids:string[],records:{id:string}[]) {
   if(!selected) return
   sourceOpen.value=false
   // 原来源重新选用也刷新试算，便于解决并发修改导致的过期预览。
-  confirmDiscardPreparation(()=>{reference.value={...selected}})
+  confirmDiscardPreparation(()=>{
+    if(reference.value?.id!==selected.id) focusedPo.value=undefined
+    reference.value={...selected}
+  })
 }
 
 // 用户清除来源、切换单据或离开新增时，迟到的预览结果不可覆盖当前表单。
@@ -500,14 +526,15 @@ async function loadSourcePreview() {
   previewLoading.value=creating.value && !!selected
   if(!previewLoading.value || !selected) return
   try {
-    const data=await call('get','/source-preview/'+selected.orderId,undefined,
-      {outputPlanId:outputReference.value?selected.id:undefined},60_000)
+    const self=selected.sourceType==='SELF_ORDER'
+    const path=self?'/self-output/'+selected.id+'/preview':'/source-preview/'+selected.orderId
+    const data=await call('get',path,undefined,{outputPlanId:outputReference.value && !self?selected.id:undefined},60_000)
     if(request!==previewRequest) return
     sourcePreview.value=prepare(data)
     // 已有可编辑草稿时直接进入原单，减少选中后还要点一次打开的操作。
     if (data.existingStatus==='draft' && data.items?.length && !data.calculated && permission('edit')) {
       const pendingRemark=remarkValue.value
-      await open({id:data.existingPlanId})
+      await open({id:data.existingPlanId},undefined,focusedPo.value)
       if(pendingRemark.trim()) remarkValue.value=pendingRemark
     }
   } catch(error:any) {
@@ -544,13 +571,15 @@ async function saveDraft() {
     busy.value=true
     try {
       // 临时行号绑定本次算料依据，服务端复算后再关联正式明细。
-      const saved=await call('post','/generate/'+selected.orderId+'/prepared',
+      const self=selected.sourceType==='SELF_ORDER'
+      const path=self?'/self-output/'+selected.id+'/prepared':'/generate/'+selected.orderId+'/prepared'
+      const saved=await call('post',path,
         {calculationBasis:sourcePreview.value.calculationBasis,backups:stagedBackups.value,
           items:changedItems.value.map((item:any)=>({lineNo:item.lineNo,plannedQuantity:item.plannedQuantity})),
           reason:fullAdjustmentReason(),remark:remarkValue.value.trim(),manualTotalUnits:manualTotalUnits.value},
-        {outputPlanId:outputReference.value?selected.id:undefined,existingPlanId:existingId,
+        {outputPlanId:outputReference.value && !self?selected.id:undefined,existingPlanId:existingId,
           existingRevision:sourcePreview.value?.existingRevision},60_000)
-      await open(saved,saved)
+      await open(saved,saved,focusedPo.value)
       savedPlanId=String(saved.id)
       message.success('物料需求草稿已保存')
       await load()
@@ -559,10 +588,10 @@ async function saveDraft() {
     } finally { busy.value=false }
   } else if(existingId) {
     const pendingRemark=remarkValue.value
-    await open({id:existingId})
+    await open({id:existingId},undefined,focusedPo.value)
     if(pendingRemark.trim()) remarkValue.value=pendingRemark
   }
-  else await generate(selected,outputReference.value?selected.id:undefined)
+  else if(selected.sourceType!=='SELF_ORDER') await generate(selected,outputReference.value?selected.id:undefined,focusedPo.value)
 }
 
 // 订单审核时可能已建需求草稿，先查现行单，省去重复写入及其操作记录。
@@ -580,12 +609,24 @@ async function openFromOrder(orderId:string) {
   }
 }
 
-async function generate(row:{orderId:string},outputId?:string) {
+// 工作台的新增入口复用已审核订单选择条件。预填后只试算，由用户确认保存才写入。
+async function prepareFromOrder(orderId:string,preferredPo?:string) {
+  if(!permission('add')) { message.warning('没有新增物料需求计划的权限'); return }
+  const options:SourceRow[]=await call('get','/eligible-orders',undefined,{includeExisting:true,orderId})
+  const selected=options.find(row=>row.orderId===orderId)
+  if(!selected) { message.warning('该客户订单当前不可用于编制需求计划'); return }
+  if(route.name!=='MaterialDemandPlanManage' || route.query.create!=='1' || route.query.orderId!==orderId
+    || (route.query.poNumber || undefined)!==preferredPo) return
+  startCreate('customerOrder',selected,undefined,preferredPo)
+  await router.replace({query:{}})
+}
+
+async function generate(row:{orderId:string},outputId?:string,preferredPo?:string) {
   busy.value=true
   try {
     const path='/generate/'+row.orderId+(outputId?'/from-output/'+outputId:'')
     const result=await call('post',path,{remark:creating.value?remarkValue.value.trim():''})
-    await open(result)
+    await open(result,undefined,preferredPo)
     savedPlanId=String(result.id)
     await load()
   } catch(error:any) { message.error(error?.response?.data?.msg||error.message||'保存草稿失败') }
@@ -630,13 +671,14 @@ function rememberBomNavigation(event:MouseEvent) {
   if (event.button===0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) returningFromBom=true
 }
 watch(()=>route.name==='MaterialDemandPlanManage'?[
-  route.query.planId,route.query.orderId,route.query.openOutput,route.query.legacyWorkId,route.query.sourceOrderId,
+  route.query.planId,route.query.orderId,route.query.openOutput,route.query.legacyWorkId,route.query.sourceOrderId,route.query.create,route.query.poNumber,
 ]:undefined,query=>{
   if(!query) return
   if(returningFromBom){returningFromBom=false;return}
-  const [planId,orderId,outputId,legacyId,sourceOrder]=query
-  if(documentId(planId) && String(form.value?.id)===planId) return
-  if(!query.some(documentId)) return
+  const [planId,orderId,outputId,legacyId,sourceOrder,create,poNumber]=query
+  const preferredPo=typeof poNumber==='string' && poNumber?poNumber:undefined
+  if(!creating.value && documentId(planId) && String(form.value?.id)===planId) return
+  if(![planId,orderId,outputId,legacyId].some(documentId)) return
   const navigate=async()=>{
     try {
       if(documentId(planId)) await open({id:planId})
@@ -646,15 +688,23 @@ watch(()=>route.name==='MaterialDemandPlanManage'?[
           message.warning('请在物料需求列表查找该投产计划')
           return
         }
-        const result=await api.get<unknown,ApiResult<SourceRow>>('/production/plans/'+outputId+'/document')
+        const result=await api.get<unknown,ApiResult<SourceRow>>('/production/plans/'+outputId+'/output')
         if(result.code!==200) throw Error(result.msg)
-        if(documentId(sourceOrder) && sourceOrder!==result.data.orderId) throw Error('投产计划归属已变化')
-        startCreate('outputPlan',{...result.data,id:outputId},result.data.orderId)
-      } else if(documentId(orderId)) await openFromOrder(orderId)
+        const self=result.data.sourceType==='SELF_ORDER'
+        const sourceId=self?result.data.sourceOrderId:result.data.orderId
+        if(documentId(sourceOrder) && sourceOrder!==sourceId) throw Error('投产计划归属已变化')
+        if(!documentId(sourceId) || result.data.status==='cancelled') throw Error('该投产计划当前不可用于编制需求计划')
+        if(route.name!=='MaterialDemandPlanManage' || route.query.openOutput!==outputId || route.query.poNumber!==poNumber) return
+        startCreate('outputPlan',{...result.data,id:outputId},sourceId,self?undefined:preferredPo)
+        await router.replace({query:{}})
+      } else if(documentId(orderId)) {
+        if(create==='1') await prepareFromOrder(orderId,preferredPo)
+        else await openFromOrder(orderId)
+      }
     } catch(error:any) { message.error(error?.response?.data?.msg || error.message || '读取物料需求计划失败') }
   }
   if(hasPendingChanges.value || creating.value && reference.value) Modal.confirm({title:'放弃未保存的内容？',okText:'放弃并继续',cancelText:'继续编辑',
-    onOk:navigate,onCancel:()=>router.replace({query:form.value?{planId:String(form.value.id)}:{}})})
+    onOk:navigate,onCancel:()=>router.replace({query:!creating.value && form.value?{planId:String(form.value.id)}:{}})})
   else void navigate()
 },{immediate:true})
 
@@ -695,6 +745,8 @@ onMounted(load)
       </template>
       <template #cell="{column,row}">
         <a-button v-if="column.key==='planNo'" class="mrp-row-link" type="link" size="small" @click="open(row)">{{ row.planNo }}</a-button>
+        <RouterLink v-else-if="column.key==='sourceOrderNo' && row.selfOrderId && can('order:self-order:list')"
+          :to="{name:'SelfOrderManage',query:{orderId:row.selfOrderId}}">{{ row.sourceOrderNo }}</RouterLink>
         <RouterLink v-else-if="column.key==='sourceOrderNo' && row.orderId && can('order:customer-order:list')"
           :to="{name:'CustomerOrderManage',query:{orderId:row.orderId}}">{{ row.sourceOrderNo }}</RouterLink>
         <RouterLink v-else-if="column.key==='outputNo' && row.outputPlanId && can('production:plan:list')"
@@ -765,11 +817,12 @@ onMounted(load)
                 <div class="mrp-readonly-field ant-input"><RouterLink v-if="can('production:plan:list')" :to="{name:'OutputPlanManage',query:{planId:form.outputPlanId}}">{{ form.outputNo || '—' }}</RouterLink><span v-else>{{ form.outputNo || '—' }}</span></div>
               </a-form-item>
               <a-form-item v-if="!creating || outputReference" label="来源订单" class="mrp-reference-control">
-                <div v-if="!creating && form" class="mrp-readonly-field ant-input"><RouterLink v-if="form.orderId && can('order:customer-order:list')" :to="{name:'CustomerOrderManage',query:{orderId:form.orderId}}">{{ form.sourceOrderNo || '—' }}</RouterLink><span v-else>{{ form.sourceOrderNo || '—' }}</span></div>
+                <div v-if="!creating && form" class="mrp-readonly-field ant-input"><RouterLink v-if="form.selfOrderId && can('order:self-order:list')" :to="{name:'SelfOrderManage',query:{orderId:form.selfOrderId}}">{{ form.sourceOrderNo || '—' }}</RouterLink><RouterLink v-else-if="form.orderId && can('order:customer-order:list')" :to="{name:'CustomerOrderManage',query:{orderId:form.orderId}}">{{ form.sourceOrderNo || '—' }}</RouterLink><span v-else>{{ form.sourceOrderNo || '—' }}</span></div>
                 <a-input v-else :value="reference?.orderNo || ''" readonly placeholder="选择来源后带出" />
               </a-form-item>
-              <a-form-item label="客户"><a-input :value="(creating ? reference?.customerName : form?.document?.customerName) || ''" readonly placeholder="选择来源后带出" /></a-form-item>
-              <a-form-item v-if="creating && outputReference" label="计划投产量"><a-input :value="reference?.productionTotal ?? ''" readonly placeholder="选择来源后带出" /></a-form-item>
+              <a-form-item v-if="selfDemand" label="公司"><a-input :value="(creating ? reference?.companyName : form?.document?.companyName) || ''" readonly /></a-form-item>
+              <a-form-item v-else label="客户"><a-input :value="(creating ? reference?.customerName : form?.document?.customerName) || ''" readonly placeholder="选择来源后带出" /></a-form-item>
+              <a-form-item v-if="(creating && outputReference) || selfDemand" label="计划投产量"><a-input :value="(creating ? reference?.productionTotal : form?.document?.productionTotal) ?? ''" readonly placeholder="选择来源后带出" /></a-form-item>
               <a-form-item v-else label="客户 PO">
                 <a-popover v-if="!creating && orderPos.length" title="PO 交付与供料" trigger="click" placement="bottomLeft">
                   <template #content><ul class="mrp-po-list"><li v-for="(po,index) in orderPos" :key="index"><strong>{{ po.number || '未命名 PO' }}</strong><span>{{ po.due || '未设交期' }}</span><span>{{ supplyLabels[po.supply || form.document?.supply] || '待设置供料' }}</span></li></ul></template>
@@ -779,7 +832,8 @@ onMounted(load)
               </a-form-item>
               <a-form-item label="供料方式"><a-input :value="sourceFacts.supplies.join('、')" readonly placeholder="选择来源后带出" /></a-form-item>
               <!-- 多 PO 和多 BOM 在输入框式按钮内显示摘要，点击查看每个来源的对应关系。 -->
-              <a-form-item label="PO 交期">
+              <a-form-item v-if="selfDemand" label="目标日期"><a-input :value="(creating ? reference?.targetDate : form?.document?.targetDate) || ''" readonly /></a-form-item>
+              <a-form-item v-else label="PO 交期">
                 <a-popover v-if="sourceFacts.pos.length" title="PO 交期" trigger="click" placement="bottomLeft">
                   <template #content><ul class="mrp-po-list"><li v-for="entry in sourceFacts.pos" :key="entry">{{ entry }}</li></ul></template>
                   <a-button class="mrp-readonly-button">{{ sourceFacts.pos.length===1 ? sourceFacts.pos[0] : `${sourceFacts.pos.length} 项，查看交期` }}</a-button>
@@ -826,14 +880,14 @@ onMounted(load)
               <a-input id="mrp-adjustment-reason" v-model:value="adjustmentReason" :disabled="busy" :maxlength="500" allow-clear :placeholder="creating?'可填写首次编制说明':'填写本次计划数量调整原因'" />
             </div>
             <MaterialDemandWorkspace v-if="detailDocument.items?.length" :document="detailDocument" :editable="canEditQuantities" :busy="busy"
-              :can-configure="creating || !hasChanges" :full-precision="showFullPrecision" :manual-units="manualTotalUnits"
+              :can-configure="creating || !hasChanges" :full-precision="showFullPrecision" :manual-units="manualTotalUnits" :initial-po="focusedPo" :self-demand="selfDemand"
               @configure="keys=>openBackupDialog(keys)" @manual-pending="value=>manualTotalPending=value" @change="applyAllocationUpdates" @manual-unit="(key,id)=>manualTotalUnits={...manualTotalUnits,[key]:id}" @open-calculation="calculationItemId=$event" />
             <p v-else-if="!detailDocument.calculationMessage" class="mrp-empty">暂无物料需求明细</p>
           </template>
         </section>
       </div>
 
-      <a-collapse v-if="!creating && form?.adjustments?.length" class="history-collapse"><a-collapse-panel key="history" :header="`数量调整记录（${form.adjustments.length}）`"><a-table size="small" bordered :pagination="{pageSize:10}" :data-source="form.adjustments" row-key="adjustmentId" :columns="[{title:'时间',dataIndex:'changedAt',key:'changedAt'},{title:'操作人',dataIndex:'changedByName',key:'changedByName'},{title:'客户 PO',dataIndex:'poNumber',key:'poNumber'},{title:'物料',dataIndex:'materialName',key:'materialName'},{title:'物料规格',dataIndex:'materialSpec',key:'materialSpec'},{title:'原计划量',dataIndex:'previousQuantity',key:'previousQuantity'},{title:'新计划量',dataIndex:'plannedQuantity',key:'plannedQuantity'},{title:'调整原因',dataIndex:'reason',key:'reason'}]" /></a-collapse-panel></a-collapse>
+      <a-collapse v-if="!creating && form?.adjustments?.length" class="history-collapse"><a-collapse-panel key="history" :header="`数量调整记录（${form.adjustments.length}）`"><a-table size="small" bordered :pagination="{pageSize:10}" :data-source="form.adjustments" row-key="adjustmentId" :columns="[{title:'时间',dataIndex:'changedAt',key:'changedAt'},{title:'操作人',dataIndex:'changedByName',key:'changedByName'},...(!selfDemand?[{title:'客户 PO',dataIndex:'poNumber',key:'poNumber'}]:[]),{title:'物料',dataIndex:'materialName',key:'materialName'},{title:'物料规格',dataIndex:'materialSpec',key:'materialSpec'},{title:'原计划量',dataIndex:'previousQuantity',key:'previousQuantity'},{title:'新计划量',dataIndex:'plannedQuantity',key:'plannedQuantity'},{title:'调整原因',dataIndex:'reason',key:'reason'}]" /></a-collapse-panel></a-collapse>
     </div>
     <!-- 底部操作栏与单据滚动区分离，长明细滚动时操作保持可见。 -->
     <footer class="mrp-footer" aria-label="单据操作">
