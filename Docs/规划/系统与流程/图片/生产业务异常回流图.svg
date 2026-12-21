@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1540" height="900" viewBox="0 0 1540 900" role="img"><title>异常反馈与恢复办理</title>
+<defs><marker id="a0" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#335b84"/></marker></defs>
+<defs><marker id="a1" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#007568"/></marker></defs>
+<defs><marker id="a2" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#ac4a20"/></marker></defs>
+<rect x="0" y="0" width="1540" height="900" rx="7" fill="#ffffff" stroke="none"/>
+<rect x="16" y="12" width="1508" height="70" rx="7" fill="#132e48" stroke="none"/>
+<text x="770.0" y="54.82" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="23" fill="#ffffff" text-anchor="middle">织云 ERP     /     生产履约      04  ·  异常反馈与恢复办理                              业务规划   /   非上线状态</text>
+<rect x="190" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="299.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">01    异常触发</text>
+<rect x="458" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="567.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">02    定位影响</text>
+<rect x="726" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="835.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">03    责任人处理</text>
+<rect x="994" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="1103.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">04    复核条件</text>
+<rect x="1262" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="1371.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">05    返回业务节点</text>
+<rect x="16" y="148" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="156" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="214.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">订单变更</text>
+<rect x="16" y="276" width="1508" height="122" rx="7" fill="#f5f7fa" stroke="none"/>
+<rect x="24" y="284" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="342.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">缺料与外协</text>
+<rect x="16" y="404" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="412" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="470.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">设备与人员</text>
+<rect x="16" y="532" width="1508" height="122" rx="7" fill="#f5f7fa" stroke="none"/>
+<rect x="24" y="540" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="598.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">质量返工</text>
+<rect x="16" y="660" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="668" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="726.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">撤销与反审</text>
+<rect x="190" y="172" width="218" height="74" rx="7" fill="#fff0e4" stroke="#ac4a20"/>
+<text x="299.0" y="214.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#ac4a20" text-anchor="middle">数量或交期改变</text>
+<rect x="458" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">跟单查原单及批次</text>
+<text x="567.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">定位投产、需求和排期</text>
+<polyline points="408,209 458,209" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">计划员预览差异</text>
+<text x="835.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">保留已执行事实</text>
+<polyline points="676,209 726,209" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">核对调整后余量</text>
+<text x="1103.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">按规则确认变更</text>
+<polyline points="944,209 994,209" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="172" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">回投产与排期</text>
+<text x="1371.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">旧模拟失效后重算</text>
+<polyline points="1212,209 1262,209" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="190" y="300" width="218" height="74" rx="7" fill="#fff0e4" stroke="#ac4a20"/>
+<text x="299.0" y="342.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#ac4a20" text-anchor="middle">物料迟到或外协少回</text>
+<rect x="458" y="300" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">库管查实收与检验</text>
+<text x="567.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">外协查回厂验收</text>
+<polyline points="408,337 458,337" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="300" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">跟单催料或协调补回</text>
+<text x="835.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">计划员调整受影响批次</text>
+<polyline points="676,337 726,337" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="300" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">复核合格可用量</text>
+<text x="1103.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">核对实际交接</text>
+<polyline points="944,337 994,337" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="300" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">回工段下达</text>
+<text x="1371.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">只放行满足条件的量</text>
+<polyline points="1212,337 1262,337" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="190" y="428" width="218" height="74" rx="7" fill="#fff0e4" stroke="#ac4a20"/>
+<text x="299.0" y="470.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#ac4a20" text-anchor="middle">设备停机或人员缺勤</text>
+<rect x="458" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">车间登记时段</text>
+<text x="567.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">定位受影响任务</text>
+<polyline points="408,465 458,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">计划员模拟替代资源</text>
+<text x="835.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">保留锁定任务</text>
+<polyline points="676,465 726,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">复核技能、设备与日历</text>
+<text x="1103.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">检查资源冲突</text>
+<polyline points="944,465 994,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="428" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">回排期草稿</text>
+<text x="1371.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">审批后按新安排执行</text>
+<polyline points="1212,465 1262,465" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="190" y="556" width="218" height="74" rx="7" fill="#fff0e4" stroke="#ac4a20"/>
+<text x="299.0" y="598.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#ac4a20" text-anchor="middle">巡检或终检不合格</text>
+<rect x="458" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">品质追溯菲票与工序</text>
+<text x="567.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">隔离不合格数量</text>
+<polyline points="408,593 458,593" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">车间按责任工段返工</text>
+<text x="835.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">追加处理记录</text>
+<polyline points="676,593 726,593" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">品质复检</text>
+<text x="1103.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">未通过继续返工</text>
+<polyline points="944,593 994,593" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="556" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">回交接或入库</text>
+<text x="1371.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">仅累计合格数量</text>
+<polyline points="1212,593 1262,593" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="190" y="684" width="218" height="74" rx="7" fill="#fff0e4" stroke="#ac4a20"/>
+<text x="299.0" y="726.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#ac4a20" text-anchor="middle">单据错误需纠正</text>
+<rect x="458" y="684" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">经办人查权限、状态</text>
+<text x="567.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">核对下游执行记录</text>
+<polyline points="408,721 458,721" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="684" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">无下游按规则撤销</text>
+<text x="835.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">已有执行走关联调整</text>
+<polyline points="676,721 726,721" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="684" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">需反审时校验审批配置</text>
+<text x="1103.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">配置异常停止办理</text>
+<polyline points="944,721 994,721" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="684" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">回原单或调整单</text>
+<text x="1371.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">保留原始记录与差额</text>
+<polyline points="1212,721 1262,721" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="16" y="798" width="1508" height="38" rx="7" fill="#e9eff6" stroke="none"/>
+<text x="770.0" y="822.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="400" font-size="16" fill="#163653" text-anchor="middle">橙色为异常来源，绿色为满足条件后的恢复节点。每行独立阅读，按实际影响范围处理。</text>
+<rect x="16" y="844" width="1508" height="46" rx="7" fill="#132e48" stroke="none"/>
+<text x="770.0" y="872.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="400" font-size="16" fill="#ffffff" text-anchor="middle">复核未通过时保留异常和责任人。风险通知与 AI 试算均不替代业务审批，不自动回滚已执行的单据。</text>
+</svg>

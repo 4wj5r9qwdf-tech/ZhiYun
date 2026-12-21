@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1540" height="900" viewBox="0 0 1540 900" role="img"><title>AI 服务与数据边界</title>
+<defs><marker id="a0" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#335b84"/></marker></defs>
+<defs><marker id="a1" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#007568"/></marker></defs>
+<defs><marker id="a2" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#ac4a20"/></marker></defs>
+<rect x="0" y="0" width="1540" height="900" rx="7" fill="#ffffff" stroke="none"/>
+<rect x="16" y="12" width="1508" height="70" rx="7" fill="#132e48" stroke="none"/>
+<text x="770.0" y="54.82" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="23" fill="#ffffff" text-anchor="middle">织云 ERP     /     生产履约      05  ·  AI 服务与数据边界                              业务规划   /   非上线状态</text>
+<rect x="190" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="299.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">01    调用来源</text>
+<rect x="458" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="567.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">02    织云服务</text>
+<rect x="726" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="835.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">03    执行组件</text>
+<rect x="994" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="1103.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">04    返回与校验</text>
+<rect x="1262" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="1371.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">05    结果去向</text>
+<rect x="16" y="148" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="156" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="214.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">交互与授权</text>
+<rect x="16" y="276" width="1508" height="122" rx="7" fill="#f5f7fa" stroke="none"/>
+<rect x="24" y="284" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="342.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">智能体编排</text>
+<rect x="16" y="404" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="412" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="470.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">知识与文件</text>
+<rect x="16" y="532" width="1508" height="122" rx="7" fill="#f5f7fa" stroke="none"/>
+<rect x="24" y="540" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="598.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">专业计算</text>
+<rect x="16" y="660" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="668" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="726.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">采纳与审计</text>
+<rect x="190" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="299.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">对话、按钮、授权事件</text>
+<text x="299.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">定时任务</text>
+<rect x="458" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">ERP 身份与数据范围</text>
+<text x="567.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">限定任务用途</text>
+<polyline points="408,209 458,209" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">能力目录与任务调度</text>
+<text x="835.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">同步或异步执行</text>
+<polyline points="676,209 726,209" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">记录阶段与结果引用</text>
+<text x="1103.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">重试去重、取消</text>
+<polyline points="944,209 994,209" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="172" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">工作台或通知</text>
+<text x="1371.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">按当前权限查看</text>
+<polyline points="1212,209 1262,209" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="190" y="300" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="299.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">任务调度</text>
+<text x="299.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">携带受限上下文</text>
+<rect x="458" y="300" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">可视化工作流与智能体</text>
+<text x="567.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">按需调用云端模型</text>
+<polyline points="408,337 458,337" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="300" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">Skill 提供执行说明</text>
+<text x="835.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">MCP 适配器调用工具</text>
+<polyline points="676,337 726,337" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="300" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">ERP 服务复核权限</text>
+<text x="1103.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">校验状态与业务范围</text>
+<polyline points="944,337 994,337" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="300" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">受控工具结果</text>
+<text x="1371.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">返回智能体继续编排</text>
+<polyline points="1212,337 1262,337" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="190" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="299.0" y="470.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">员工附件或授权资料</text>
+<rect x="458" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">原件存储与读取授权</text>
+<text x="567.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">按会话或知识范围隔离</text>
+<polyline points="408,465 458,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">文件解析与切分</text>
+<text x="835.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">按需生成向量</text>
+<polyline points="676,465 726,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">授权检索与来源核对</text>
+<text x="1103.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">文本、图片及知识索引</text>
+<polyline points="944,465 994,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="428" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">带来源的参考片段</text>
+<text x="1371.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">返回工作流或助手</text>
+<polyline points="1212,465 1262,465" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="190" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="299.0" y="598.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">业务按钮或智能体</text>
+<rect x="458" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">ERP 固定业务快照</text>
+<text x="567.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">订单、工艺、资源</text>
+<polyline points="408,593 458,593" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">计算服务或 APS</text>
+<text x="835.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">约束求解与工时计算</text>
+<polyline points="676,593 726,593" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">校验数量、单位和冲突</text>
+<text x="1103.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">区分无解与超时</text>
+<polyline points="944,593 994,593" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="556" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">模拟结果与风险</text>
+<text x="1371.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">返回业务表格或甘特图</text>
+<polyline points="1212,593 1262,593" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="190" y="684" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="299.0" y="726.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">员工确认采纳范围</text>
+<rect x="458" y="684" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">ERP 重查权限与版本</text>
+<text x="567.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">过期则提示重算</text>
+<polyline points="408,721 458,721" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="726" y="684" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">原业务服务保存草稿</text>
+<text x="835.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">幂等处理</text>
+<polyline points="676,721 726,721" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="994" y="684" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1103.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">按原流程审核与发布</text>
+<text x="1103.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">操作与结果留痕</text>
+<polyline points="944,721 994,721" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="1262" y="684" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">业务单据及审计记录</text>
+<text x="1371.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">可追溯到任务版本</text>
+<polyline points="1212,721 1262,721" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<rect x="16" y="798" width="1508" height="38" rx="7" fill="#e9eff6" stroke="none"/>
+<text x="770.0" y="822.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="400" font-size="16" fill="#163653" text-anchor="middle">逐行展示能力调用路径。任务调度可分别调用智能体、检索或计算，结果按业务类型回到 ERP。</text>
+<rect x="16" y="844" width="1508" height="46" rx="7" fill="#132e48" stroke="none"/>
+<text x="770.0" y="872.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="400" font-size="16" fill="#ffffff" text-anchor="middle">平台凭据由服务端管理。模型不能直接写业务库。模型不可用时，输入完整的确定性计算可独立执行。</text>
+</svg>

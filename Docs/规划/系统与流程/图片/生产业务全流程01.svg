@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1540" height="900" viewBox="0 0 1540 900" role="img"><title>订单至分批下达</title>
+<defs><marker id="a0" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#335b84"/></marker></defs>
+<defs><marker id="a1" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#007568"/></marker></defs>
+<defs><marker id="a2" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#ac4a20"/></marker></defs>
+<rect x="0" y="0" width="1540" height="900" rx="7" fill="#ffffff" stroke="none"/>
+<rect x="16" y="12" width="1508" height="70" rx="7" fill="#132e48" stroke="none"/>
+<text x="770.0" y="54.82" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="23" fill="#ffffff" text-anchor="middle">织云 ERP     /     生产履约      01  ·  订单至分批下达                              业务规划   /   非上线状态</text>
+<rect x="190" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="299.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">01    来源与版本</text>
+<rect x="458" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="567.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">02    明确生产范围</text>
+<rect x="726" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="835.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">03    并行准备</text>
+<rect x="994" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="1103.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">04    核对可用量</text>
+<rect x="1262" y="94" width="218" height="42" rx="7" fill="#edf2f7" stroke="none"/>
+<text x="1371.0" y="120.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#22405c" text-anchor="middle">05    按工段下达</text>
+<rect x="16" y="148" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="156" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="214.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">业务 / 计划</text>
+<rect x="16" y="276" width="1508" height="122" rx="7" fill="#f5f7fa" stroke="none"/>
+<rect x="24" y="284" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="342.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">研发 / 工艺</text>
+<rect x="16" y="404" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="412" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="470.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">生产计划</text>
+<rect x="16" y="532" width="1508" height="122" rx="7" fill="#f5f7fa" stroke="none"/>
+<rect x="24" y="540" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="598.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">物控 / 采购</text>
+<rect x="16" y="660" width="1508" height="122" rx="7" fill="#f0f5fb" stroke="none"/>
+<rect x="24" y="668" width="140" height="106" rx="7" fill="#254967" stroke="none"/>
+<text x="94.0" y="726.78" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="17" fill="#ffffff" text-anchor="middle">仓库 / 质检</text>
+<rect x="190" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="299.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">客户单 · PO / 交付批次</text>
+<text x="299.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">自主单 · 生产批次</text>
+<rect x="190" y="300" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="299.0" y="330.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">款式与版本依据</text>
+<text x="299.0" y="354.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">已审核 BOM · 工艺方案</text>
+<rect x="190" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="299.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">按订单先算料（可选）</text>
+<text x="299.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">已审核需求供试算</text>
+<rect x="458" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">投产计划</text>
+<text x="567.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">核对色码及待承接量</text>
+<rect x="458" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="567.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">投产口径正式算料</text>
+<text x="567.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">覆盖已承接范围估算</text>
+<rect x="726" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">自采提需 / 客供协调</text>
+<text x="835.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">到料计划可按订单先建</text>
+<rect x="726" y="684" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">分批实收与检验</text>
+<text x="835.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">提前到货可后关联</text>
+<rect x="994" y="684" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1103.0" y="714.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">合格批次与库存分配</text>
+<text x="1103.0" y="738.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">核对实际可用料</text>
+<rect x="726" y="428" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">工段暂排 · 外协预期</text>
+<text x="835.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">可参考预计到料</text>
+<rect x="994" y="428" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1103.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">核对有效排期与余量</text>
+<text x="1103.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">可用料 · 前道已接收量</text>
+<rect x="1262" y="428" width="218" height="74" rx="7" fill="#def6ef" stroke="#007568"/>
+<text x="1371.0" y="458.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">分批下达生产任务</text>
+<text x="1371.0" y="482.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#007568" text-anchor="middle">按工段、车间和班组</text>
+<rect x="994" y="172" width="218" height="74" rx="7" fill="#fff0e4" stroke="#ac4a20"/>
+<text x="1103.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#ac4a20" text-anchor="middle">条件不足 · 回计划员</text>
+<text x="1103.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#ac4a20" text-anchor="middle">补料、改期或分批</text>
+<rect x="1262" y="556" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="1371.0" y="586.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">转图 02</text>
+<text x="1371.0" y="610.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">按可执行范围办理</text>
+<rect x="726" y="172" width="218" height="74" rx="7" fill="#ffffff" stroke="#335b84"/>
+<text x="835.0" y="202.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">可选 · AI 测算</text>
+<text x="835.0" y="226.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="700" font-size="16" fill="#335b84" text-anchor="middle">人员与候选排期供采纳</text>
+<polyline points="408,209 567,209 567,428" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="299,374 299,428" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="190,209 177,209 177,465 190,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="408,465 458,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="567,502 567,556" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="676,593 726,593" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="835,630 835,684" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="944,721 994,721" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="1103,684 1103,502" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<polyline points="676,465 726,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="835,556 835,502" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="944,465 994,465" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="1212,465 1262,465" stroke="#007568" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a1)"/>
+<polyline points="1103,428 1103,246" stroke="#ac4a20" stroke-width="2" fill="none" stroke-dasharray="6 4" marker-end="url(#a2)"/>
+<polyline points="835,246 835,428" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<polyline points="1371,502 1371,556" stroke="#335b84" stroke-width="2" fill="none" stroke-dasharray="none" marker-end="url(#a0)"/>
+<rect x="16" y="798" width="1508" height="38" rx="7" fill="#e9eff6" stroke="none"/>
+<text x="770.0" y="822.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="400" font-size="16" fill="#163653" text-anchor="middle">蓝色   业务办理与衔接           绿色   核对与放行依据           橙色虚线   异常反馈或重新处理</text>
+<rect x="16" y="844" width="1508" height="46" rx="7" fill="#132e48" stroke="none"/>
+<text x="770.0" y="872.44" font-family="Microsoft YaHei,Noto Sans CJK SC,sans-serif" font-weight="400" font-size="16" fill="#ffffff" text-anchor="middle">同一订单可分次投产。算料也可从已审核投产开始。预计到料只供暂排，任务按本批实际可执行量下达。</text>
+</svg>
