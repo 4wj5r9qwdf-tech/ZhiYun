@@ -1,4 +1,11 @@
 /*
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 文件版本：1.1.0
  * 文件用途：验证自主订单按有效规格保存及只读查询。
  * 功能目的：保留历史规格、品牌、配套和可选 SKU。
@@ -105,6 +112,12 @@ class SelfOrderContractTest {
                 var unissuedDraft = controller.save(input(null,null,company,unissued)).getData();
                 var unissuedOrder = Long.valueOf(unissuedDraft.get("id").toString());
                 var rawBefore = jdbc.queryForObject("SELECT document::text FROM biz_self_order WHERE id=?",String.class,unissuedOrder);
+                // 设置仅限套装后，新单禁选，历史快照可回读。
+                jdbc.update("UPDATE rd_style SET set_only=true WHERE style_id=?",style);
+                assertThrows(ServiceException.class,()->controller.specifications(style));
+                assertThrows(ServiceException.class,()->controller.save(input(null,null,company,unissued)));
+                assertEquals(unissuedDraft.get("document"),controller.detail(unissuedOrder).getData().get("document"));
+                jdbc.update("UPDATE rd_style SET set_only=false WHERE style_id=?",style);
                 assertNull(firstLine(unissuedDraft).get("skuCode"));
                 assertEquals(style.toString(),firstLine(unissuedDraft).get("styleId"));
                 assertEquals(spec.get("specKey"),firstLine(unissuedDraft).get("specKey"));

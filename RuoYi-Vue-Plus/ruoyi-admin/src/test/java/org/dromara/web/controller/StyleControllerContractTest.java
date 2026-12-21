@@ -1,4 +1,11 @@
 /*
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 文件版本：1.0.0
  * 文件用途：验证款式控制器的生产模式与单款规格输入边界。
  * 功能目的：阻止套装请求携带会被忽略的颜色、尺码或排除组合数据。
@@ -228,8 +235,9 @@ class StyleControllerContractTest {
                 String code = "QA-SKU-"+UUID.randomUUID();
                 var input = new StyleController.StyleInput(code,"测试SKU子款",null,category,"","",null,"",null,
                     "single",false,List.of(),new ArrayList<>(List.of(color)),new ArrayList<>(sizes),
-                    List.of(new StyleController.SpecPair(color,sizes.getLast())),null,List.of(),null);
+                    List.of(new StyleController.SpecPair(color,sizes.getLast())),null,List.of(),null,null,true);
                 long style = Long.parseLong(controller.create(input).getData());
+                assertEquals(Boolean.TRUE,jdbc.queryForObject("SELECT set_only FROM rd_style WHERE style_id=?",Boolean.class,style));
                 assertEquals(List.of(key),controller.skuRows(style).getData().stream().map(row->row.get("specKey")).toList());
                 assertThrows(ServiceException.class,()->controller.generateSkus(style,new StyleController.SkuSelection(List.of(key,excludedKey))));
                 var selection = new StyleController.SkuSelection(List.of(key));
@@ -241,6 +249,8 @@ class StyleControllerContractTest {
                     List.of(new StyleController.SpecPair(color,sizes.getFirst()),new StyleController.SpecPair(color,sizes.getLast())),
                     null,List.of(),null);
                 controller.update(style,stopped);
+                // 旧客户端未传 setOnly 时不能隐式取消仅限套装的约束。
+                assertEquals(Boolean.TRUE,jdbc.queryForObject("SELECT set_only FROM rd_style WHERE style_id=?",Boolean.class,style));
                 var history = controller.skuRows(style).getData().getFirst();
                 assertEquals(sku.get("code"),history.get("code"));
                 assertEquals(false,history.get("eligible"));

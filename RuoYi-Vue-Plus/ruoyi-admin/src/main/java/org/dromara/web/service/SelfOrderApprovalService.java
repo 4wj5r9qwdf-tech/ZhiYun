@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.0.0
+ * 文件版本：1.1.0
  * 文件用途：处理自主订单提审、审核和反审核。
  * 功能目的：复用审批绑定和流程办理，保护订单草稿编辑边界。
  * 设计思路：锁定订单后检查状态、修订号和权限，按绑定决定启动流程或直接办理。
@@ -16,6 +16,13 @@
  * 测试人员：Codex（整合）
  * 测试状态：隔离 PostgreSQL 及 Maven 契约测试通过。
  * 测试范围与记录位置：SelfOrderApprovalContractTest 的直接办理、回调及幂等性，见 Maven Surefire 报告。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，申请反审核时核对有效投产。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 /*
  * 最近修改人员：JY
@@ -122,6 +129,7 @@ public class SelfOrderApprovalService {
         if (!"approved".equals(before.get("status"))) throw new ServiceException("只有已审核订单可以申请反审核");
         // 与公共调整共用原单行锁，阻止在途调整和反审核互相覆盖。
         OrderAdjustmentService.assertNoPendingAdjustment(jdbc, OrderAdjustmentSource.Type.SELF_ORDER, id);
+        OrderAdjustmentImpact.assertNoSelfProduction(jdbc, id);
         String note = Objects.toString(reason, "").strip();
         if (note.isEmpty() || note.length() > 500) throw new ServiceException("请填写反审核原因（最多500字）");
         // 持有订单行锁后重新读取申请，第二个并发请求也能看到先提交的待办。

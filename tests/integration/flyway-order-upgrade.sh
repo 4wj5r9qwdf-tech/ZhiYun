@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+# 最近修改人员：JY（Codex 辅助）
+# 最近修改时间：2026-12-21
+# 最近测试时间：2026-12-21
+# 测试人员：待确认（Codex 自动化验证）
+# 测试状态：本地回归范围和结果见生产计划任务记录
+# 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
 # 修改标记：ZY-ERP-20261221-公共订单调整，接入任务交接和办结结果
 # 最近修改人员：JY（Codex 辅助）
 # 最近修改时间：2026-12-21
@@ -181,6 +188,11 @@ migrations=(
     '订单调整任务人员交接_20261221.sql'
     '公共订单调整任务结案_20261221.sql'
     '公共订单调整替代单_20261221.sql'
+    '统一投产来源_20261221.sql'
+    '生产计划工作台_20261221.sql'
+    '自主投产分项来源_20261221.sql'
+    '自主投产物料需求_20261221.sql'
+    '生产任务执行_20261221.sql'
 )
 latest_version=$((baseline_version + ${#migrations[@]}))
 flyway_bin=$(command -v -- "${FLYWAY_BIN:-flyway}") || fail '请用 FLYWAY_BIN 指定 Flyway Community CLI。'
@@ -315,6 +327,10 @@ constraint_snapshot="COPY (SELECT rel.relname, con.conname, con.contype, con.con
     FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid
     WHERE con.connamespace = 'public'::regnamespace ORDER BY rel.relname, con.conname) TO STDOUT"
 owner_sql "$upgrade_db" -c "$menu_snapshot" > "$work_dir/before.menu"
+# 仅允许原计划菜单按固定主键和权限更名。原始快照仍用于验收还原，其他字段逐一比较。
+owner_sql "$upgrade_db" -c "COPY (SELECT CASE WHEN menu_id=1765100000000001001 AND perms='production:plan:list' AND menu_name='生产计划单'
+    THEN jsonb_set(to_jsonb(menu),'{menu_name}',to_jsonb('生产计划工作台'::text)) ELSE to_jsonb(menu) END - 'create_time' - 'update_time'
+    FROM sys_menu menu ORDER BY menu_id) TO STDOUT" > "$work_dir/expected.menu"
 owner_sql "$upgrade_db" -c "$order_snapshot" > "$work_dir/before.order"
 owner_sql "$upgrade_db" -c "$constraint_snapshot" > "$work_dir/before.constraints"
 [[ -s $work_dir/before.menu && -s $work_dir/before.order ]] || fail '旧基线的菜单或合成订单缺失。'
@@ -337,7 +353,7 @@ owner_sql "$new_db" -c "$menu_snapshot" > "$work_dir/new.menu"
 owner_sql "$upgrade_db" -c "$menu_snapshot" > "$work_dir/upgrade.menu"
 assert_same "$work_dir/new.menu" "$work_dir/upgrade.menu" '空库与历史升级后的菜单内容不同。'
 # 存量菜单也应保持，避免新库和老库恰好运行同一错误增量却呈现一致结果。
-LC_ALL=C sort "$work_dir/before.menu" > "$work_dir/before.sorted-menu"
+LC_ALL=C sort "$work_dir/expected.menu" > "$work_dir/before.sorted-menu"
 LC_ALL=C sort "$work_dir/upgrade.menu" > "$work_dir/upgrade.sorted-menu"
 LC_ALL=C comm -23 "$work_dir/before.sorted-menu" "$work_dir/upgrade.sorted-menu" > "$work_dir/missing.menu"
 [[ ! -s $work_dir/missing.menu ]] || fail '迁移修改或丢失了历史菜单。'

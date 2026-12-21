@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.1.0
+ * 文件版本：1.2.0
  * 文件用途：覆盖公共订单调整的订单范围、状态、生效与下游保留。
  * 功能目的：重现源版本失效、客户未确认、批次局部失败和重复回调。
  * 设计思路：以隔离 PostgreSQL 作为写入目标，流程引擎和当前登录身份使用受控测试替身。
@@ -26,6 +26,13 @@
  * 测试状态：待复测。
  * 修改标记：ZY-ERP-20261221-调整单实时撤权，覆盖旧会话访问原单与维护权限。
  * 修改标记：ZY-ERP-20261221-调整任务，覆盖旧版需求审批和投产草稿办结约束。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，验证同号来源隔离、规格核销和自主订单反审核。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 package org.dromara.web.service;
 
@@ -543,6 +550,211 @@ class OrderAdjustmentContractTest {
     }
 
     @Test
+    void selfProductionSelectsCreatesConfirmsAndReleasesOnlyItsOwnCommitment() {
+        withDb(test -> {
+            long order = test.self();
+            var production = new ProductionPlanController(test.jdbc, null, null);
+            String orderNo = test.jdbc.queryForObject("SELECT order_no FROM biz_self_order WHERE id=?", String.class, order);
+            var options = production.orderOptions(orderNo, 1, "SELF_ORDER").getData();
+            assertEquals(1L, options.get("total"));
+            assertEquals(Long.toString(order), maps(options.get("rows")).getFirst().get("sourceOrderId"));
+
+            var group = maps(production.orderOption(order, "SELF_ORDER").getData().get("groups")).getFirst();
+            assertEquals("self", group.get("scopeKey"));
+            assertNull(group.get("poNumber"));
+            assertNull(group.get("deliveryIndex"));
+            var initialLine = maps(group.get("lines")).getFirst();
+            assertEquals(SELF_KEY, initialLine.get("sourceLineKey"));
+            assertEquals(5L, ((Number) initialLine.get("available")).longValue());
+
+            var created = test.tx.execute(tx -> production.createSelfOutput(order, selfOutput(group, 3))).getData();
+            long plan = Long.parseLong(created.get("id").toString());
+            assertEquals("SELF_ORDER", created.get("sourceType"));
+            assertEquals(Long.toString(order), created.get("sourceOrderId"));
+            // 投产列表同时做可见性和来源过滤，普通调度台不得混入自主投产。
+            var mine = production.list(orderNo,"",1,20,"",true,"","",order,"SELF_ORDER",true).getData();
+            assertEquals(1L,mine.get("total"));
+            assertEquals("SELF_ORDER",maps(mine.get("rows")).getFirst().get("sourceType"));
+            assertEquals(0L,production.list(orderNo,"",1,20,"",false,"","",null,"",false).getData().get("total"));
+            test.login.when(LoginHelper::getUserId).thenReturn(RESPONSIBLE);
+            assertEquals(0L,production.list(orderNo,"",1,20,"",true,"","",order,"SELF_ORDER",true).getData().get("total"));
+            assertThrows(ServiceException.class,()->production.outputDetail(plan));
+            assertThrows(ServiceException.class,()->test.tx.execute(tx->production.cancel(plan,
+                new ProductionPlanController.Action(1,"【测试】无原单权限拒绝取消"))));
+            test.login.when(LoginHelper::getUserId).thenReturn(MAKER);
+            assertTrue(test.jdbc.queryForObject("""
+                SELECT order_id IS NULL AND po_number IS NULL AND delivery_index IS NULL AND self_order_id=?
+                FROM biz_production_plan WHERE id=?
+                """, Boolean.class, order, plan));
+
+            var remainder = maps(production.orderOption(order, "SELF_ORDER").getData().get("groups")).getFirst();
+            assertEquals(2L, ((Number) maps(remainder.get("lines")).getFirst().get("available")).longValue());
+            var over = assertThrows(ServiceException.class, () -> test.tx.execute(tx ->
+                production.createSelfOutput(order, selfOutput(remainder, 3))));
+            assertTrue(over.getMessage().contains("承接量超出可分配范围"));
+            assertEquals(1, test.jdbc.queryForObject("SELECT count(*) FROM biz_production_plan WHERE self_order_id=?", Integer.class, order));
+
+            var confirmed = test.tx.execute(tx -> production.confirmOutput(plan,
+                new ProductionPlanController.Action(((Number) created.get("revision")).intValue(), "【测试】审核自主投产"))).getData();
+            assertNotNull(confirmed.get("outputConfirmedAt"));
+            var beforeCancel = maps(production.orderOption(order, "SELF_ORDER").getData().get("groups")).getFirst();
+            assertEquals(2L, ((Number) maps(beforeCancel.get("lines")).getFirst().get("available")).longValue());
+
+            var cancelled = test.tx.execute(tx -> production.cancel(plan,
+                new ProductionPlanController.Action(((Number) confirmed.get("revision")).intValue(), "【测试】释放承接"))).getData();
+            assertEquals("cancelled", cancelled.get("status"));
+            assertEquals(confirmed.get("outputConfirmedAt"), cancelled.get("outputConfirmedAt"));
+            var released = maps(production.orderOption(order, "SELF_ORDER").getData().get("groups")).getFirst();
+            assertEquals(5L, ((Number) maps(released.get("lines")).getFirst().get("available")).longValue());
+        });
+    }
+
+    private ProductionPlanController.OutputInput selfOutput(Map<String,Object> group, int assigned) {
+        return new ProductionPlanController.OutputInput(null, List.of(new ProductionPlanController.OutputGroup(
+            null, null, group.get("dueDate").toString(),
+            List.of(new ProductionPlanController.Quantity(SELF_KEY, assigned, 0)), "self")), "quantity", null, null);
+    }
+
+    @Test
+    void selfAdjustmentFollowsOnlyWorkAndDemandOfAffectedOutput() {
+        withDb(test -> {
+            long order=test.self();
+            long output=test.selfProduction(order,"confirmed","single",SELF_KEY,SELF_KEY,5);
+            long other=test.selfProduction(order,"confirmed","single","other","other",2);
+            for (long plan:List.of(output,other)) {
+                test.jdbc.update("""
+                    INSERT INTO biz_production_work(work_no,kind,self_order_id,plan_id,order_based,document,created_by,updated_by)
+                    VALUES (?,'schedule',?,?,false,'{}',?,?)
+                    ""","PQ-TEST-"+plan,order,plan,MAKER,MAKER);
+                test.jdbc.update("""
+                    INSERT INTO biz_material_demand_plan(self_order_id,output_plan_id,order_revision,plan_no,status,calculation_status,document,created_by)
+                    VALUES (?,?,1,?,'draft','pending','{}',?)
+                    """,order,plan,"WL-TEST-"+plan,MAKER);
+            }
+            var impacts=(List<?>)test.service.preview(self(order,1,4)).get("impacts");
+            assertEquals(List.of("PRODUCTION_PLAN","PRODUCTION_SCHEDULE","MATERIAL_DEMAND_PLAN"),
+                impacts.stream().map(OrderAdjustmentImpact.Impact.class::cast).map(OrderAdjustmentImpact.Impact::targetType).toList());
+            long adjustment=test.create(self(order,1,4));
+            test.tx.execute(tx -> test.service.submit(adjustment,1));
+            test.tx.execute(tx -> test.service.decision(adjustment,new Decision(2,"approve","核对投产需求")));
+            String query="SELECT id FROM biz_material_demand_plan WHERE output_plan_id=?";
+            long affected=test.jdbc.queryForObject(query,Long.class,output);
+            assertThrows(ServiceException.class,()->test.demand.requireCurrentAdjustmentQuantities(affected));
+            test.demand.requireCurrentAdjustmentQuantities(test.jdbc.queryForObject(query,Long.class,other));
+        });
+    }
+
+    @Test
+    void selfProductionAdjustmentsMatchSourceAndOriginalSpecificationAndPreserveExecution() {
+        withDb(test -> {
+            long initialSelf = test.self();
+            long order = -10_000_000L - initialSelf;
+            test.jdbc.update("UPDATE biz_self_order SET id=? WHERE id=?", order, initialSelf);
+            test.jdbc.update("UPDATE biz_customer_order SET id=? WHERE id=?", order, test.customer());
+            long customerPlan = test.jdbc.queryForObject("""
+                INSERT INTO biz_production_plan(plan_no,order_id,order_revision,po_number,status,document,created_by,updated_by)
+                VALUES (?, ?, 1, 'PO-QA', 'confirmed', '{}'::jsonb, ?, ?) RETURNING id
+                """, Long.class, "QA-SAME-CUSTOMER-" + initialSelf, order, MAKER, MAKER);
+
+            long exact = test.selfProduction(order, "draft", "single", SELF_KEY, SELF_KEY, 5);
+            long partial = test.selfProduction(order, "draft", "single", SELF_KEY, SELF_KEY, 2);
+            long separated = test.selfProduction(order, "draft", "separate", SELF_KEY + ":child:51", SELF_KEY, 6);
+            long unrelated = test.selfProduction(order, "confirmed", "single", "other", "other", 1);
+            long historical = test.selfProduction(order, "confirmed", "single", SELF_KEY, SELF_KEY, 5);
+            assertEquals(List.of(Long.toString(customerPlan)), targetIds(test.service.preview(
+                draft("CUSTOMER_ORDER", order, 1, List.of(new Change("p0/d0", KEY, 4, null)), ""))));
+            assertEquals(List.of(Long.toString(exact), Long.toString(partial), Long.toString(separated), Long.toString(historical)),
+                targetIds(test.service.preview(self(order, 1, 4))));
+            assertEquals(List.of(Long.toString(exact), Long.toString(partial), Long.toString(separated),
+                    Long.toString(unrelated), Long.toString(historical)), targetIds(test.service.preview(
+                draft("SELF_ORDER", order, 1, List.of(new Change("self", null, null, LocalDate.of(2026, 12, 29))), ""))));
+
+            String recorded = test.jdbc.queryForObject("SELECT document::text FROM biz_production_plan WHERE id=?", String.class, historical);
+            long adjustment = test.create(self(order, 1, 4));
+            test.tx.execute(tx -> test.service.submit(adjustment, 1));
+            test.tx.execute(tx -> test.service.decision(adjustment, new Decision(2, "approve", "同意调整自主需求")));
+            assertEquals(recorded, test.jdbc.queryForObject("SELECT document::text FROM biz_production_plan WHERE id=?", String.class, historical));
+            assertEquals("confirmed", test.jdbc.queryForObject("SELECT status FROM biz_production_plan WHERE id=?", String.class, historical));
+
+            long task = test.jdbc.queryForObject("""
+                SELECT id FROM biz_order_adjustment_task WHERE adjustment_id=? AND target_id=?
+                """, Long.class, adjustment, exact);
+            test.permissions.when(() -> StpUtil.hasPermission("order:order-adjustment:approve")).thenReturn(true);
+            var notReady = assertThrows(ServiceException.class, () -> test.tx.execute(tx ->
+                test.service.resolveTask(adjustment, task, "NO_CHANGE", "确认已有承接")));
+            assertTrue(notReady.getMessage().contains("投产计划尚未确认"));
+
+            // 模拟投产子系统记录的新版本，使用真实 SQL 核对任务。拆套子款件数不可被套数目标核销。
+            test.tx.executeWithoutResult(tx -> {
+                test.jdbc.update("""
+                    UPDATE biz_production_plan SET status='confirmed',order_revision=2,
+                        document=jsonb_set(document,'{groups,0,lines,0,committed}', '4'::jsonb)
+                    WHERE id IN (?,?)
+                    """, exact, separated);
+                test.jdbc.update("UPDATE biz_production_plan SET status='confirmed',order_revision=2 WHERE id=?", partial);
+                for (long plan : List.of(exact, partial, separated, historical, customerPlan)) {
+                    OrderAdjustmentTaskLifecycle.productionPlanApproved(test.jdbc, plan);
+                }
+            });
+            assertEquals(List.of("AUTO_VERIFIED", "OPEN", "OPEN", "OPEN"), test.jdbc.queryForList("""
+                SELECT coalesce(outcome,status) FROM biz_order_adjustment_task WHERE adjustment_id=? ORDER BY target_id
+                """, String.class, adjustment));
+        });
+    }
+
+    @Test
+    void selfReversalRejectsActiveProductionAtRequestAndWorkflowEffect() {
+        withDb(test -> {
+            long order = test.self();
+            var approval = new SelfOrderApprovalService(test.jdbc, test.workflows);
+            var reversal = new BusinessDocumentReversalApprovalService(test.jdbc);
+            long plan = test.selfProduction(order, "draft", "single", SELF_KEY, SELF_KEY, 5);
+            var before = test.jdbc.queryForMap("""
+                SELECT order_no AS "orderNo",status,revision FROM biz_self_order WHERE id=?
+                """, order);
+            var requestBlocked = assertThrows(ServiceException.class, () -> test.tx.executeWithoutResult(tx -> {
+                test.jdbc.queryForObject("SELECT id FROM biz_self_order WHERE id=? FOR UPDATE", Long.class, order);
+                approval.requestReverseApproval(order, 1, "【测试】申请反审核", before);
+            }));
+            assertTrue(requestBlocked.getMessage().contains("有效投产"));
+            assertEquals(0, test.jdbc.queryForObject("""
+                SELECT count(*) FROM biz_document_reversal_request WHERE business_type='self_order_unapprove' AND business_id=?
+                """, Integer.class, order));
+
+            // 模拟旧审批在新功能上线前已发起，回调仍需校验现存关联，失败后维持原审批状态。
+            String key = UUID.randomUUID().toString();
+            long instance = -391_000_000L - order;
+            test.jdbc.update("""
+                INSERT INTO sys_approval_business_instance(business_key,business_type,business_id,business_revision,flow_code,instance_id,state,initiator_id)
+                VALUES (?,'self_order_unapprove',?,1,'qa-self-reversal',?,'pending',?)
+                """, key, order, instance, MAKER);
+            test.jdbc.update("""
+                INSERT INTO biz_document_reversal_request(business_type,business_id,business_revision,instance_id,requested_by,reason)
+                VALUES ('self_order_unapprove',?,1,?,?,'【测试】已申请')
+                """, order, instance, MAKER);
+            var event = new ProcessEvent();
+            event.setBusinessId(key);
+            event.setInstanceId(instance);
+            event.setFlowCode("qa-self-reversal");
+            event.setStatus("finish");
+            var resultBlocked = assertThrows(ServiceException.class, () -> test.tx.executeWithoutResult(tx -> reversal.onProcess(event)));
+            assertTrue(resultBlocked.getMessage().contains("有效投产"));
+            assertEquals("approved", test.jdbc.queryForObject("SELECT status FROM biz_self_order WHERE id=?", String.class, order));
+            assertEquals("pending", test.jdbc.queryForObject("SELECT state FROM biz_document_reversal_request WHERE instance_id=?", String.class, instance));
+
+            test.jdbc.update("UPDATE biz_production_plan SET status='cancelled' WHERE id=?", plan);
+            test.tx.executeWithoutResult(tx -> reversal.onProcess(event));
+            assertEquals("draft", test.jdbc.queryForObject("SELECT status FROM biz_self_order WHERE id=?", String.class, order));
+            assertEquals("approved", test.jdbc.queryForObject("SELECT state FROM biz_document_reversal_request WHERE instance_id=?", String.class, instance));
+        });
+    }
+
+    private List<String> targetIds(Map<String,Object> preview) {
+        return ((List<?>) preview.get("impacts")).stream().map(OrderAdjustmentImpact.Impact.class::cast)
+            .map(OrderAdjustmentImpact.Impact::targetId).toList();
+    }
+
+    @Test
     void customerConfirmationIsRequiredAndNewTargetCannotPrecedeOriginalOrderDate() {
         withDb(test -> {
             long customerOrder = test.customer();
@@ -884,6 +1096,16 @@ class OrderAdjustmentContractTest {
                   '{"date":"2026-12-18","lines":[{"styleId":"11","specKey":"single:12:13","quantity":5,"styleName":"QA款"}]}'::jsonb,
                   ?,'approved' FROM sys_company WHERE status='0' AND del_flag='0' LIMIT 1 RETURNING id
                 """, Long.class, "QA-ADJ-" + UUID.randomUUID().toString().substring(0, 16), MAKER);
+        }
+
+        long selfProduction(long order, String status, String mode, String lineKey, String sourceLineKey, int committed) {
+            return jdbc.queryForObject("""
+                INSERT INTO biz_production_plan(plan_no,self_order_id,order_revision,status,document,created_by,updated_by)
+                VALUES (?, ?, 1, ?, jsonb_build_object('sourceType','SELF_ORDER','scopeKey','self','groups',jsonb_build_array(
+                    jsonb_build_object('scopeKey','self','productionMode',?::text,'dueDate','2026-12-26','lines',jsonb_build_array(
+                        jsonb_build_object('lineKey',?::text,'sourceLineKey',?::text,'committed',?::integer))))), ?, ?) RETURNING id
+                """, Long.class, "QA-SELF-" + UUID.randomUUID().toString().substring(0, 16),
+                order, status, mode, lineKey, sourceLineKey, committed, MAKER, MAKER);
         }
 
         long customer() {

@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.0.0
+ * 文件版本：1.1.0
  * 文件用途：登记、撤销和查询订单调整下游任务的有效交接。
  * 功能目的：依据已核实的交接登记选择有权的接手人，同事务处理登记入口对应的在办任务。
  * 设计思路：按原单来源与下游目标隔离交接，并复核原制单人身份及接手人的当前权限。
@@ -12,6 +12,13 @@
  * 修改标记：ZY-ERP-20261221-公共订单调整人员交接。
  * 最近测试时间：待测；测试人员：JY；测试状态：待复测。
  * 测试范围与记录位置：OrderAdjustmentHandoverTest 及公共订单调整交付记录。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，按原订单外键核实自主投产实际制单人。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 package org.dromara.web.service;
 
@@ -180,29 +187,31 @@ public class OrderAdjustmentHandover implements OrderAdjustmentAssignee.Responsi
 
     /** 使用已关联下游单据的实际制单人。无下游适配的来源不能借相同主键读到客户订单数据。 */
     private Person predecessor(Target target) {
-        if (target.sourceType() != Type.CUSTOMER_ORDER) return null;
+        if ("PRODUCTION_PLAN".equals(target.type())) {
+            return creator("""
+                SELECT created_by FROM biz_production_plan WHERE id=? AND %s=? AND status<>'cancelled' AND deleted_at IS NULL
+                """.formatted(target.sourceType().productionOrderColumn), target.id(), target.orderId());
+        }
+        // 生产任务、分项和需求均按真实原单类型核对来源。
         // 分项类型来自真实任务行，仍按 kind 匹配，防止不同类别的同 ID 混用。
         if (target.type().equals("PRODUCTION_ARRIVAL") || target.type().equals("PRODUCTION_SCHEDULE")
             || target.type().equals("PRODUCTION_OUTSOURCING") || target.type().equals("PRODUCTION_DEMAND")) {
             return creator("""
                 SELECT w.created_by FROM biz_production_work w LEFT JOIN biz_production_plan p ON p.id=w.plan_id
-                WHERE w.id=? AND w.order_id=? AND 'PRODUCTION_' || upper(w.kind)=?
+                WHERE w.id=? AND w.%s=? AND 'PRODUCTION_' || upper(w.kind)=?
                   AND (w.order_based OR (p.deleted_at IS NULL AND p.status<>'cancelled'))
-                """, target.id(), target.orderId(), target.type());
+                """.formatted(target.sourceType().productionOrderColumn), target.id(), target.orderId(), target.type());
         }
         String sql = switch (target.type()) {
-            case "PRODUCTION_PLAN" -> """
-                SELECT created_by FROM biz_production_plan WHERE id=? AND order_id=? AND status<>'cancelled' AND deleted_at IS NULL
-                """;
             case "PRODUCTION_TASK" -> """
-                SELECT created_by FROM biz_production_task WHERE id=? AND order_id=? AND status<>'cancelled'
+                SELECT created_by FROM biz_production_task WHERE id=? AND %s=? AND status<>'cancelled'
                 """;
             case "MATERIAL_DEMAND_PLAN" -> """
-                SELECT created_by FROM biz_material_demand_plan WHERE id=? AND order_id=? AND status<>'cancelled' AND deleted_at IS NULL
+                SELECT created_by FROM biz_material_demand_plan WHERE id=? AND %s=? AND status<>'cancelled' AND deleted_at IS NULL
                 """;
             default -> null;
         };
-        return sql == null ? null : creator(sql, target.id(), target.orderId());
+        return sql == null ? null : creator(sql.formatted(target.sourceType().productionOrderColumn), target.id(), target.orderId());
     }
 
     private Person creator(String sql, Object... keys) {

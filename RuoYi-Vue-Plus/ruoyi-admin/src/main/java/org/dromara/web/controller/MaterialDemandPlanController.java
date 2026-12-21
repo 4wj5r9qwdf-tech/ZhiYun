@@ -1,6 +1,12 @@
 /*
+ * 修改标记：ZY-ERP-20261221-自主投产物料需求，自主投产需求预览、保存及调度引用。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 测试状态：后端结果见本次统一投产组合验证。
  * 文件用途：为织云 ERP 的物料需求计划接口提供服务端 HTTP 接口。
- * 文件版本：1.1.2
+ * 文件版本：1.2.0
  * 功能目的：从客户订单定位现行需求单，提供计划算料、数量调整和审批接口。
  * 设计思路：控制器承接请求契约和权限入口，业务流程由服务层承载；写操作维护事务与审计。
  * 实现方法：通过统一响应返回计划；事务内复核重新算料前后的物料分类权限。
@@ -19,6 +25,14 @@
  * 测试范围与记录位置：Docs/项目记录/2026-12-19-审批实例与套装历史配套.md
  * 修改标记：ZY-ERP-20261219-历史代码首轮审查，投产候选复用独立需求来源校验；旧验证见 Docs/项目记录/2026-12-19-投产算料依据.md。
  * 修改标记：ZY-ERP-20261217-PR1修复，审核前复核投产状态。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，客户正式需求入口拒绝自主投产，防止错误关联。
+ * 修改标记：ZY-ERP-20261221-生产工作台预填沿用需求来源候选权限。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 /*
  * 最近修改人员：JY
@@ -50,6 +64,7 @@ import org.dromara.system.controller.system.BusinessAudit;
 import org.dromara.web.service.BusinessApprovalWorkflowService;
 import org.dromara.web.service.CategoryAccessService;
 import org.dromara.web.service.MaterialDemandPlanService;
+import org.dromara.web.service.SelfOrderProductionSource;
 import org.dromara.web.service.ProductionDemandBasisService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -113,6 +128,9 @@ public class MaterialDemandPlanController {
             calculationFilter=optionalFilter(calculationStatus),po=optionalFilter(poNumber);
         String projection = """
             SELECT p.id::text AS id,p.plan_no AS "planNo",p.order_id::text AS "orderId",p.source_order_no AS "sourceOrderNo",
+                   p.self_order_id::text AS "selfOrderId",COALESCE(p.self_order_id,p.order_id)::text AS "sourceOrderId",
+                   CASE WHEN p.self_order_id IS NULL THEN 'CUSTOMER_ORDER' ELSE 'SELF_ORDER' END AS "sourceType",
+                   p.document->>'companyName' AS "companyName",
                    p.output_plan_id::text AS "outputPlanId",CASE WHEN output.plan_no LIKE 'PP%' THEN 'TP'||substr(output.plan_no,3)
                        WHEN output.plan_no IS NOT NULL THEN 'TP-'||output.plan_no END AS "outputNo",
                    COALESCE(p.document->>'customerName','') AS "customerName",p.document->>'date' AS "orderDate",
@@ -143,6 +161,7 @@ public class MaterialDemandPlanController {
                 (r.business_type='material_demand_plan_unapprove' AND r.business_id=p.id) OR
                 (r.business_type='customer_order_unapprove' AND r.business_id=p.order_id)))
             """.formatted(ProductionDemandBasisService.ORDER_REVISION_MATCH));
+        if (!forOutput) appendOrderVisibility(from,args);
         appendVisibility(from,args);
         Long total = jdbc.queryForObject("SELECT count(*) " + from, Long.class, args.toArray());
         int size = Math.clamp(pageSize, 1, 100);
@@ -199,9 +218,10 @@ public class MaterialDemandPlanController {
     @SaCheckPermission({"order:material-demand-plan:list","order:material-demand-plan:add"})
     public R<List<Map<String,Object>>> eligibleOrders(@RequestParam(defaultValue="") String keyword,
                                                        @RequestParam(defaultValue="false") boolean includeExisting,
-                                                       @RequestParam(defaultValue="false") boolean requireActiveOutput) {
+                                                       @RequestParam(defaultValue="false") boolean requireActiveOutput,
+                                                       @RequestParam(required=false) Long orderId) {
         if (requireActiveOutput) StpUtil.checkPermission("production:plan:list");
-        return R.ok(plans.eligibleOrders(keyword,includeExisting,requireActiveOutput));
+        return R.ok(plans.eligibleOrders(keyword,includeExisting,requireActiveOutput,orderId));
     }
 
     /** 仅从已审核客户订单幂等补生成计划，不允许凭空创建无来源需求。 / Idempotently backfill a plan from an approved order; never create demand without an order source. */
@@ -246,7 +266,19 @@ public class MaterialDemandPlanController {
     @Transactional(readOnly=true)
     public R<Map<String,Object>> previewSource(@PathVariable Long orderId,@RequestParam(required=false) Long outputPlanId) {
         if (outputPlanId!=null) StpUtil.checkPermission("production:plan:list");
-        Long id=activeDemandId(orderId,outputPlanId);
+        return previewSource(orderId,outputPlanId,false);
+    }
+
+    /** 自主来源由投产主键及订单范围共同授权，不接受可与客户订单碰撞的裸订单主键。 */
+    @GetMapping("/self-output/{outputPlanId}/preview")
+    @SaCheckPermission({"order:material-demand-plan:list","order:material-demand-plan:add","production:plan:list"})
+    @Transactional(readOnly=true)
+    public R<Map<String,Object>> previewSelfSource(@PathVariable Long outputPlanId) {
+        return previewSource(selfOutputOrder(outputPlanId),outputPlanId,true);
+    }
+
+    private R<Map<String,Object>> previewSource(Long orderId,Long outputPlanId,boolean self) {
+        Long id=activeDemandId(orderId,outputPlanId,self);
         var preview=new LinkedHashMap<String,Object>();
         if (id!=null) {
             var existing=plans.detail(id,false);
@@ -264,7 +296,7 @@ public class MaterialDemandPlanController {
         }
         Map<String,Object> calculated;
         try {
-            calculated=plans.previewCalculation(orderId,outputPlanId);
+            calculated=self?plans.previewSelfCalculation(orderId,outputPlanId):plans.previewCalculation(orderId,outputPlanId);
         } catch (ServiceException error) {
             // 缺 BOM 或投产尚未确认时，当前只读结果返回可操作的业务提示。
             preview.put("calculationMessage",error.getMessage());
@@ -282,10 +314,23 @@ public class MaterialDemandPlanController {
     public R<Map<String,Object>> previewPreparation(@PathVariable Long orderId,@RequestParam(required=false) Long outputPlanId,
                                                      @RequestBody MaterialDemandPlanService.Preparation request) {
         if (outputPlanId!=null) StpUtil.checkPermission("production:plan:list");
+        return previewPreparation(orderId,outputPlanId,request,false);
+    }
+
+    @PostMapping("/self-output/{outputPlanId}/preview/backup")
+    @SaCheckPermission({"order:material-demand-plan:list","order:material-demand-plan:add","order:material-demand-plan:edit","production:plan:list"})
+    @Transactional(readOnly=true)
+    public R<Map<String,Object>> previewSelfPreparation(@PathVariable Long outputPlanId,
+                                                         @RequestBody MaterialDemandPlanService.Preparation request) {
+        return previewPreparation(selfOutputOrder(outputPlanId),outputPlanId,request,true);
+    }
+
+    private R<Map<String,Object>> previewPreparation(Long orderId,Long outputPlanId,
+                                                      MaterialDemandPlanService.Preparation request,boolean self) {
         if (request==null || request.backups()==null || request.backups().isEmpty())
             throw new ServiceException("请先设置备货量");
         validatePreparation(request);
-        var result=plans.previewPreparation(orderId,outputPlanId,request);
+        var result=self?plans.previewSelfPreparation(orderId,outputPlanId,request):plans.previewPreparation(orderId,outputPlanId,request);
         assertCategories(result);
         return R.ok(result);
     }
@@ -300,18 +345,41 @@ public class MaterialDemandPlanController {
                                                     @RequestParam(required=false) Long existingPlanId,@RequestParam(required=false) Integer existingRevision,
                                                     @RequestBody MaterialDemandPlanService.Preparation request) {
         if (outputPlanId!=null) StpUtil.checkPermission("production:plan:list");
+        return generatePrepared(orderId,outputPlanId,existingPlanId,existingRevision,request,false);
+    }
+
+    /** 只有已确认的自主投产且复算一致时保存正式需求草稿，取消后仍可重新编制。 */
+    @PostMapping("/self-output/{outputPlanId}/prepared")
+    @SaCheckPermission({"order:material-demand-plan:list","order:material-demand-plan:add","order:material-demand-plan:edit","production:plan:list"})
+    @Transactional(rollbackFor=Exception.class)
+    @RepeatSubmit
+    @Log(title="保存自主投产物料需求计划",businessType=BusinessType.INSERT,isSaveRequestData=false,isSaveResponseData=false)
+    public R<Map<String,Object>> generateSelfPrepared(@PathVariable Long outputPlanId,
+                                                       @RequestParam(required=false) Long existingPlanId,
+                                                       @RequestParam(required=false) Integer existingRevision,
+                                                       @RequestBody MaterialDemandPlanService.Preparation request) {
+        return generatePrepared(selfOutputOrder(outputPlanId),outputPlanId,existingPlanId,existingRevision,request,true);
+    }
+
+    private R<Map<String,Object>> generatePrepared(Long orderId,Long outputPlanId,Long existingPlanId,
+                                                    Integer existingRevision,MaterialDemandPlanService.Preparation request,boolean self) {
         validatePreparation(request);
-        // 与客户订单审核自动建单共用订单行锁，在查现行需求单与保存之间串行校验。
-        if (jdbc.queryForList("SELECT id FROM biz_customer_order WHERE id=? FOR UPDATE",Long.class,orderId).isEmpty())
+        if (self && (request.calculationBasis()==null || request.calculationBasis().isBlank()))
+            throw new ServiceException("缺少算料预览依据，请重新选择来源");
+        // 与来源反审核、投产取消和重复建单共用订单行锁。锁后重新检查当前需求单。
+        if (self) SelfOrderProductionSource.read(jdbc,orderId,true);
+        else if (jdbc.queryForList("SELECT id FROM biz_customer_order WHERE id=? FOR UPDATE",Long.class,orderId).isEmpty())
             throw new ServiceException("来源客户订单不存在");
-        if (!Objects.equals(activeDemandId(orderId,outputPlanId),existingPlanId))
+        if (!Objects.equals(activeDemandId(orderId,outputPlanId,self),existingPlanId))
             throw new ServiceException("该来源的需求计划已变化，请重新选择来源");
-        Long id=outputPlanId==null?plans.ensureDraftForApprovedOrder(orderId):plans.ensureDraftForOutput(orderId,outputPlanId);
+        Long id=self?(existingPlanId==null?plans.ensureDraftForSelfOutput(orderId,outputPlanId):existingPlanId)
+            :outputPlanId==null?plans.ensureDraftForApprovedOrder(orderId):plans.ensureDraftForOutput(orderId,outputPlanId);
         var before=plans.detail(id,true);
         assertCategories(before);
         if (existingPlanId!=null && (!Objects.equals(existingRevision,before.get("revision")) || !((List<?>)before.get("items")).isEmpty()))
             throw new ServiceException("已有需求计划已被更新，请打开原单继续处理");
-        plans.calculateFromOrder(id,orderId,(Integer)before.get("revision"),request.calculationBasis());
+        if (self) plans.calculateFromSelfOutput(id,orderId,(Integer)before.get("revision"),request.calculationBasis());
+        else plans.calculateFromOrder(id,orderId,(Integer)before.get("revision"),request.calculationBasis());
         var calculated=plans.detail(id,false);
         assertCategories(calculated);
         var saved=plans.applyPreparation(id,calculated,request);
@@ -332,10 +400,15 @@ public class MaterialDemandPlanController {
     }
 
     private Long activeDemandId(Long orderId,Long outputPlanId) {
+        return activeDemandId(orderId,outputPlanId,false);
+    }
+
+    private Long activeDemandId(Long orderId,Long outputPlanId,boolean self) {
+        String orderColumn=self?"self_order_id":"order_id";
         var existing=jdbc.queryForList("""
             SELECT id FROM biz_material_demand_plan
-            WHERE order_id=? AND output_plan_id IS NOT DISTINCT FROM ? AND status<>'cancelled'
-            """,Long.class,orderId,outputPlanId);
+            WHERE %s=? AND output_plan_id IS NOT DISTINCT FROM ? AND status<>'cancelled' AND deleted_at IS NULL
+            """.formatted(orderColumn),Long.class,orderId,outputPlanId);
         return existing.isEmpty()?null:existing.getFirst();
     }
 
@@ -394,34 +467,51 @@ public class MaterialDemandPlanController {
 
     /** 调度引用只接收已审核且算料完成的同订单需求；投产口径还必须匹配具体投产计划。 */
     static boolean isSelectableDemand(Long productionId,Map<String,Object> source,Map<String,Object> demand) {
-        return Objects.equals(source.get("orderId"),demand.get("orderId")) && "approved".equals(demand.get("status"))
+        boolean self=source.get("selfOrderId")!=null;
+        String orderKey=self?"selfOrderId":"orderId";
+        return source.get(orderKey)!=null && Objects.equals(source.get(orderKey),demand.get(orderKey))
+            && (!self || productionId.toString().equals(demand.get("outputPlanId")))
+            && "approved".equals(demand.get("status"))
             && "ready".equals(demand.get("calculationStatus")) && !Boolean.TRUE.equals(demand.get("reverseApprovalPending"))
             && (demand.get("outputPlanId")==null || productionId.toString().equals(demand.get("outputPlanId")));
     }
 
     private Map<String,Object> productionSource(Long id,boolean lock) {
         var rows=jdbc.queryForList("""
-            SELECT order_id::text AS "orderId",plan_no AS "planNo",selected_demand_id::text AS "selectedDemandId",revision,status
+            SELECT order_id::text AS "orderId",self_order_id::text AS "selfOrderId",plan_no AS "planNo",
+                   selected_demand_id::text AS "selectedDemandId",revision,status
             FROM biz_production_plan WHERE id=? AND deleted_at IS NULL
             """+(lock?" FOR UPDATE":""),id);
         if (rows.isEmpty()) throw new ServiceException("生产计划不存在");
-        return rows.getFirst();
+        var source = rows.getFirst();
+        if (source.get("selfOrderId")!=null)
+            SelfOrderProductionSource.requireAccess(jdbc,Long.parseLong(source.get("selfOrderId").toString()));
+        return source;
+    }
+
+    private Long selfOutputOrder(Long outputPlanId) {
+        var source=productionSource(outputPlanId,false);
+        if (source.get("selfOrderId")==null || "cancelled".equals(source.get("status")))
+            throw new ServiceException("请选择有效的自主订单投产计划");
+        return Long.valueOf(source.get("selfOrderId").toString());
     }
 
     private Map<String,Object> demandChoices(Long productionId,Map<String,Object> source) {
+        boolean self=source.get("selfOrderId")!=null;
+        String scope=self?"p.self_order_id=? AND p.output_plan_id=?":"p.order_id=? AND (p.output_plan_id IS NULL OR p.output_plan_id=?)";
         StringBuilder sql=new StringBuilder("""
             SELECT p.id::text AS id,p.plan_no AS "planNo",p.status,p.calculation_status AS "calculationStatus",
                    p.output_plan_id::text AS "outputPlanId",
                    EXISTS(SELECT 1 FROM biz_document_reversal_request reversal
                      WHERE reversal.business_type='material_demand_plan_unapprove' AND reversal.business_id=p.id AND reversal.state='pending') AS "reverseApprovalPending"
             FROM biz_material_demand_plan p
-            WHERE p.deleted_at IS NULL AND p.order_id=? AND (p.output_plan_id IS NULL OR p.output_plan_id=?)
+            WHERE p.deleted_at IS NULL AND %s
               AND ((p.status='approved' AND p.calculation_status='ready' AND NOT EXISTS(
                     SELECT 1 FROM biz_document_reversal_request reversal
                     WHERE reversal.business_type='material_demand_plan_unapprove' AND reversal.business_id=p.id AND reversal.state='pending')) OR p.id=?)
-            """);
+            """.formatted(scope));
         var args=new ArrayList<Object>();
-        args.add(Long.valueOf(source.get("orderId").toString()));
+        args.add(Long.valueOf(source.get(self?"selfOrderId":"orderId").toString()));
         args.add(productionId);
         args.add(source.get("selectedDemandId")==null?null:Long.valueOf(source.get("selectedDemandId").toString()));
         appendVisibility(sql,args);
@@ -431,6 +521,21 @@ public class MaterialDemandPlanController {
         result.put("choices",choices);
         result.put("selected",choices.stream().filter(row->Objects.equals(row.get("id"),source.get("selectedDemandId"))).findFirst().orElse(null));
         return result;
+    }
+
+    /** 自主需求继承订单归属，只有原单创建人或有审核范围的人员可见。 */
+    private void appendOrderVisibility(StringBuilder sql,List<Object> args) {
+        if (!StpUtil.hasPermission(SelfOrderProductionSource.LIST_PERMISSION)) {
+            sql.append(" AND p.self_order_id IS NULL");
+            return;
+        }
+        var access=SelfOrderProductionSource.access();
+        sql.append("""
+             AND (p.self_order_id IS NULL OR EXISTS(SELECT 1 FROM biz_self_order o
+                 WHERE o.id=p.self_order_id AND (o.created_by=? OR ?)))
+            """);
+        args.add(access.userId());
+        args.add(access.all());
     }
 
     /** 跨入口共用整单分类权限，防止调度选单绕过原列表的可见范围。 */
@@ -453,7 +558,10 @@ public class MaterialDemandPlanController {
     @Log(title="按订单重新计算物料需求",businessType=BusinessType.UPDATE,isSaveRequestData=false,isSaveResponseData=false)
     public R<Map<String,Object>> calculate(@PathVariable Long id,@RequestParam Integer revision) {
         var before=visibleDetail(id,false);
-        plans.calculateFromOrder(id,Long.valueOf(Objects.toString(before.get("orderId"))),revision);
+        if (before.get("selfOrderId")!=null) {
+            StpUtil.checkPermission("production:plan:list");
+            plans.calculateFromSelfOutput(id,Long.valueOf(before.get("selfOrderId").toString()),revision,null);
+        } else plans.calculateFromOrder(id,Long.valueOf(Objects.toString(before.get("orderId"))),revision);
         // 新 BOM 可能引入当前人员无权访问的物料。二次校验失败时整笔事务回滚。
         return R.ok(visibleDetail(id,false));
     }
@@ -655,6 +763,8 @@ public class MaterialDemandPlanController {
     /** 加载计划详情并在返回前执行完整的物料分类范围检查。 / Load a plan and enforce full material-category visibility before returning it. */
     private Map<String,Object> visibleDetail(Long id,boolean lock){var detail=plans.detail(id,lock);assertCategories(detail);return withApprovalSettings(detail);}
     private void assertCategories(Map<String,Object> detail) {
+        if (detail.get("selfOrderId")!=null)
+            SelfOrderProductionSource.requireAccess(jdbc,Long.parseLong(detail.get("selfOrderId").toString()));
         MaterialDemandPlanService.assertItemCategories(detail,categoryAccess);
     }
     private Map<String,Object> withApprovalSettings(Map<String,Object> detail) {

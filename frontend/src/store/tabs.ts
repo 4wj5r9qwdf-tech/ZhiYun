@@ -31,6 +31,8 @@ export interface TabItem {
 }
 
 const storageKey = () => {
+  // 工作台内嵌单据使用独立标签状态，避免覆盖主窗口的标签持久化。
+  if (window.name === 'zy-production-document' && window.parent !== window) return ''
   const userId = sessionStorage.getItem('userId')
   return userId ? 'zy_open_tabs:' + userId : ''
 }

@@ -1,4 +1,12 @@
 /*
+ * 修改标记：ZY-ERP-20261221-生产工作台穿透、多张到料与 PO 范围回归
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 文件版本：1.0.0
  * 文件用途：验证业务选择器接入公共交互后的选择、取消与回填。
  * 功能目的：保护业务数据范围、历史停用值、服务端分页和原有草稿规则。
@@ -36,12 +44,14 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { Modal as ProductionModal } from 'ant-design-vue'
 import Modal from 'ant-design-vue/es/modal'
 
-const mock = vi.hoisted(() => ({ calls: [], sales: [], orderSource:null }))
+const mock = vi.hoisted(() => ({ calls: [], sales: [], orderSource:null, productionResponses:{} }))
 vi.mock('../src/api/index.ts', () => ({ default: {
   get: vi.fn(async (url, config) => {
     mock.calls.push(['get', url, config])
+    if (mock.productionResponses[url]) return {code:200,data:structuredClone(mock.productionResponses[url])}
     if (url === '/system/customer/sales-options') return { code: 200, data: mock.sales }
     if (url === '/system/customer/category-options') return { code: 200, data: { rows: [], configured: true } }
     if (url.includes('/rd/style-bom/context/')) return { code: 200, data: { parts: [], specs: [], nextVersion: 1 } }
@@ -68,7 +78,7 @@ vi.mock('../src/api/index.ts', () => ({ default: {
           skuId:null,skuCode:null,quantity:3},
       ] },
     } }
-    if (url === '/production/plans/order-options') return { code:200, data:{ rows:[{orderId:'order-1',orderNo:'TEST-ORD',customerName:'测试客户',poCount:1}], total:1 } }
+    if (url === '/production/plans/order-options') return { code:200, data:{ rows:config?.params?.sourceType==='SELF_ORDER' ? [{sourceOrderId:'order-1',orderNo:'SELF-ORD',companyName:'测试公司'}] : [{orderId:'order-1',orderNo:'TEST-ORD',customerName:'测试客户',poCount:1}], total:1 } }
     if (url === '/order/material-demand-plans/output-options') return { code:200, data:{ rows:[{id:'order-1',planNo:'TEST-MRP',sourceOrderNo:'TEST-ORD',customerName:'测试客户'}],total:1 } }
     if (url === '/production/plans/order-options/order-1') return { code:200, data:mock.orderSource || {orderId:'order-1',orderNo:'TEST-ORD',customerName:'测试客户',supply:'customer',groups:[{poNumber:'TEST-PO',lines:[]}],stages:[]} }
     if (url === '/workflow/task/currentTaskAllUser/task-1') return { code:200, data:[{userId:'node-user',nickName:'当前节点办理人'}] }
@@ -79,8 +89,8 @@ vi.mock('../src/api/index.ts', () => ({ default: {
     const rows = []; rows.rows = []; rows.total = 0
     return { code: 200, data: rows }
   }),
-  post: vi.fn(async (url, body) => { mock.calls.push(['post', url, body]); return { code: 200, data: 'test-id' } }),
-  put: vi.fn(async (url, body) => { mock.calls.push(['put', url, body]); return { code: 200, data: 'test-id' } }),
+  post: vi.fn(async (url, body) => { mock.calls.push(['post', url, body]); if(mock.productionResponses[url]) return {code:200,data:structuredClone(mock.productionResponses[url])}; if(url==='/production/plans/from-self-order/order-1/output') return {code:200,data:{id:'plan-1',revision:1,sourceType:'SELF_ORDER',sourceOrderId:'order-1',orderId:null,orderNo:'SELF-ORD',companyName:'测试公司',status:'draft',document:{groups:mock.orderSource.groups.map(g=>({...g,lines:g.lines.filter(l=>body.groups[0].lines.some(x=>x.lineKey===l.lineKey)).map(l=>({...l,committed:5,extra:0}))})),stages:[],arrivals:[],remark:''},sourceGroups:mock.orderSource.groups}}; return { code: 200, data: 'test-id' } }),
+  put: vi.fn(async (url, body) => { mock.calls.push(['put', url, body]); return { code: 200, data: mock.productionResponses[url] ? structuredClone(mock.productionResponses[url]) : 'test-id' } }),
   request: vi.fn(async ({ method, url, data }) => {
     mock.calls.push([method, url, data])
     if (url === '/order/self-orders/demand/preview') return {code:200,data:[
@@ -109,6 +119,8 @@ import SelfOrder from '../src/views/SelfOrderManage.vue'
 import OrderStyleSpecificationPicker from '../src/components/OrderStyleSpecificationPicker.vue'
 import OrderSpecificationPickerTable from '../src/components/OrderSpecificationPickerTable.vue'
 import Plan from '../src/views/ProductionPlanManage.vue'
+import ProductionPlanMaterialArrival from '../src/components/ProductionPlanMaterialArrival.vue'
+import ProductionPlanArrivalBatchEditor from '../src/components/ProductionPlanArrivalBatchEditor.vue'
 import StandardTreePanel from '../src/components/StandardTreePanel.vue'
 import ApprovalWorkbench from '../src/views/ApprovalWorkbench.vue'
 import ApprovalTaskMonitor from '../src/views/ApprovalTaskMonitor.vue'
@@ -122,8 +134,8 @@ const router = createRouter({ history: createMemoryHistory(), routes: [
   { path:'/:pathMatch(.*)*', name:'test', component:{ template:'<div />' } },
 ] })
 async function settle() { await nextTick(); await flushPromises(); await nextTick() }
-async function start(component, props = {}) {
-  wrapper = mount(component, { props, attachTo:document.body, global:{ plugins:[router], directives:{ 'business-form-keyboard':businessFormKeyboard } } })
+async function start(component, props = {}, activeRouter = router) {
+  wrapper = mount(component, { props, attachTo:document.body, global:{ plugins:[activeRouter], directives:{ 'business-form-keyboard':businessFormKeyboard } } })
   await settle(); return wrapper.vm.$.setupState
 }
 function picker(title) {
@@ -138,6 +150,7 @@ async function toggle(component, id) {
 }
 async function confirm(component) { component.vm.$.setupState.confirm(); await settle() }
 beforeEach(() => {
+  mock.productionResponses={}
   mock.calls=[]; mock.orderSource=null;mock.sales=[{value:'p1',label:'测试人员一',org_id:'o1',org_name:'测试车间',group_id:'g1',group_name:'测试小组',posts:'跟单员'},{value:'p2',label:'测试人员二',org_id:'o1',org_name:'测试车间'}]
   perms.set=new Set(['*']); perms.loaded=true; localStorage.clear(); sessionStorage.clear(); HTMLElement.prototype.scrollIntoView=vi.fn()
 })
@@ -369,6 +382,175 @@ test('投产来源共用一个弹窗，切换时清空临时选择，确认后�
   expect(s.sourcePoOpen).toBe(true);expect(s.sourcePoSelection).toEqual(['TEST-PO']);s.confirmOrderPos();await settle()
   expect(s.form.orderId).toBe('order-1'); expect(s.form.document.groups[0].poNumber).toBe('TEST-PO'); expect(s.outputSourceOpen).toBe(false)
   expect(mock.calls.filter(call=>call[1]==='/production/plans/order-options/order-1')).toHaveLength(1)
+})
+
+function productionRouter() {
+  const names=['ProductionPlanManage','LegacyProductionPlanManage','OutputPlanManage','ProductionArrivalPlans',
+    'ProductionSchedules','ProductionOutsourcing','CustomerOrderManage','MaterialDemandPlanManage']
+  return createRouter({history:createMemoryHistory(),routes:names.map(name=>({path:`/${name}`,name,component:{template:'<div />'}}))})
+}
+
+test('工作台直达投产按来源类型带出选款，缺少新增权限时不查询来源',async()=>{
+  const route=productionRouter()
+  const url='/production/plans/order-options/100'
+  mock.productionResponses[url]={sourceType:'SELF_ORDER',sourceOrderId:'100',orderNo:'TEST-SELF',companyName:'测试公司',
+    stages:[],groups:[{scopeKey:'self',poNumber:null,lines:[{styleId:'3',lineKey:'style',available:5}]}]}
+  await route.push({name:'ProductionPlanManage'})
+  const state=await start(Plan,{outputOnly:true},route)
+  const entry={name:'OutputPlanManage',query:{create:'1',orderId:'100',sourceType:'SELF_ORDER'}}
+  perms.set=new Set(['production:plan:list'])
+  await route.push(entry);await settle()
+  expect(state.form).toBeUndefined()
+  expect(mock.calls.some(call=>call[1]===url)).toBe(false)
+  perms.set=new Set(['*'])
+  await route.push({name:'ProductionPlanManage'})
+  await route.push(entry);await settle()
+  expect(mock.calls.find(call=>call[1]===url)[2].params).toEqual({sourceType:'SELF_ORDER'})
+  expect(state.selfStyleOpen).toBe(true)
+  expect(state.form.orderId).toBe('')
+  expect(route.currentRoute.value.query).toEqual({})
+})
+
+test('工作台按 PO 新建投产默认只勾选该 PO，确认后带入它的全部可承接批次',async()=>{
+  const route=productionRouter()
+  const batches=[{poNumber:'OTHER-PO',deliveryIndex:0},{poNumber:'TEST-PO',deliveryIndex:0},{poNumber:'TEST-PO',deliveryIndex:1}]
+  mock.productionResponses['/production/plans/order-options/100']={orderId:'100',orderNo:'TEST-ORDER',stages:[],
+    groups:batches.map(batch=>({...batch,lines:[{lineKey:'line',styleId:'1',available:5}]}))}
+  await route.push({name:'OutputPlanManage',query:{create:'1',orderId:'100',sourceType:'CUSTOMER_ORDER',poNumber:'TEST-PO'}})
+  const state=await start(Plan,{outputOnly:true},route)
+  expect(state.sourcePoSelection).toEqual(['TEST-PO'])
+  state.confirmOrderPos();await settle()
+  expect(state.form.document.groups.map(row=>[row.poNumber,row.deliveryIndex])).toEqual([['TEST-PO',0],['TEST-PO',1]])
+})
+
+test.each([['schedule','ProductionSchedules'],['outsourcing','ProductionOutsourcing']])('工作台传入 PO 时在 %s 定位对应投产范围',async(work,name)=>{
+  const route=productionRouter()
+  const batches=[{poNumber:'OTHER-PO',deliveryIndex:0},{poNumber:'TEST-PO',deliveryIndex:0},{poNumber:'TEST-PO',deliveryIndex:1}]
+  const plan={id:'200',orderId:'100',orderNo:'TEST-ORDER',status:'draft',revision:1,
+    document:{groups:batches.map(batch=>({...batch,stageOverrides:[],outsourcing:[],lines:[{lineKey:'line',committed:5}]})),stages:[],arrivals:[]},
+    workDocumentsByKind:{schedule:[{id:'500',workNo:'TEST-PQ-1',targets:[batches[1]]}]}}
+  mock.productionResponses[`/production/plans/work/${work}/from-output/200`]=plan
+  await route.push({name,query:{create:'1',planId:'200',poNumber:'TEST-PO'}})
+  const state=await start(Plan,{work},route)
+  if(work==='schedule') expect(state.savePayload(state.form).groups.map(row=>[row.poNumber,row.deliveryIndex])).toEqual([['TEST-PO',1]])
+  else {
+    expect(state.activeGroup.poNumber).toBe('TEST-PO')
+    expect(state.activeGroup.deliveryIndex).toBe(0)
+    expect(state.form.document.groups).toHaveLength(3)
+  }
+})
+
+test('工作台打开原到料单核对本单工段，同源新增保留本单草稿确认并从空批次开始',async()=>{
+  const route=productionRouter()
+  const base='/production/plans'
+  const batches=[{key:'fabric',batches:[{date:'2026-12-25',allocations:[]}]}]
+  const document={stages:[],groups:[{poNumber:'TEST-PO',stageOverrides:[],outsourcing:[],lines:[{lineKey:'l',committed:5}]}],
+    arrivals:[],materialArrivals:batches,materialBasis:'old-basis'}
+  const order={orderId:'100',orderNo:'TEST-ORD',orderBased:true,status:'draft',revision:5}
+  const old={...order,document,workRecord:{id:'400',workNo:'TEST-DL-1',revision:3}}
+  const preview={basis:'new-basis',rows:[],units:[],issues:[]}
+  mock.productionResponses={
+    [`${base}/work/arrival/400`]:old,
+    [`${base}/work/arrival/400/order-arrival`]:{...old,document:{...document,materialPlan:preview}},
+    [`${base}/work/arrival/for-order/100/preview`]:preview,
+    [`${base}/work/arrival/for-order/100`]:{...order,document:{...document,materialArrivals:[],materialBasis:undefined}},
+    [`${base}/work/arrival/from-output/200`]:{...order,id:'200',orderBased:false,document},
+    [`${base}/work/arrival/from-output/200/preview`]:preview,
+  }
+  await route.push({name:'ProductionArrivalPlans',query:{workId:'400'}})
+  const state=await start(Plan,{work:'arrival'},route)
+  expect(state.currentWork.id).toBe('400')
+  expect(mock.calls.find(call=>call[1].endsWith('/100/preview'))[2].workId).toBe('400')
+  await state.save();await settle()
+  expect(mock.calls.find(call=>call[0]==='put')[2]).toMatchObject({workId:'400',workRevision:3})
+
+  // 切到同来源的新单前先确认；取消后仍保留上一张单的输入。
+  state.form.document.materialArrivals[0].batches[0].date='2026-12-26'
+  expect(state.dirty).toBe(true)
+  const confirm=vi.spyOn(ProductionModal,'confirm').mockImplementation(()=>({destroy:()=>{}}))
+  const create={name:'ProductionArrivalPlans',query:{create:'1',orderId:'100',poNumber:'TEST-PO'}}
+  await route.push(create);await settle()
+  expect(confirm).toHaveBeenCalledOnce()
+  await confirm.mock.calls[0][0].onCancel();await settle()
+  expect(state.form.document.materialArrivals[0].batches[0].date).toBe('2026-12-26')
+  expect(state.currentWork.id).toBe('400')
+  await route.push(create);await settle()
+  await confirm.mock.calls[1][0].onOk();await settle()
+  expect(state.currentWork).toBeUndefined()
+  expect(state.form.document.materialArrivals).toEqual([])
+  expect(state.arrivalFocusPo).toBe('TEST-PO')
+  const orderPreviews=mock.calls.filter(call=>call[1].endsWith('/100/preview'))
+  expect(orderPreviews.at(-1)[2]).toMatchObject({revision:5,materialArrivals:[],workId:undefined})
+
+  await route.push({name:'ProductionArrivalPlans',query:{create:'1',planId:'200'}});await settle()
+  expect(state.form.id).toBe('200')
+  expect(state.form.document.materialArrivals).toEqual([])
+  expect(state.form.document.materialBasis).toBe('new-basis')
+  expect(mock.calls.find(call=>call[1].endsWith('/arrival/from-output/200/preview'))[2].materialArrivals).toEqual([])
+})
+
+test('工作台到料 PO 筛选涵盖该 PO 各批次，批量填日和手工新增不自动分配到其他 PO',async()=>{
+  const targets=[{poNumber:'TEST-PO',deliveryIndex:0},{poNumber:'TEST-PO',deliveryIndex:1},{poNumber:'OTHER-PO',deliveryIndex:0}]
+  const key='mat:spec:color:unit'
+  const existing={key,batches:[{date:'2026-12-24',supply:'customer',quantity:'2',allocations:[{target:targets[2],quantity:'2'}]}]}
+  const preview={basis:'basis',issues:[],schedules:[],rows:[{key,material:'测试面布',spec:'规格',color:'颜色',unit:'米',
+    required:'6',needs:targets.map(target=>({target,supply:'customer',quantity:'2'}))}]}
+  const state=await start(ProductionPlanMaterialArrival,{initialPo:'TEST-PO',modelValue:[existing],preview,stages:[],editable:true,loading:false,stale:false,reviewed:false})
+  state.bulkDate='2026-12-27';state.overwrite=true;state.applyBulk();await settle()
+  const batches=wrapper.emitted('update:modelValue').at(-1)[0][0].batches
+  expect(batches.find(batch=>batch.date==='2026-12-24').allocations).toEqual(existing.batches[0].allocations)
+  expect(batches.find(batch=>batch.date==='2026-12-27').allocations.map(row=>row.target)).toEqual(targets.slice(0,2))
+
+  state.editorKey='mat';await settle()
+  const editor=wrapper.findComponent(ProductionPlanArrivalBatchEditor).vm.$.setupState
+  editor.newBatch()
+  const draft=editor.drafts.at(-1)
+  editor.addLine(draft,key)
+  expect(draft.lines[0].allocations.map(row=>row.target)).toEqual(targets.slice(0,2))
+})
+
+test('自主投产按来源和生产款选择，提交自主范围且不混入同号客户订单', async () => {
+  mock.orderSource={sourceType:'SELF_ORDER',sourceOrderId:'order-1',orderNo:'SELF-ORD',companyName:'测试公司',batch:'B1',supply:'purchase',stages:[],groups:[{scopeKey:'self',poNumber:null,deliveryIndex:null,dueDate:'2026-12-30',lines:[
+    {lineKey:'a',styleId:'a',productionGroupKey:'a',styleName:'款 A',styleCode:'A',skuCode:'SKU-A',ordered:5,available:5,batchQuantity:5},
+    {lineKey:'b',styleId:'b',productionGroupKey:'b',styleName:'款 B',styleCode:'B',ordered:3,available:3,batchQuantity:3},
+  ]}]}
+  const s=await start(Plan,{outputOnly:true}); s.newPlan(); await settle()
+  s.chooseOutputSource(); await settle(); s.changeOutputSource('self'); await settle()
+  const p=picker('选择引用单据'); await toggle(p,'order-1'); await confirm(p)
+  expect(s.selfStyleOpen).toBe(true); expect(s.selfStyleOptions).toHaveLength(2)
+  s.selfStyle='a'; s.confirmSelfStyle(); await settle()
+  expect(s.form.sourceType).toBe('SELF_ORDER'); expect(s.form.document.groups[0].lines.map(x=>x.lineKey)).toEqual(['a'])
+  expect(wrapper.text()).toContain('SKU-A'); expect(wrapper.text()).not.toContain('试算本次用料')
+  const payload=s.savePayload(s.form)
+  expect(payload.groups[0]).toMatchObject({scopeKey:'self',poNumber:null,deliveryIndex:null,lines:[{lineKey:'a',committed:5,extra:0}]})
+  expect(mock.calls.find(x=>x[1]==='/production/plans/order-options/order-1')[2].params.sourceType).toBe('SELF_ORDER')
+  await s.save(); await settle()
+  expect(mock.calls.find(x=>x[1]==='/production/plans/from-self-order/order-1/output')[2].groups[0]).toMatchObject({scopeKey:'self',poNumber:null})
+  expect(s.form.sourceType).toBe('SELF_ORDER'); expect(s.form.orderId).toBe('order-1')
+  expect(s.form.document.groups[0].lines.map(x=>x.lineKey)).toEqual(['a'])
+})
+
+test('客户投产只承接所选款及其多个 PO，来源改期后草稿必须复核保存', async () => {
+  const lines=['a','b'].map(styleId=>({styleId,styleName:styleId,lineKey:styleId,available:5,ordered:5,batchQuantity:5}))
+  mock.orderSource={orderId:'order-1',orderNo:'TEST-ORD',customerName:'测试客户',supply:'customer',groups:['PO-1','PO-2'].map(poNumber=>({poNumber,dueDate:'2026-12-25',lines})),stages:[]}
+  const s=await start(Plan,{outputOnly:true});s.newPlan();await s.selectOrder({orderId:'order-1'});s.confirmOrderPos()
+  expect(s.selfStyleOptions).toHaveLength(2)
+  s.selfStyle='a';s.confirmSelfStyle()
+  expect(s.form.document.groups.map(g=>g.lines.map(l=>l.styleId))).toEqual([['a'],['a']])
+  const plan=JSON.parse(JSON.stringify(s.form))
+  plan.id='123';plan.sourceGroups=mock.orderSource.groups.map(g=>({...g,dueDate:'2026-12-26'}))
+  s.applyPlan(plan)
+  expect(s.savePayload(s.form).groups[0].dueDate).toBe('2026-12-26')
+  expect(s.dirty).toBe(true)
+})
+
+test('同一客户款的不同生产方式分别选用', async () => {
+  const groups=['combined','separate'].map(productionMode=>({poNumber:productionMode,lines:[{styleId:'9',lineKey:'1',productionMode,available:5}]}))
+  mock.orderSource={orderId:'order-1',groups,stages:[]}
+  const s=await start(Plan,{outputOnly:true});s.newPlan();await s.selectOrder({orderId:'order-1'});s.confirmOrderPos()
+  expect(s.selfStyleOptions.map(item=>item.value)).toEqual(['9:combined','9:separate'])
+  s.selfStyle='9:combined';s.confirmSelfStyle()
+  expect(s.form.document.groups.map(g=>g.poNumber)).toEqual(['combined'])
 })
 
 test('选择订单默认选中全部 PO，可仅带入所选 PO 的所有批次', async () => {

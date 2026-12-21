@@ -122,6 +122,7 @@ declare module 'vue' {
     ProductionPlanCapacityDialog: typeof import('./../components/ProductionPlanCapacityDialog.vue')['default']
     ProductionPlanMaterialArrival: typeof import('./../components/ProductionPlanMaterialArrival.vue')['default']
     ProductionScheduleEditor: typeof import('./../components/ProductionScheduleEditor.vue')['default']
+    ProductionTaskPanel: typeof import('./../components/ProductionTaskPanel.vue')['default']
     ReferenceSelectField: typeof import('./../components/ReferenceSelectField.vue')['default']
     RequirementEntryDrawer: typeof import('./../components/RequirementEntryDrawer.vue')['default']
     RequirementFiles: typeof import('./../components/RequirementFiles.vue')['default']
@@ -158,5 +159,6 @@ declare module 'vue' {
     TagSelect: typeof import('./../components/TagSelect.vue')['default']
     TopBar: typeof import('./../components/TopBar.vue')['default']
     UnitSelect: typeof import('./../components/UnitSelect.vue')['default']
+    WorkbenchDemand: typeof import('./../components/WorkbenchDemand.vue')['default']
   }
 }

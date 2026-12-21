@@ -1,4 +1,11 @@
 /*
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 文件用途：为织云 ERP 的客户订单接口提供服务端 HTTP 接口。
  * 文件版本：1.0.3
  * 功能目的：为织云 ERP 的客户订单接口提供服务端 HTTP 接口。
@@ -114,7 +121,7 @@ public class CustomerOrderController {
         var allowedCategories = new HashSet<String>();
         categoryRows.stream().filter(row -> Boolean.TRUE.equals(row.get("selectable"))).forEach(row -> allowedCategories.add(Objects.toString(row.get("id"),"")));
         return R.ok(Map.of("customers",styles.customerOptions().getData(), "specs",styles.specOptions().getData(),
-            "styles",boms.styles().getData().stream().filter(s -> "0".equals(s.get("status")) && (scheme.isEmpty() && !Boolean.TRUE.equals(styleCategories.get("invalid")) || allowedCategories.contains(Objects.toString(s.get("categoryId"),"")))).toList(),
+            "styles",boms.styles().getData().stream().filter(s -> !Boolean.TRUE.equals(s.get("setOnly")) && "0".equals(s.get("status")) && (scheme.isEmpty() && !Boolean.TRUE.equals(styleCategories.get("invalid")) || allowedCategories.contains(Objects.toString(s.get("categoryId"),"")))).toList(),
             "categories",styleCategories,
             "companies",jdbc.queryForList("SELECT company_id::text AS value,company_name AS label FROM sys_company WHERE status='0' AND del_flag='0' ORDER BY is_default DESC,company_name"),
             "salesPeople",peopleWithDuty("SALES"), "followers",peopleWithDuty("FOLLOWER"),
@@ -669,22 +676,24 @@ public class CustomerOrderController {
                 if (!combinations.add(List.of(line.styleId().toString(),Objects.toString(line.colorId(),""),Objects.toString(line.sizeId(),""),Objects.toString(line.setSpecId(),""))))
                     throw new ServiceException("PO "+no+" 存在重复款式规格，请合并数量");
                 // 锁住款式关联直至订单提交，保证新增明细品牌快照一致。
-                var sources = jdbc.queryForList("SELECT s.internal_code,s.style_name,s.production_mode,s.status,s.brand_id FROM rd_style s WHERE s.style_id=? FOR SHARE",line.styleId());
+                var sources = jdbc.queryForList("SELECT s.internal_code,s.style_name,s.production_mode,s.status,s.brand_id,s.set_only FROM rd_style s WHERE s.style_id=? FOR SHARE",line.styleId());
                 if (sources.isEmpty()) throw new ServiceException("PO "+no+" 的款式已删除，请重新选择");
                 var source = sources.getFirst();
                 if (!"0".equals(source.get("status"))) throw new ServiceException("PO "+no+" 选用了停用款式");
-                if ("single".equals(source.get("production_mode")) && Boolean.TRUE.equals(jdbc.queryForObject("""
-                    SELECT EXISTS(SELECT 1 FROM rd_style_member m JOIN rd_style parent ON parent.style_id=m.style_id
-                      WHERE m.child_id=? AND parent.production_mode='combined' AND parent.status='0')
-                    """,Boolean.class,line.styleId())))
-                    throw new ServiceException("PO "+no+" 的合并生产子款须通过套装下单："+source.get("internal_code"));
+                var old = savedLines.getOrDefault(OrderLineKey.from(line.key(),line.styleId()),Map.of());
+                // 只限制独立新增。历史行允许继续维护，但不能借旧行标识换成受限的新规格。
+                if (Boolean.TRUE.equals(source.get("set_only")) && (old.isEmpty()
+                    || !Objects.equals(Objects.toString(old.get("colorId"),""),Objects.toString(line.colorId(),""))
+                    || !Objects.equals(Objects.toString(old.get("sizeId"),""),Objects.toString(line.sizeId(),""))
+                    || line.setSpecId()!=null)) {
+                    throw new ServiceException("PO "+no+" 的款式仅限套装使用："+source.get("internal_code"));
+                }
                 var snapshot = JsonUtils.parseMap(JsonUtils.toJsonString(line));
                 if (line.unitPrice()!=null && (line.unitPrice().signum()<0 || line.unitPrice().scale()>2 || line.unitPrice().compareTo(new BigDecimal("99999999.99"))>0))
                     throw new ServiceException("PO "+no+" 的加工单价须为 0 至 99999999.99，最多两位小数");
                 // 数量已校验为正整数、单价最多两位小数，因此乘积可精确落到分；按行固化两位金额供总额汇总。
                 // Integer quantity and a two-decimal price make this product exact to cents; persist the row amount at that scale.
                 snapshot.put("processingAmount",line.unitPrice()==null ? null : line.unitPrice().multiply(BigDecimal.valueOf(line.quantity())).setScale(2));
-                var old = savedLines.getOrDefault(OrderLineKey.from(line.key(),line.styleId()),Map.of());
                 // 新明细品牌由款式决定；同一 PO 的原行（含唯一对应的改名）保留品牌快照。
                 if (!old.isEmpty() && !old.containsKey("brandId")) {
                     // 品牌接入之前的历史明细保持原始状态，不能把展示参考写成历史快照。

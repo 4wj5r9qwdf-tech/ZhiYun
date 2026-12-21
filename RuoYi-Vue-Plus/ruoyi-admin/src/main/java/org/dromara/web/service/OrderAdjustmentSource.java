@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.0.1
+ * 文件版本：1.1.0
  * 文件用途：按客户 PO、交付批次及自主订单规格适配公共订单调整。
  * 功能目的：只在审核生效时更新原单的有效数量、交期及其派生合计。
  * 设计思路：同单同版本引用快照中的位置及规格键，保留原有规格、配套、货权和单价。
@@ -18,6 +18,13 @@
  * 测试状态：分批 PO 默认交期和数量范围待复测。
  * 测试范围与记录位置：OrderApprovedScheduleTest、OrderAdjustmentContractTest。
  * 修改标记：ZY-ERP-20261221-调整单实时撤权，区分实际原单权限和已鉴权流程回调。
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-21
+ * 修改标记：ZY-ERP-20261221-统一投产第二批，登记两种来源对应的投产外键列。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（自动化验证见任务记录）
+ * 测试状态：待复测，见 OrderAdjustmentContractTest、MaterialDemandPlanControllerTest。
  */
 package org.dromara.web.service;
 
@@ -47,15 +54,18 @@ public class OrderAdjustmentSource {
     private final JdbcTemplate jdbc;
 
     public enum Type {
-        CUSTOMER_ORDER("biz_customer_order", "customer_order_unapprove", "order:customer-order"),
-        SELF_ORDER("biz_self_order", "self_order_unapprove", "order:self-order");
+        CUSTOMER_ORDER("biz_customer_order", "order_id", "customer_order_unapprove", "order:customer-order"),
+        SELF_ORDER("biz_self_order", "self_order_id", "self_order_unapprove", "order:self-order");
 
         final String table;
+        // 仅由固定枚举提供 SQL 列名，按真实外键区分两张订单表中可重复的主键。
+        final String productionOrderColumn;
         final String reversalType;
         final String permission;
 
-        Type(String table, String reversalType, String permission) {
+        Type(String table, String productionOrderColumn, String reversalType, String permission) {
             this.table = table;
+            this.productionOrderColumn = productionOrderColumn;
             this.reversalType = reversalType;
             this.permission = permission;
         }

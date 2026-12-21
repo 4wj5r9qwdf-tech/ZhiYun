@@ -1,6 +1,6 @@
 /*
  * 文件用途：验证独立排期保存时保留投产需求的 BOM 依据
- * 文件版本：1.0.0
+ * 文件版本：1.1.0
  * 功能目的：排期待核对时，投产范围未变仍能追溯原 BOM，范围变化后必须重算。
  * 设计思路：通过真实 BOM、投产、到料、排期与外协保存，在隔离 PostgreSQL 核对依据和用量。
  * 实现方法：发布两个不同用量版本，执行控制器保存并回读数据库快照。
@@ -9,13 +9,13 @@
  * 初始开发人员：待确认
  * 初始开发时间：2026-12-19
  * 当前责任人：待确认
- * 最近修改人员：待确认
- * 最近修改时间：2026-12-19
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
  * AI辅助工具：Codex
- * 修改标记：ZY-ERP-20261219-投产算料依据，验证排期后原用料依据可回读。
- * 最近测试时间：2026-12-19
- * 测试人员：待确认
- * 测试状态：隔离 PostgreSQL 定向回归通过。
+ * 修改标记：ZY-ERP-20261221-自主投产分项与预排影响，隔离库验证保存及回读。
+ * 最近测试时间：待复测
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：新增自主投产路径待组合复测。
  * 测试范围与记录位置：本类；Docs/项目记录/2026-12-19-投产算料依据.md。
  */
 package org.dromara.web.controller;
@@ -50,6 +50,91 @@ import static org.mockito.Mockito.*;
 class ProductionScheduleBomBasisTest {
     private static final String LINE = "1a048669-be3c-4331-bc7a-67a6102d2119";
     private static final String DUE = "2027-01-05";
+
+    @Test
+    void selfOutputSavesOwnArrivalScheduleAndOutsourcingAndPreviewsChangesWithoutWrites() {
+        inRollbackTransaction(f -> {
+            f.publish(1,1);
+            long actor=f.jdbc.queryForObject("SELECT created_by FROM biz_customer_order WHERE id=?",Long.class,f.order);
+            String spec="single:8:9";
+            String lineKey=f.style+":"+spec;
+            // 刻意使用与客户订单相同的数字主键，验证三个分项按自主外键一路保存和回读。
+            var orderDocument=Map.of("companyName","【测试】自主公司","batch","【测试】自主批次","lines",List.of(
+                Map.of("styleId",Long.toString(f.style),"specKey",spec,"quantity",20,"productionMode","single")));
+            f.jdbc.update("""
+                INSERT INTO biz_self_order(id,order_no,company_id,target_date,document,created_by,status)
+                SELECT ?,'QA-SCHEDULE-SELF',company_id,?::date,?::jsonb,?,'approved'
+                FROM sys_company WHERE status='0' AND del_flag='0' LIMIT 1
+                """,f.order,DUE,JsonUtils.toJsonString(orderDocument),actor);
+            var quantity=new ProductionPlanController.Quantity(lineKey,10,0);
+            var group=new ProductionPlanController.OutputGroup(null,null,DUE,List.of(quantity),"self");
+            var outputInput=new ProductionPlanController.OutputInput(null,List.of(group),"quantity",null,null);
+            long output=Long.parseLong(f.production.createSelfOutput(f.order,outputInput).getData().get("id").toString());
+            f.production.confirmOutput(output,new ProductionPlanController.Action(1,null));
+            var stages=JsonUtils.parseArray(f.field(output,"stages"),ProductionPlanController.Stage.class);
+            String first=stages.getFirst().key();
+            var noBatches=selfWork(2,null,stages,null,null,List.of(),null,null);
+            var materials=f.production.previewOutputArrival(output,null,noBatches).getData();
+            var material=materials.rows().getFirst();
+            assertEquals("purchase",material.needs().getFirst().supply());
+            var late=LocalDate.of(2027,1,4);
+            var allocation=new ProductionPlanMaterialService.Allocation(new ProductionPlanController.SourceKey(null,null),BigDecimal.TEN);
+            var batch=new ProductionPlanMaterialService.Batch(late,"purchase",BigDecimal.TEN,List.of(allocation),null);
+            var arrangements=List.of(new ProductionPlanMaterialService.Arrangement(material.key(),first,List.of(batch)));
+            var arrivalRequest=selfWork(2,null,stages,null,null,arrangements,materials.basis(),null);
+            long arrival=workId(f.production.createWork("arrival",output,new ProductionPlanController.WorkSave(null,arrivalRequest,null)).getData());
+            var schedule=selfWork(3,quantity,stages,late.minusDays(1),late.plusDays(1),null,null,null);
+            var scheduleRequest=new ProductionPlanController.WorkSave(null,schedule,null);
+            var preview=f.production.previewNewSchedule(output,scheduleRequest).getData();
+            var impact=(ProductionScheduleImpact.GroupImpact)((List<?>)preview.get("groups")).getFirst();
+            assertEquals("self",impact.scopeKey());
+            assertEquals(late,impact.afterReady());
+            assertTrue(impact.risks().stream().anyMatch(value->value.contains("晚于开工")));
+            assertTrue(JsonUtils.toJsonString(preview).contains("\"afterReady\":\"2027-01-04\""));
+            assertEquals(0L,f.jdbc.queryForObject("SELECT count(*) FROM biz_production_work WHERE plan_id=? AND kind='schedule'",Long.class,output));
+            long scheduleId=workId(f.production.createWork("schedule",output,scheduleRequest).getData());
+
+            var assigned=new ProductionPlanController.Outsourcing("stage",first,null,lineKey,4,late.minusDays(2),late.plusDays(1));
+            var outsource=selfWork(4,quantity,stages,null,null,null,null,List.of(assigned));
+            long outsourceId=workId(f.production.createWork("outsourcing",output,
+                new ProductionPlanController.WorkSave(null,outsource,"【测试】外协厂家")).getData());
+            f.jdbc.update("UPDATE biz_self_order SET target_date=?,document=jsonb_set(document,'{lines,0,quantity}','6') WHERE id=?",late,f.order);
+            var revision=selfWork(5,quantity,stages,late,late.plusDays(2),null,null,null);
+            var changed=f.production.previewSavedSchedule(scheduleId,new ProductionPlanController.WorkSave(1,revision,null)).getData();
+            var comparison=(ProductionScheduleImpact.GroupImpact)((List<?>)changed.get("groups")).getFirst();
+            assertEquals(late,comparison.dueDate());
+            assertEquals(late.minusDays(1),comparison.stages().getFirst().beforeStart());
+            assertEquals(late,comparison.stages().getFirst().afterStart());
+            assertEquals("【测试】外协厂家",comparison.outsourcing().getFirst().vendor());
+            assertEquals(late.plusDays(1),comparison.outsourcing().getFirst().returnDate());
+            // 原单减量改期后只改排期，复读确认投产日期和原承接量不被重写。
+            f.production.updateWork("schedule",scheduleId,new ProductionPlanController.WorkSave(1,revision,null));
+            assertEquals(DUE,f.field(output,"groups.0.dueDate"));
+            assertEquals("10",f.field(output,"groups.0.lines.0.committed"));
+            assertEquals(2,f.jdbc.queryForObject("SELECT revision FROM biz_production_work WHERE id=?",Integer.class,scheduleId));
+            assertEquals(6,f.jdbc.queryForObject("SELECT revision FROM biz_production_plan WHERE id=?",Integer.class,output));
+            assertEquals(3L,f.jdbc.queryForObject("""
+                SELECT count(*) FROM biz_production_work WHERE plan_id=? AND self_order_id=? AND order_id IS NULL
+                """,Long.class,output,f.order));
+            assertEquals(arrival,workId(f.production.workDetail("arrival",arrival).getData()));
+            assertEquals(scheduleId,workId(f.production.workDetail("schedule",scheduleId).getData()));
+            assertEquals(outsourceId,workId(f.production.workDetail("outsourcing",outsourceId).getData()));
+            assertNotNull(f.field(output,"outputConfirmedAt"));
+        });
+    }
+
+    private static ProductionPlanController.OrderInput selfWork(Integer revision,ProductionPlanController.Quantity quantity,
+            List<ProductionPlanController.Stage> stages,LocalDate start,LocalDate shipping,
+            List<ProductionPlanMaterialService.Arrangement> arrivals,String basis,List<ProductionPlanController.Outsourcing> outsourcing) {
+        var dates=start==null?List.<ProductionPlanController.StageDates>of()
+            :List.of(new ProductionPlanController.StageDates(stages.getFirst().key(),start,start));
+        var groups=quantity==null?null:List.of(new ProductionPlanController.GroupInput(null,null,DUE,List.of(quantity),dates,shipping,outsourcing));
+        return new ProductionPlanController.OrderInput(revision,groups,stages,"split",null,List.of(),null,"",arrivals,basis,"quantity",null);
+    }
+
+    private static long workId(Map<String,Object> document) {
+        return Long.parseLong(((Map<?,?>)document.get("workRecord")).get("id").toString());
+    }
 
     @Test
     void scheduleKeepsSavedBomUntilOutputQuantityChangesOrArrivalIsRecalculated() {

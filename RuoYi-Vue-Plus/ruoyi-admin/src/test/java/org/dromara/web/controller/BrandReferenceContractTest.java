@@ -1,4 +1,11 @@
 /*
+ * 修改标记：ZY-ERP-20261221-统一投产，隔离客户与自主订单来源
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试状态：本地回归范围和结果见生产计划任务记录
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
  * 文件版本：1.0.0
  * 文件用途：回归品牌编码、停用、档案关联和订单历史快照
  * 功能目的：回归品牌编码、停用、档案关联和订单历史快照。
@@ -393,7 +400,12 @@ class BrandReferenceContractTest {
                 assertEquals(firstName, orderLine(reopened).get("brandName"));
 
                 int revision = ((Number) reopened.get("revision")).intValue();
+                // 仅限套装时拒绝新独立单，原单原规格仍可维护。
+                jdbc.update("UPDATE rd_style SET set_only=true WHERE style_id=?",style);
+                assertThrows(ServiceException.class, () -> orders.save(orderInput(null, null, "QA-ONLY-"+suffix,
+                    customer, company, sales, line(UUID.randomUUID(),style,null))));
                 orders.save(orderInput(id, revision, orderNo, customer, company, sales, line(key, style, manual)));
+                jdbc.update("UPDATE rd_style SET set_only=false WHERE style_id=?",style);
                 // 客户端不能改选品牌；款式换牌、品牌改名后旧行仍显示原快照。
                 jdbc.update("UPDATE rd_style SET brand_id=? WHERE style_id=?",Long.parseLong(manual),style);
                 brands.update(Long.parseLong(first), new BrandController.Input("Q" + suffix + "A", firstName + "改名", "", "", null, "0", ""));

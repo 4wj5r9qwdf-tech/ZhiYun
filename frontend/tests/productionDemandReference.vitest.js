@@ -1,4 +1,11 @@
 /*
+ * 修改标记：ZY-ERP-20261221-自主投产物料需求，覆盖自主投产深链、试算、保存和未审核拦截。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 测试人员：待确认（Codex 自动化验证）
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+ * 最近测试时间：2026-12-21
+ * 测试状态：productionDemandReference.vitest.js 定向回归通过。
  * 文件版本：1.0.0
  * 文件用途：验证投产调度中的物料需求引用接口处理。
  * 功能目的：检查读取、选用、解除关联及失败时保留原状态。
@@ -82,16 +89,89 @@ test('读取业务错误提供重试状态；无编辑权限或已取消时不�
   perms.set=new Set(['*']);await wrapper.setProps({cancelled:true});expect(state.editable).toBe(false)
 })
 
-async function mountDemandEditor() {
+async function mountDemandEditor(query) {
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',name:'test',component:{template:'<div />'}},
+    {path:'/demand',name:'MaterialDemandPlanManage',component:{template:'<div />'}},
     {path:'/orders',name:'CustomerOrderManage',component:{template:'<div />'}},
+    {path:'/self-orders',name:'SelfOrderManage',component:{template:'<div />'}},
     {path:'/output-plans',name:'OutputPlanManage',component:{template:'<div />'}},
     {path:'/style-boms',name:'StyleBomManage',component:{template:'<div />'}}]})
-  await router.push('/');await router.isReady()
+  await router.push(query ? {name:'MaterialDemandPlanManage',query} : '/');await router.isReady()
   wrapper=mount(MaterialDemandPlanManage,{global:{plugins:[router],directives:{'business-form-keyboard':{}}}})
   await settle()
   return wrapper.vm.$.setupState
 }
+
+test('工作台按订单新增走精确候选和算料预览，打开页面时不自动生成单据',async()=>{
+  const orderId='9223372036854775001'
+  const items=['TEST-PO','OTHER-PO'].map((poNumber,index)=>({itemId:String(index+1),poNumber,originalRaw:'10',plannedRaw:'10'}))
+  mock.get.mockImplementation(async url=>{
+    if(url.endsWith('/eligible-orders')) return {code:200,data:[{orderId,orderNo:'TEST-ORDER'}]}
+    if(url.includes('/source-preview/')) return {code:200,data:{calculated:true,items,
+      summary:items.map(item=>({key:item.itemId,materialCode:`TEST-${item.itemId}`,sources:[item]}))}}
+    return {code:200,data:{rows:[],total:0}}
+  })
+  const state=await mountDemandEditor({create:'1',orderId,poNumber:'TEST-PO'})
+  expect(mock.get).toHaveBeenCalledWith('/order/material-demand-plans/eligible-orders',expect.objectContaining({params:{includeExisting:true,orderId}}))
+  expect(mock.get).toHaveBeenCalledWith(`/order/material-demand-plans/source-preview/${orderId}`,expect.anything())
+  expect(state.creating).toBe(true)
+  expect(state.reference.id).toBe(orderId)
+  expect(state.detailDocument.items).toHaveLength(2)
+  const demand=wrapper.findComponent(MaterialDemandWorkspace).vm.$.setupState
+  expect(demand.po).toBe('TEST-PO')
+  expect(demand.groups.map(group=>group.materialCode)).toEqual(['TEST-1'])
+  expect(mock.post).not.toHaveBeenCalled()
+})
+
+test('工作台自主投产通过统一投产详情预览和保存，返回同一需求单',async()=>{
+  const outputId='9223372036854775011', sourceOrderId='9223372036854775003'
+  const item={itemId:'preview-1',lineNo:1,poNumber:'',originalRaw:'24',plannedRaw:'24',inventoryUnitName:'米'}
+  const preview={calculated:true,calculationBasis:'self-basis',items:[item],summary:[{key:'g',materialCode:'QA',sources:[item]}]}
+  const output={id:outputId,sourceType:'SELF_ORDER',sourceOrderId,orderNo:'QA-SELF',companyName:'测试公司',
+    status:'draft',outputConfirmedAt:'2026-12-21T10:00:00Z',outputNo:'TP-1',productionTotal:12,targetDate:'2026-12-22'}
+  const saved={id:'901',sourceType:'SELF_ORDER',sourceOrderId,selfOrderId:sourceOrderId,sourceOrderNo:'QA-SELF',
+    outputPlanId:outputId,status:'draft',calculationStatus:'ready',document:{companyName:'测试公司',targetDate:'2026-12-22'},
+    items:[item],summary:preview.summary}
+  mock.get.mockImplementation(async url=>{
+    if(url===`/production/plans/${outputId}/output`) return {code:200,data:output}
+    if(url.endsWith(`/self-output/${outputId}/preview`)) return {code:200,data:preview}
+    return {code:200,data:{rows:[],total:0}}
+  })
+  mock.post.mockResolvedValue({code:200,data:saved})
+
+  const state=await mountDemandEditor({openOutput:outputId,sourceOrderId})
+  expect(state.reference.sourceOrderId).toBe(sourceOrderId)
+  expect(state.detailDocument.items).toHaveLength(1)
+  expect(wrapper.findComponent(MaterialDemandWorkspace).props('selfDemand')).toBe(true)
+  expect(mock.post).not.toHaveBeenCalled()
+  await state.saveDraft();await settle()
+  expect(mock.post).toHaveBeenCalledTimes(1)
+  expect(mock.post).toHaveBeenCalledWith(`/order/material-demand-plans/self-output/${outputId}/prepared`,
+    expect.objectContaining({calculationBasis:'self-basis'}),expect.anything())
+  expect(state.form.id).toBe('901')
+  expect(wrapper.find('a[href*="self-orders"]').attributes('href')).toContain(sourceOrderId)
+})
+
+test('未审核的自主投产提示先审核，禁用需求保存且不写客户需求',async()=>{
+  mock.get.mockImplementation(async url=>url.endsWith('/preview')
+    ?{code:200,data:{calculationMessage:'请先审核投产计划，再按该计划算料'}}
+    :{code:200,data:{rows:[],total:0}})
+  const state=await mountDemandEditor()
+  state.startCreate('outputPlan',{id:'11',sourceType:'SELF_ORDER',sourceOrderId:'100',orderNo:'QA-SELF'});await settle()
+  expect(wrapper.text()).toContain('请先审核投产计划')
+  expect(state.cannotSaveMissingBom).toBe(true)
+  await state.saveDraft()
+  expect(mock.post).not.toHaveBeenCalled()
+})
+
+test('只有需求查看权限时工作台新增不查询来源，也不写入单据',async()=>{
+  mock.get.mockResolvedValue({code:200,data:{rows:[],total:0}})
+  perms.set=new Set(['order:material-demand-plan:list'])
+  const state=await mountDemandEditor({create:'1',orderId:'100'})
+  expect(state.creating).toBe(false)
+  expect(mock.get.mock.calls.some(([url])=>url.includes('/eligible-orders') || url.includes('/source-preview/'))).toBe(false)
+  expect(mock.post).not.toHaveBeenCalled()
+})
 
 test('新增和编辑的引用单据位于明细滚动区之外',async()=>{
   const item={itemId:'1',lineNo:1,originalRaw:'10',plannedRaw:'10',inventoryUnitName:'个'}

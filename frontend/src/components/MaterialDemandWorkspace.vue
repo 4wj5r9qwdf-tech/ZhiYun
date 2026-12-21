@@ -1,4 +1,12 @@
 <!--
+修改标记：ZY-ERP-20261221-自主投产物料需求，自主需求展示投产规格与物料来源。
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+测试人员：待确认（Codex 自动化验证）
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261207-生产计划.md
+最近测试时间：2026-12-21
+测试状态：productionDemandReference.vitest.js 定向回归通过。
+修改标记：ZY-ERP-20261221-工作台预选 PO 查看需求明细
 文件版本：1.0.0
 文件用途：物料需求计划的新编制工作区。
 功能目的：以物料规格颜色核对基础用量、填写计划准备总量，并按 PO 查看来源。
@@ -38,9 +46,10 @@ import { calculatePoPreparation, convertManualTotal, distributeDemandTotal } fro
 import { isComposingKey } from '../utils/keyboard'
 import { fitTableColumns } from '../utils/tableColumnLayout'
 
-const props=defineProps<{document:any;editable:boolean;busy:boolean;canConfigure:boolean;fullPrecision:boolean;manualUnits?:Record<string,string>}>()
+const props=defineProps<{document:any;editable:boolean;busy:boolean;canConfigure:boolean;fullPrecision:boolean;manualUnits?:Record<string,string>;initialPo?:string;selfDemand?:boolean}>()
 const emit=defineEmits<{configure:[keys:string[]];manualPending:[pending:boolean];change:[updates:Map<string,string|null>,reason:string];manualUnit:[key:string,unitId:string];openCalculation:[id:string]}>()
-const keyword=ref(''),po=ref<string>(),supply=ref<string>(),selected=ref<string[]>([])
+const keyword=ref(''),po=ref(props.initialPo),supply=ref<string>(),selected=ref<string[]>([])
+watch(()=>props.initialPo, value=>{po.value=value})
 type ManualDraft={mode:'fixed'|'purchase';value:string;dirty:boolean;error?:string}
 const manualDrafts=ref<Record<string,ManualDraft>>({}),selectedPurchase=ref<Record<string,string>>({})
 const manualTotalGroups=ref<Set<string>>(new Set())
@@ -61,7 +70,7 @@ const allGroups=computed(()=>(props.document?.summary||[]).map((group:any)=>{
   return {...group,sources,originalQuantity,plannedQuantity,pos,unitPlaces:sources[0]?.unitPlaces,
     currentRounding:group.backupRounding && plannedQuantity===sumDecimal([group.backupRounding.roundedQuantity])?group.backupRounding:undefined}
 }))
-const poOptions=computed(()=>[...new Set<string>((props.document?.items||[]).map((item:any)=>String(item.poNumber||'')).filter(Boolean))].map(value=>({value,label:value})))
+const poOptions=computed(()=>[...new Set<string>([props.initialPo,...(props.document?.items||[]).map((item:any)=>String(item.poNumber||''))].filter(Boolean))].map(value=>({value,label:value})))
 const supplyOptions=computed(()=>[...new Set<string>((props.document?.items||[]).map((item:any)=>String(item.supplyMode||'')).filter(Boolean))].map(value=>({value,label:labels[value]||value})))
 const groups=computed(()=>{
   const text=keyword.value.trim().toLowerCase()
@@ -300,7 +309,7 @@ const allocationTotal=computed(()=>sumDecimal(Object.values(drafts.value)))
 function openAllocation(group:any){
   if(manualDrafts.value[group.key]?.dirty){message.warning('请先完成或修正该物料的计划准备总量');return}
   allocateKey.value=group.key;drafts.value=Object.fromEntries(group.pos.map((entry:any)=>[entry.number,entry.planned]));target.value=group.plannedQuantity
-  detailPo.value=undefined;poPreparation.value=undefined;poPreparationNotes.value=[];allocateOpen.value=true
+  detailPo.value=po.value;poPreparation.value=undefined;poPreparationNotes.value=[];allocateOpen.value=true
 }
 function openPoPreparation(number:string){poPreparation.value=number;poPreparationMode.value='rate';poPreparationValue.value=undefined}
 function applyPoPreparation(entry:any){
@@ -346,7 +355,7 @@ function applyAllocation(){
   <div ref="workspaceRoot" class="demand-workspace">
     <div class="demand-controls">
       <a-input v-model:value="keyword" allow-clear placeholder="搜索物料、规格或颜色" aria-label="搜索物料" class="demand-search" />
-      <a-select v-model:value="po" allow-clear placeholder="全部 PO" aria-label="客户 PO" :options="poOptions" class="demand-filter" />
+      <a-select v-if="!selfDemand" v-model:value="po" allow-clear placeholder="全部 PO" aria-label="客户 PO" :options="poOptions" class="demand-filter" />
       <a-select v-model:value="supply" allow-clear placeholder="全部供料方式" aria-label="供料方式" :options="supplyOptions" class="demand-filter" />
       <span v-if="po" class="demand-note">筛选仅定位物料，数量仍为整单合计</span>
       <div class="demand-control-actions">
@@ -392,13 +401,14 @@ function applyAllocation(){
           <small v-if="settingLabel(record)" class="demand-sub">{{ settingLabel(record) }}</small><small v-if="record.currentRounding" class="demand-sub">{{ record.currentRounding.purchaseQuantity }} {{ record.currentRounding.unitName }} · 当前整包装</small>
         </template>
         <!-- 一个入口同时查看 PO 来源和按需调整分配，避免表格重复展示同一操作。 -->
-        <a-space v-else-if="column.key==='action'" :size="6"><a-button v-if="editable" size="small" :disabled="busy || !canConfigure" @click="emit('configure',[record.key])">设置加备</a-button><a-button size="small" @click="openAllocation(record)">PO 明细</a-button></a-space>
+        <a-space v-else-if="column.key==='action'" :size="6"><a-button v-if="editable" size="small" :disabled="busy || !canConfigure" @click="emit('configure',[record.key])">设置加备</a-button><a-button size="small" @click="openAllocation(record)">{{ selfDemand?'投产规格明细':'PO 明细' }}</a-button></a-space>
       </template>
     </a-table>
     <a-empty v-else description="当前条件下没有物料需求" />
-  <a-modal v-model:open="allocateOpen" :title="editable?'PO 需求明细与分配':'PO 需求明细'" :width="960" :body-style="{maxHeight:'70vh',overflowY:'auto'}" :ok-text="editable?'应用分配':'关闭'" cancel-text="取消" @ok="editable?applyAllocation():allocateOpen=false">
+  <a-modal v-model:open="allocateOpen" :title="selfDemand?'投产规格需求明细':editable?'PO 需求明细与分配':'PO 需求明细'" :width="960" :body-style="{maxHeight:'70vh',overflowY:'auto'}" :ok-text="editable && !selfDemand?'应用分配':'关闭'" cancel-text="取消" @ok="editable && !selfDemand?applyAllocation():allocateOpen=false">
       <template v-if="current">
         <p class="allocation-material"><strong>{{ materialLabel(current) }}</strong> <span>{{ [current.materialSpec,current.materialColorName,current.inventoryUnitName].filter(Boolean).join(' / ') }}</span></p>
+        <template v-if="!selfDemand">
         <p class="demand-note">调整各 PO 后合计必须等于整单目标；修改整单目标时，可按当前比例分配后再手工调整。</p>
         <div v-if="editable" class="allocation-target"><span>整单目标</span><a-input-number v-model:value="target" :min="0" string-mode aria-label="整单目标数量" /><span>{{ current.inventoryUnitName }}</span><a-button :disabled="target==null" @click="distributeTarget">按当前比例分配</a-button></div>
         <div class="allocation-head"><span>客户 PO</span><span>基础用量</span><span>计划需用</span></div>
@@ -409,17 +419,18 @@ function applyAllocation(){
           </a-popover>
         </span></div>
         <div class="allocation-sum">PO 合计 <strong>{{ fmt(allocationTotal,current.unitPlaces) }} {{ current.inventoryUnitName }}</strong></div>
+        </template>
         <!-- 同一弹窗直接展示全部 PO 色码来源，无需逐层展开；筛选只影响当前查看范围。 -->
-        <div class="detail-heading"><strong>订单色码来源</strong><a-select v-model:value="detailPo" allow-clear placeholder="全部 PO" aria-label="筛选明细 PO" :options="current.pos.map((entry:any)=>({value:entry.number,label:entry.number}))" style="width:155px" /></div>
+        <div class="detail-heading"><strong>{{ selfDemand?'投产规格':'订单色码来源' }}</strong><a-select v-if="!selfDemand" v-model:value="detailPo" allow-clear placeholder="全部 PO" aria-label="筛选明细 PO" :options="current.pos.map((entry:any)=>({value:entry.number,label:entry.number}))" style="width:155px" /></div>
         <a-table class="allocation-details" size="small" :pagination="{pageSize:10,showSizeChanger:false,showTotal:(total:number)=>`共 ${total} 条`}" row-key="itemId" :data-source="current.sources.filter((line:any)=>!detailPo || String(line.poNumber||'未命名 PO')===detailPo)" :scroll="{x:720,y:260}">
-          <a-table-column title="客户 PO" data-index="poNumber" key="po" />
+          <a-table-column v-if="!selfDemand" title="客户 PO" data-index="poNumber" key="po" />
           <a-table-column title="款号 / 子款" key="style"><template #default="{record:line}">{{ [line.sourceStyleCode,line.childStyleCode].filter(Boolean).join(' / ') || '—' }}<small v-if="line.deliveryIndex!=null" class="demand-sub">第 {{ Number(line.deliveryIndex)+1 }} 批</small></template></a-table-column>
           <a-table-column title="成衣色码" key="spec"><template #default="{record:line}">{{ [line.colorName,line.sizeName].filter(Boolean).join(' / ') || '—' }}</template></a-table-column>
           <a-table-column title="基础用量" key="original"><template #default="{record:line}">{{ fmt(line.originalQuantity,line.unitPlaces) }} {{ line.inventoryUnitName }}</template></a-table-column>
           <a-table-column title="当前计划需用" key="planned"><template #default="{record:line}">{{ fmt(line.plannedQuantity,line.unitPlaces) }} {{ line.inventoryUnitName }}</template></a-table-column>
           <a-table-column title="操作" key="action"><template #default="{record:line}"><a-button size="small" @click="emit('openCalculation',String(line.itemId))">查看计算</a-button></template></a-table-column>
         </a-table>
-        <p v-if="editable" class="demand-note">调整分配后，色码来源中的计划数量将在点击“应用分配”后更新。</p>
+        <p v-if="editable && !selfDemand" class="demand-note">调整分配后，色码来源中的计划数量将在点击“应用分配”后更新。</p>
       </template>
     </a-modal>
   </div>
