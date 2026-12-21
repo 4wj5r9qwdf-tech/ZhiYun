@@ -25,6 +25,23 @@
  * 测试人员：待确认
  * 测试状态：隔离 PostgreSQL 定向回归，见 Surefire 报告。
  * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest，Maven Surefire 报告。
+ * 修改标记：ZY-ERP-20261221-调整单联动，核对交期、授权与逐单隔离。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：Codex
+ */
+/*
+ * 文件版本：1.1.0
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，仅通过计划服务重算符合条件的空白物料草稿。
+ * 最近测试时间：待复测
+ * 测试人员：JY
+ * 测试状态：待隔离回归。
+ * 测试范围与记录位置：OrderAdjustmentContractTest。
+ * 修改标记：公共订单调整，物料需求审核、退回及取消后执行待办核对。
  */
 package org.dromara.web.service;
 
@@ -35,6 +52,7 @@ import org.dromara.common.json.utils.JsonUtils;
 import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.system.controller.system.BusinessAudit;
 import org.dromara.workflow.api.event.ProcessEvent;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -55,6 +73,17 @@ public class MaterialDemandPlanService {
     private static final TypeReference<List<Map<String,Object>>> MAP_LIST = new TypeReference<>() {};
     private final JdbcTemplate jdbc;
     private final OrderMaterialCalculation materialCalculation;
+    private OrderAdjustmentTaskLifecycle adjustmentTasks;
+
+    @Autowired
+    void useAdjustmentTaskLifecycle(OrderAdjustmentTaskLifecycle adjustmentTasks) {
+        this.adjustmentTasks = adjustmentTasks;
+    }
+
+    /** 审批或取消完成后核对调整任务，提审和草稿保存不触发业务生效。 */
+    public void reconcileAdjustmentTasks(long planId, String target) {
+        if (adjustmentTasks != null) adjustmentTasks.materialDemandReviewed(planId, target);
+    }
 
     /** 整单分类授权。历史明细缺分类时，仅超管可读取以供修复。 */
     public static void assertItemCategories(Map<String,Object> detail,CategoryAccessService categoryAccess) {
@@ -90,15 +119,16 @@ public class MaterialDemandPlanService {
             WHERE business_key=? AND instance_id=? AND flow_code=? AND business_type='material_demand_plan' AND state='pending'
             """,event.getBusinessId(),event.getInstanceId(),event.getFlowCode());
         if(links.isEmpty())return;
-        var link=links.getFirst();Object id=link.get("business_id");
+        var link=links.getFirst();long id=((Number)link.get("business_id")).longValue();
+        // 退回也要看到最近归并的待办。保持先锁订单，再写需求，最后修改任务。
+        lockOrderForDemandApproval(id);
         if ("approved".equals(target)) {
             // 通过回调与投产取消、删除共用来源订单锁，再按原修订号推进需求状态。
-            Long planId = ((Number) id).longValue();
-            lockOrderForOutputDemand(planId);
+            requireCurrentAdjustmentQuantities(id);
             var source = jdbc.queryForList("""
                 SELECT order_id,output_plan_id FROM biz_material_demand_plan
                 WHERE id=? AND revision=? AND status='submitted' AND deleted_at IS NULL
-                """, planId, link.get("business_revision"));
+                """, id, link.get("business_revision"));
             if (!source.isEmpty() && source.getFirst().get("output_plan_id") != null) {
                 outputSource(longValue(source.getFirst().get("output_plan_id")),
                     longValue(source.getFirst().get("order_id")), true);
@@ -114,6 +144,7 @@ public class MaterialDemandPlanService {
         if(changed!=1)throw new ServiceException("物料需求计划审批版本不一致，请重新加载");
         String linkState="approved".equals(target)?"approved":"back".equals(event.getStatus())?"rejected":"cancelled";
         jdbc.update("UPDATE sys_approval_business_instance SET state=?,update_time=now() WHERE business_key=?",linkState,event.getBusinessId());
+        reconcileAdjustmentTasks(id,target);
         BusinessAudit.record("物料需求计划审批结果",id,"计划单号",Map.of("状态","submitted"),Map.of("状态",target,"审批意见",opinion));
     }
 
@@ -166,6 +197,41 @@ public class MaterialDemandPlanService {
         }
         replaceDraftCalculation(planId,Objects.toString(plan.get("planNo")),order,document,items,calculationStatus,calculationMessage,"同步订单预算算料");
         return planId;
+    }
+
+    /**
+     * 订单调整生效后仅替换仍为初始空白的订单口径物料草稿；失败由调整单生成处理任务。
+     * 调用方持有订单锁，和物料计划的既有写入顺序一致。
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean refreshAdjustmentDraft(long orderId, long planId) {
+        var source = order(orderId, true);
+        var draft = jdbc.queryForList("""
+            SELECT d.plan_no,d.document::text AS document FROM biz_material_demand_plan d
+            WHERE d.id=? AND d.order_id=? AND d.output_plan_id IS NULL AND d.legacy_work_id IS NULL
+              AND d.status='draft' AND d.deleted_at IS NULL AND d.revision=1
+              AND d.document->>'calculationSource' IS DISTINCT FROM 'plan'
+              AND NOT EXISTS (SELECT 1 FROM biz_material_demand_plan_item i WHERE i.plan_id=d.id)
+              AND NOT EXISTS (SELECT 1 FROM biz_material_demand_plan_adjustment a WHERE a.plan_id=d.id)
+            FOR UPDATE OF d
+            """, planId, orderId);
+        if (draft.isEmpty() || !"approved".equals(source.get("status"))) return false;
+        var demand = demands(source.get("demand"));
+        if (!"ready".equals(calculationStatus(demand))) return false;
+        var previous = draft.getFirst();
+        var document = snapshot(source);
+        preservePlanDocumentFields(JsonUtils.parseMap(previous.get("document").toString()), document);
+        List<Map<String,Object>> items;
+        try {
+            items = buildItems(demand, document);
+        } catch (ServiceException invalidSource) {
+            // 物料换算或套装历史数据不完整时，保留原草稿并交还订单调整处理。
+            return false;
+        }
+        if (items.isEmpty()) return false;
+        replaceDraftCalculation(planId, previous.get("plan_no").toString(), source, document, items,
+            "ready", "", "订单调整重算空白物料需求草稿");
+        return true;
     }
 
     /** 锁单顺序与订单审批一致。按来源规格和适用 BOM 算料，完整通过后才更换需求明细。 */
@@ -318,6 +384,41 @@ public class MaterialDemandPlanService {
             WHERE id=? AND output_plan_id IS NOT NULL AND deleted_at IS NULL
             """, Long.class, planId);
         if (!orderIds.isEmpty()) order(orderIds.getFirst(), true);
+    }
+
+    /** 需求推进前与上游调整按同一锁顺序执行，防止订单刚减量而旧需求同时审核通过。 */
+    public void lockOrderForDemandApproval(long planId) {
+        var orderIds = jdbc.queryForList("""
+            SELECT order_id FROM biz_material_demand_plan WHERE id=? AND deleted_at IS NULL
+            """, Long.class, planId);
+        if (!orderIds.isEmpty()) order(orderIds.getFirst(), true);
+    }
+
+    /** 只给仍是草稿的旧订单口径算料标记待核实，保持原明细；已提交实例保留原版本供审批退回。 */
+    void markAdjustmentDraftOutdated(long orderId, long planId) {
+        jdbc.update("""
+            UPDATE biz_material_demand_plan SET calculation_status='outdated',
+                calculation_message='来源订单已调整数量或 PO 交期，请复核算料或取消旧需求后重新编制',
+                revision=revision+1,updated_by=?,updated_at=now()
+            WHERE id=? AND order_id=? AND output_plan_id IS NULL AND status='draft'
+              AND deleted_at IS NULL AND calculation_status='ready'
+            """, LoginHelper.getUserId(), planId, orderId);
+    }
+
+    /** 订单口径取 PO 默认交期，批次日期单独变动不影响该日期。退回、撤回与取消仍按原规则办理。 */
+    public void requireCurrentAdjustmentQuantities(long planId) {
+        boolean stale = Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS (
+                SELECT 1 FROM biz_material_demand_plan p
+                JOIN biz_order_adjustment a ON a.source_type='CUSTOMER_ORDER' AND a.order_id=p.order_id
+                WHERE p.id=? AND p.output_plan_id IS NULL AND a.status='EFFECTIVE'
+                  AND a.source_revision>=p.order_revision
+                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.changes) change
+                              WHERE change->>'afterQuantity' IS NOT NULL
+                                 OR (change->>'afterDate' IS NOT NULL AND change->>'deliveryIndex' IS NULL))
+            )
+            """, Boolean.class, planId));
+        if (stale) throw new ServiceException("来源订单已调整数量或 PO 交期，请退回并复核算料，或取消旧需求后重新编制");
     }
 
     /** 投产口径的正式需求必须仍引用有效且已审核的来源，订单口径沿用既有规则。 */

@@ -12,7 +12,7 @@
 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
 最近修改人员：JY
 AI辅助工具：Codex（智能体）
-最近修改时间：2026-12-18
+最近修改时间：2026-12-21
 修改标记：ZY-ERP-20261208-客户订单缓存标签响应单据穿透；ZY-ERP-20261209-业务新增表单键盘录入
 修改标记：ZY-ERP-20261216-正式打印模板，客户订单打印默认进入 pdfme 并带上当前订单。
 修改标记：2026-12-16，款式与规格明细分列显示款号和款名。
@@ -23,6 +23,8 @@ AI辅助工具：Codex（智能体）
 修改标记：2026-12-16，PO 编辑时回显订单默认地址，明确规格与当前 PO 的归属。
 修改标记：ZY-ERP-20261217-订单款式分组，当前 PO 件套分计及移除交付分配提醒。
 修改标记：ZY-ERP-20261217-订单列表关联明细排版，统一 PO、款式和供料弹层。
+修改标记：ZY-ERP-20261219-订单交期保护，反审核后保护所有 PO 默认交期及批次范围。
+订单交期保护回归：2026-12-21；责任人：JY；Codex 执行 CustomerOrderBrandFlow 模拟接口测试 16 项通过。
 修改标记：ZY-ERP-20261217-自主订单，两类订单共用款式弹层和列表件套汇总。
 修改标记：ZY-ERP-20261217-自主订单，两类订单共用反审核原因弹窗。2026-12-18 前端全量回归和构建通过。
 本次测试人员：待确认（Codex 辅助）；测试状态：待复测；本次范围：客户订单列表款式弹层、品牌及件套汇总，见自主订单任务记录。
@@ -571,7 +573,7 @@ onActivated(() => {
 // 从服务端回填版本，保存后仍留在录单页。
 function hydrate(row:any) {
   form.value={...row.document,id:row.id,status:row.status,revision:row.revision,orderNo:row.orderNo,workflowManaged:row.workflowManaged,
-    reverseApprovalPending:row.reverseApprovalPending,reverseApprovalInstanceId:row.reverseApprovalInstanceId,
+    reverseApprovalPending:row.reverseApprovalPending,reverseApprovalInstanceId:row.reverseApprovalInstanceId,approvedScheduleLocked:row.approvedScheduleLocked === true,
     customerId:row.customerId,companyId:row.companyId,salesId:row.salesId,followerId:row.followerId}
   // 空目的地代表跟随订单；明确填写的 PO 目的地作为独立值保留。
   for (const item of form.value.pos || []) if (!item.destination) item.destination=undefined
@@ -925,7 +927,7 @@ function close() {
         :options="brandOptions.map(item => ({ value: item.value, label: item.label + (item.status === '1' ? '（已停用）' : '') }))"
         placeholder="全部品牌" style="width:160px" @change="queryList" /></label>
     </template>
-    <FoundationTable ref="listTable" page-toolbar storage-key="customer_order_list" :server-total="listTotal" :server-page="listPage" :server-page-size="listPageSize" @page-change="changeListPage" :columns="columns" :rows="rows" :loading="busy" :action-width="170">
+    <FoundationTable ref="listTable" page-toolbar storage-key="customer_order_list" :server-total="listTotal" :server-page="listPage" :server-page-size="listPageSize" @page-change="changeListPage" :columns="columns" :rows="rows" :loading="busy" :action-width="230">
       <template #actions>
         <a-button v-if="permissions('add')" type="primary" @click="open()">新增订单</a-button>
         <a-button type="primary" @click="queryList()">查询</a-button>
@@ -980,7 +982,7 @@ function close() {
         <a-popover v-else-if="column.key==='supplySummary'" title="供料安排" :trigger="['hover', 'focus', 'click']"><template #content><div class="order-associated-detail order-supply-detail"><div class="order-associated-supply order-associated-supply-default"><strong>订单默认</strong><span>{{ row.supplySummary }}</span></div><div v-for="(po,index) in row.pos || []" :key="po.number || index" class="order-associated-supply"><strong>PO {{ po.number || Number(index)+1 }}</strong><span>{{ ({customer:'客供',purchase:'自采',mixed:'客供＋自采'} as Record<string,string>)[po.supply || row.supply] || '未设置' }}<small>{{ po.supply ? '单独设置' : '跟随订单默认' }}</small></span></div></div></template><button type="button" class="order-associated-trigger">{{ row.supplySummary }}</button></a-popover>
         <span v-else :title="String(row[column.key] ?? '')">{{ row[column.key] ?? '—' }}</span>
       </template>
-      <template #action="{row}"><a-space :size="4"><a-button type="link" size="small" @click="open(row)">{{ row.status==='draft' && permissions('edit') ? '编辑' : '查看' }}</a-button><a-button v-if="row.status==='approved' && permissions('edit')" type="link" size="small" @click="calculateFromList(row)">{{ row.demandState==='unplanned' ? '算料' : '重新算料' }}</a-button></a-space></template>
+      <template #action="{row}"><a-space :size="4"><a-button v-if="row.status==='approved' && can('order:order-adjustment:list') && can('order:order-adjustment:add')" type="link" size="small" @click="router.push({name:'OrderAdjustmentManage',query:{sourceType:'CUSTOMER_ORDER',sourceId:String(row.id)}})">调整</a-button><a-button type="link" size="small" @click="open(row)">{{ row.status==='draft' && permissions('edit') ? '编辑' : '查看' }}</a-button><a-button v-if="row.status==='approved' && permissions('edit')" type="link" size="small" @click="calculateFromList(row)">{{ row.demandState==='unplanned' ? '算料' : '重新算料' }}</a-button></a-space></template>
     </FoundationTable>
   </StandardListLayout>
   <section v-else class="order-editor" :class="{ 'is-readonly': readonly }">
@@ -1010,9 +1012,10 @@ function close() {
         <a-alert v-if="form.reviewNote" type="info" message="最近处理意见" :description="form.reviewNote" />
         </section>
         <section class="order-card order-po-card">
+        <a-alert v-if="form.approvedScheduleLocked" type="info" show-icon message="已审核交期及 PO、交付批次范围受保护；改期请使用订单调整单，数量仍可修改。" />
         <div id="order-section-po" class="order-section">
           <div class="order-section-heading"><strong>客户 PO</strong><span>{{ form.pos.length }} 个 PO</span></div>
-          <a-space v-if="!readonly">
+          <a-space v-if="!readonly && !form.approvedScheduleLocked">
             <a-button v-if="po" @click="removePo">移除当前 PO</a-button>
             <a-button @click="addPo">新增 PO</a-button>
           </a-space>
@@ -1024,9 +1027,10 @@ function close() {
         </a-tabs>
         <template v-if="po">
           <div class="order-fields order-po-fields">
-            <a-form-item label="客户 PO 号" required><a-input v-model:value="po.number" /></a-form-item>
+            <a-form-item label="客户 PO 号" required><a-input v-model:value="po.number" :disabled="readonly || form.approvedScheduleLocked" /></a-form-item>
             <a-form-item label="PO 日期"><DatePicker v-model:value="po.date" value-format="YYYY-MM-DD" @change="touch" /></a-form-item>
-            <a-form-item label="默认交期"><DatePicker v-model:value="po.due" value-format="YYYY-MM-DD" @change="()=>changeDue(po,po.due)" /></a-form-item>
+            <!-- 有分批的 PO 仍用默认交期算料，反审核后须通过调整单改期。 -->
+            <a-form-item label="默认交期"><DatePicker v-model:value="po.due" value-format="YYYY-MM-DD" :disabled="readonly || form.approvedScheduleLocked" @change="()=>changeDue(po,po.due)" /></a-form-item>
             <div class="order-address-row">
             <a-form-item label="PO 目的地地区" class="order-address-region"><OrderDestinationRegion :model-value="po.destinationRegion?.countryCode ? po.destinationRegion : form.destinationRegion" :countries="destinationCountries" :disabled="readonly" horizontal @update:model-value="(value:any)=>{ po.destinationRegion=value; touch() }" /></a-form-item>
             <a-form-item label="详细地址"><a-input :value="po.destination ?? form.destination ?? ''" allow-clear placeholder="填写详细地址" @update:value="(value:string)=>{ po.destination=value; touch() }" /></a-form-item>
@@ -1091,11 +1095,11 @@ function close() {
           <a-empty v-else :description="po.lines.length ? '当前筛选条件下没有规格' : '请选择款式与规格，再填写订购数量'" />
           </section>
           <section class="order-po-subsection order-delivery-card">
-          <div id="order-section-delivery" class="order-section"><div class="order-section-heading"><strong>交付批次</strong><span>PO {{ po.number || '未填写' }}</span></div><a-button v-if="!readonly" @click="po.deliveries.push({date:po.due,destination:po.destination || form.destination,destinationRegion:copyDestinationRegion(po.destinationRegion?.countryCode ? po.destinationRegion : form.destinationRegion),allocations:{}});touch()">新增交付批次</a-button></div>
+          <div id="order-section-delivery" class="order-section"><div class="order-section-heading"><strong>交付批次</strong><span>PO {{ po.number || '未填写' }}</span></div><a-button v-if="!readonly && !form.approvedScheduleLocked" @click="po.deliveries.push({date:po.due,destination:po.destination || form.destination,destinationRegion:copyDestinationRegion(po.destinationRegion?.countryCode ? po.destinationRegion : form.destinationRegion),allocations:{}});touch()">新增交付批次</a-button></div>
           <p v-if="!po.deliveries.length">当前 PO 按默认交期一次交付。需要分批时，添加批次并分别分配各规格数量。</p>
           <div v-for="(batch,i) in po.deliveries" :key="i" class="order-batch">
-            <a-space wrap><strong>批次 {{ Number(i)+1 }}</strong><DatePicker v-model:value="batch.date" placeholder="交付日期" value-format="YYYY-MM-DD" @change="touch" />
-              <a-button v-if="!readonly" type="link" danger @click="po.deliveries.splice(i,1);touch()">移除批次</a-button></a-space>
+            <a-space wrap><strong>批次 {{ Number(i)+1 }}</strong><DatePicker v-model:value="batch.date" placeholder="交付日期" value-format="YYYY-MM-DD" :disabled="readonly || form.approvedScheduleLocked" @change="touch" />
+              <a-button v-if="!readonly && !form.approvedScheduleLocked" type="link" danger @click="po.deliveries.splice(i,1);touch()">移除批次</a-button></a-space>
             <div class="order-address-row order-batch-address">
               <a-form-item label="批次目的地地区" class="order-address-region"><OrderDestinationRegion v-model="batch.destinationRegion" :countries="destinationCountries" :disabled="readonly" horizontal @update:model-value="touch" /></a-form-item>
               <a-form-item label="批次详细地址"><a-input v-model:value="batch.destination" placeholder="填写详细地址" @change="touch" /></a-form-item>

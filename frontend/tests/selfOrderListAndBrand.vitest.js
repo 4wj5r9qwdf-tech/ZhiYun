@@ -380,3 +380,11 @@ test.each([false, true])('反审核绑定状态为 %s 时提交原因并显示�
     expect(wrapper.get('.self-order-footer').text()).toContain('保存草稿')
   }
 })
+
+test('反审核保护目标日期但保留数量编辑', async () => {
+  order = {...storedOrder([catalog[0]]), approvedScheduleLocked:true}
+  await openPage({orderId:order.id})
+  expect(wrapper.get('#self-order-target-date').element.disabled).toBe(true)
+  expect(wrapper.get('input[aria-label="计划数量"]').element.disabled).toBe(false)
+  expect(wrapper.text()).toContain('改期请使用订单调整单')
+})

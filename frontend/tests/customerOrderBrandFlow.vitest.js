@@ -10,12 +10,13 @@
  * 初始开发时间：待追溯
  * 当前责任人：待确认
  * 最近修改人员：JY（Codex 辅助）
- * 最近修改时间：2026-12-19
+ * 最近修改时间：2026-12-21
  * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
  * 修改标记：ZY-ERP-20261219-历史代码首轮审查，验证同款历史单款和套装各自汇总。
- * 最近测试时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，验证分批 PO 默认交期在反审核后锁定。
+ * 最近测试时间：2026-12-21
  * 测试人员：待确认（Codex 辅助）
- * 测试状态：隔离工作树回归结果见历史代码首轮审查记录。
+ * 测试状态：JY 负责，Codex 执行 Vitest 模拟接口回归 16 项通过。
  * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
  * 既有文件头记录（仅供追溯）
  */
@@ -87,6 +88,13 @@ const fixture = vi.hoisted(() => {
         {key:'empty',styleId:'31',styleName:'QA-BRAND-SINGLE · 【测试】单款',productionMode:'single',quantity:1,brandId:null,brandName:null},
         {key:'saved',styleId:'31',styleName:'QA-BRAND-SINGLE · 【测试】单款',productionMode:'single',quantity:1,brandId:'12',brandName:'【测试】改选品牌'},
       ]}]},
+    }
+    if (path === base + '/44') data = {
+      id:'44', orderNo:'QA-LOCK',status:'draft',revision:2,approvedScheduleLocked:true,customerId:'21',salesId:'23',companyId:'22',
+      document:{date:'2026-11-14',supply:'customer',sources:{},pos:[
+        {number:'ONE',due:'2026-12-20',deliveries:[],lines:[{key:'one',styleId:'31',styleName:'QA · 单款',productionMode:'single',quantity:10}]},
+        {number:'TWO',due:'2026-12-20',deliveries:[{batchKey:'stable-1',date:'2026-12-22',allocations:{two:10}}],lines:[{key:'two',styleId:'31',styleName:'QA · 单款',productionMode:'single',quantity:10}]},
+      ]},
     }
     if (path === base + '/styles/31') data = { defaultBrand: brandDefault('11'), specs: [], parts: [{
       colors: [{ value: '51', label: '灰色' }], excluded: [],
@@ -577,4 +585,20 @@ test('PO 自动显示订单地址，修改单个 PO 后保留独立地址并可�
   await settle()
   expect(poRegion().props('modelValue').regionId).toBe('200')
   expect(wrapper.find('.order-po-fields input[placeholder="填写详细地址"]').element.value).toBe('PO 独立地址')
+})
+
+
+test('反审核后锁定所有 PO 默认交期和分批日期，数量仍可编辑', async()=>{
+  const state=await openPage();fixture.releaseBrands();await state.open({id:'44'});await settle()
+  const inputFor=(label)=>{const node=[...wrapper.element.querySelectorAll('.ant-form-item')].find(x=>x.querySelector('label')?.textContent.includes(label));return node?.querySelector('input')}
+  expect(inputFor('默认交期').disabled).toBe(true)
+  expect(inputFor('客户 PO 号').disabled).toBe(true)
+  expect(wrapper.text()).toContain('改期请使用订单调整单')
+  expect(wrapper.text()).not.toContain('新增交付批次')
+  expect(wrapper.get('input[aria-label*="订购数量"]').element.disabled).toBe(false)
+  state.active='1';await settle()
+  expect(state.form.pos[1].deliveries[0].batchKey).toBe('stable-1')
+  expect(inputFor('默认交期').disabled).toBe(true)
+  expect(wrapper.get('input[placeholder="交付日期"]').element.disabled).toBe(true)
+  expect(wrapper.text()).not.toContain('移除批次')
 })

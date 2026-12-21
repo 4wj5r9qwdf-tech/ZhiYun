@@ -1,5 +1,5 @@
 /*
- * 文件版本：1.16.2
+ * 文件版本：1.17.0
  * 文件用途：生产计划单的来源查询、草稿保存、确认、取消和删除。
  * 功能目的：从已审核订单按 PO 和交付批次分配色码投产数量，保存工段时间及外协范围。
  * 设计思路：用来源订单行锁串行处理数量分配，用计划修订号保护并发编辑。
@@ -9,15 +9,16 @@
  * 初始开发人员：待确认
  * 初始开发时间：2026-12-07
  * 当前责任人：待确认
- * 最近修改人员：待确认
- * 最近修改时间：2026-12-19
+ * 最近修改人员：JY
+ * 最近修改时间：2026-12-21
  * AI辅助工具：Codex
  * 修改标记：ZY-ERP-20261219-历史代码首轮审查，按有效的订单来源版本引用独立需求。
  * 修改标记：ZY-ERP-20261219-投产算料依据，排期保留原 BOM 的需求算料依据。
- * 最近测试时间：2026-12-19
- * 测试人员：待确认
- * 测试状态：隔离 PostgreSQL 定向回归通过。
- * 测试范围与记录位置：OrderBudgetDemandBasisTest、ProductionScheduleBomBasisTest；Docs/项目记录/2026-12-19-投产算料依据.md。
+ * 修改标记：公共订单调整，正式审批后核对关联投产目标。
+ * 最近测试时间：待复测
+ * 测试人员：JY
+ * 测试状态：待隔离回归。
+ * 测试范围与记录位置：OrderAdjustmentContractTest、OrderBudgetDemandBasisTest、ProductionScheduleBomBasisTest。
  * 既有文件头记录（仅供追溯）
  */
 /*
@@ -50,6 +51,7 @@ import org.dromara.common.log.enums.BusinessType;
 import org.dromara.common.redis.annotation.RepeatSubmit;
 import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.system.controller.system.BusinessAudit;
+import org.dromara.web.service.OrderAdjustmentTaskLifecycle;
 import org.dromara.web.service.ProductionPlanCapacity;
 import org.dromara.web.service.ProductionDemandBasisService;
 import org.dromara.web.service.ProductionDemandBasisService.Reference;
@@ -978,6 +980,7 @@ public class ProductionPlanController {
             document.put("outputConfirmedBy",LoginHelper.getUserId().toString());
         }
         updateGrouped(id,source,document,false);
+        if (confirming) OrderAdjustmentTaskLifecycle.productionPlanApproved(jdbc,id);
         BusinessAudit.record(confirming?"审核投产计划":"编辑投产计划",id,"planNo",outputAudit(before),outputAudit(read(id,false)));
         return orderDetail(id);
     }
@@ -1247,6 +1250,7 @@ public class ProductionPlanController {
             preserveOutputConfirmation(before,document);
             carryWorkMetadata(snapshot,document);
             updateGrouped(id,order,document,true);
+            OrderAdjustmentTaskLifecycle.productionPlanApproved(jdbc,id);
             var after=read(id,false);
             BusinessAudit.record("确认生产计划",id,"planNo",audit(before),audit(after));
             return R.ok(after);
@@ -1256,6 +1260,7 @@ public class ProductionPlanController {
         // 确认以已保存内容为准，确认权限无法用请求体修改投产或排期。
         var saved=JsonUtils.parseObject(JsonUtils.toJsonString(before.get("document")),Input.class);
         update(id,source,document(source,saved,true),true);
+        OrderAdjustmentTaskLifecycle.productionPlanApproved(jdbc,id);
         var after=read(id,false);
         BusinessAudit.record("确认生产计划",id,"planNo",audit(before),audit(after));
         return R.ok(after);

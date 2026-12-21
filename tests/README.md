@@ -28,6 +28,8 @@ AI辅助工具：Codex
 测试人员：Codex
 测试状态：本地核对，远端运行待验证
 测试范围与记录位置：tests/README.md
+修改标记：ZY-ERP-20261219-公共订单调整，补充订单调整单的隔离升级与审批契约验证入口。
+最近测试时间：2026-12-19；测试人员：JY（Codex 辅助）；测试状态：PostgreSQL 16 隔离新建及重复升级通过。
 -->
 # 织云测试资产
 
@@ -56,6 +58,7 @@ AI辅助工具：Codex
 | 场景 | 可复跑入口 | 前置条件与判定 |
 |---|---|---|
 | 款式 SKU、自主订单与打印相关升级 | [升级回归](integration/sku-order-upgrade.sh) · `bash tests/integration/sku-order-upgrade.sh` | 可信的完整 Git 检出，包含基线 `e42fe82`，普通用户及 PostgreSQL 16 服务端与客户端工具。使用独立临时实例，检查增量重复执行和备份恢复，非零退出须排查。该用例只覆盖指定历史升级路径 |
+| 公共订单调整新库、历史升级与审批快照 | [调整单升级回归](integration/order-adjustment-upgrade.sh) · `bash tests/integration/order-adjustment-upgrade.sh` | 包含基线 `f93493f` 的可信检出、普通用户及 PostgreSQL 16。临时实例检查空库、重复升级、历史订单及授权保留、作废和同源在途唯一约束。传入 Maven 命令可在同轮新库运行 `OrderAdjustmentApprovalContractTest`，引擎调用由测试替身处理 |
 
 新增共享场景时，在表中写明用途、入口、依赖与通过条件，脚本内注明写入范围、清理办法、维护模块及失败后如何复现。提交前从干净状态连续运行两次，验证断言有效、结果可重复、无额外业务写入。不能共享的数据用生成器或合成样例代替。
 

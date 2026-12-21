@@ -14,10 +14,17 @@
  * 最近修改时间：2026-11-20
  * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
  * 本次修改：ZY-ERP-20261211-超管审批待办；验证超管审批、退回及普通人权限边界。
+ * 修改标记：ZY-ERP-20261219-公共订单调整，验证调整类型办理权限与过期修订阻断。
+ * 本次测试：2026-12-19，JY（Codex 辅助），50 项通过，见本类 Surefire 报告。
  * 最近测试时间：本次整理未执行功能测试
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 修改标记：ZY-ERP-20261221-审批办理，复核调整单的实时授权与账号状态。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：Codex
  */
 package org.dromara.workflow.controller;
 
@@ -37,7 +44,8 @@ import static org.mockito.Mockito.*;
 class FlwTaskControllerSecurityTest {
     private final IFlwTaskService service = mock(IFlwTaskService.class);
     private final org.springframework.jdbc.core.JdbcTemplate jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
-    private final FlwTaskController controller = new FlwTaskController(service, jdbc);
+    private final org.dromara.common.core.service.PermissionService permissions = mock(org.dromara.common.core.service.PermissionService.class);
+    private final FlwTaskController controller = new FlwTaskController(permissions, service, jdbc);
 
     /** 完成任务时逐项拒绝客户端伪造的引擎内部变量，并确认服务层未执行。 / Reject forged engine variables on task completion and verify that the service is untouched. */
     @ParameterizedTest
@@ -133,7 +141,8 @@ class FlwTaskControllerSecurityTest {
         "material_demand_plan,order:material-demand-plan:review",
         "material_demand_plan_unapprove,order:material-demand-plan:unapprove",
         "self_order,order:self-order:review",
-        "self_order_unapprove,order:self-order:unapprove"
+        "self_order_unapprove,order:self-order:unapprove",
+        "order_adjustment,order:order-adjustment:approve"
     })
     void superAdminCanDecideEachSupportedBusinessType(String type, String permission) {
         CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
@@ -141,6 +150,9 @@ class FlwTaskControllerSecurityTest {
             login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
             login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
             when(jdbc.queryForList(anyString(), eq("admin-id"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type",type,"state","pending","assigned",false)));
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserId).thenReturn(2L);
+            when(permissions.getMenuPermission(2L)).thenReturn(java.util.Set.of("approval:waiting:list", "order:order-adjustment:*"));
+            when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(1L), eq(2L))).thenReturn(true);
             when(service.completeTask(any())).thenReturn(true);
             assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
             assertEquals("admin-id",request.getHandler());
@@ -202,13 +214,16 @@ class FlwTaskControllerSecurityTest {
     /** 超管退回他人待办仍遵守节点操作配置。 */
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings={"customer_order","customer_order_unapprove","material_demand_plan","material_demand_plan_unapprove",
-        "self_order","self_order_unapprove"})
+        "self_order","self_order_unapprove","order_adjustment"})
     void superAdminCanReturnUnassignedTaskWhenNodeAllows(String type) {
         var request=new org.dromara.workflow.domain.bo.BackProcessBo(); request.setTaskId(1L); request.setNodeCode("apply");
         try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
             login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("admin-id");
             login.when(org.dromara.common.satoken.utils.LoginHelper::isSuperAdmin).thenReturn(true);
             when(jdbc.queryForList(anyString(), eq("admin-id"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type",type, "state","pending", "assigned",false)));
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserId).thenReturn(2L);
+            when(permissions.getMenuPermission(2L)).thenReturn(java.util.Set.of("approval:waiting:list", "order:order-adjustment:*"));
+            when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(1L), eq(2L))).thenReturn(true);
             when(service.selectById(1L)).thenReturn(new org.dromara.workflow.domain.vo.FlowTaskVo());
             when(service.backProcess(request)).thenReturn(true);
             assertEquals(HttpStatus.SUCCESS,controller.backProcess(request).getCode());
@@ -234,17 +249,49 @@ class FlwTaskControllerSecurityTest {
         "material_demand_plan,order:material-demand-plan:review",
         "material_demand_plan_unapprove,order:material-demand-plan:unapprove",
         "self_order,order:self-order:review",
-        "self_order_unapprove,order:self-order:unapprove"
+        "self_order_unapprove,order:self-order:unapprove",
+        "order_adjustment,order:order-adjustment:approve"
     })
     void assignedTaskUsesExactBusinessPermission(String type, String permission) {
         CompleteTaskBo request=new CompleteTaskBo(); request.setTaskId(1L);
         try (var auth=mockStatic(cn.dev33.satoken.stp.StpUtil.class); var login=mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
             login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("1");
             when(jdbc.queryForList(anyString(), eq("1"), eq(1L))).thenReturn(java.util.List.of(java.util.Map.of("business_type",type,"state","pending","assigned",true)));
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserId).thenReturn(2L);
+            when(permissions.getMenuPermission(2L)).thenReturn(java.util.Set.of("approval:waiting:list", "order:order-adjustment:*"));
+            when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(1L), eq(2L))).thenReturn(true);
             when(service.completeTask(any())).thenReturn(true);
             assertEquals(HttpStatus.SUCCESS,controller.completeTask(request).getCode());
             auth.verify(() -> cn.dev33.satoken.stp.StpUtil.checkPermission(permission));
             verify(service).completeTask(request);
+        }
+    }
+
+    /** 已分派的调整待办仍需读权限和当前修订，过期任务不能触发引擎。 */
+    @Test
+    void adjustmentDecisionRequiresListAndCurrentRevision() {
+        var request = new CompleteTaskBo();
+        request.setTaskId(1L);
+        try (var auth = mockStatic(cn.dev33.satoken.stp.StpUtil.class);
+             var login = mockStatic(org.dromara.common.satoken.utils.LoginHelper.class)) {
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserIdStr).thenReturn("1");
+            when(jdbc.queryForList(anyString(), eq("1"), eq(1L))).thenReturn(java.util.List.of(
+                java.util.Map.of("business_type", "order_adjustment", "state", "pending", "assigned", true)));
+            auth.when(() -> cn.dev33.satoken.stp.StpUtil.checkPermission("order:order-adjustment:list"))
+                .thenThrow(new SecurityException("无调整单查看权限"));
+            org.junit.jupiter.api.Assertions.assertThrows(SecurityException.class, () -> controller.completeTask(request));
+            auth.reset();
+            login.when(org.dromara.common.satoken.utils.LoginHelper::getUserId).thenReturn(2L);
+            // 已有旧会话但缺实时查看授权，即使版本仍有效也不能推进节点。
+            when(permissions.getMenuPermission(2L)).thenReturn(java.util.Set.of("approval:waiting:list", "order:order-adjustment:approve"));
+            when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(1L), eq(2L))).thenReturn(true);
+            org.junit.jupiter.api.Assertions.assertThrows(org.dromara.common.core.exception.ServiceException.class,
+                () -> controller.completeTask(request));
+            when(permissions.getMenuPermission(2L)).thenReturn(java.util.Set.of("*:*:*"));
+            when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(1L), eq(2L))).thenReturn(false);
+            org.junit.jupiter.api.Assertions.assertThrows(org.dromara.common.core.exception.ServiceException.class,
+                () -> controller.completeTask(request));
+            verifyNoInteractions(service);
         }
     }
 }

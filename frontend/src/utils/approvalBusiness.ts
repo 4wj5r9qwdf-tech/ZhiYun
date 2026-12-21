@@ -13,6 +13,7 @@
  */
 
 const businessDocuments = {
+  order_adjustment: { name: '订单调整单', permission: 'order:order-adjustment', endpoint: '/order/order-adjustments', route: 'OrderAdjustmentManage', idParam: 'adjustmentId' },
   customer_order: { name: '客户订单', permission: 'order:customer-order', endpoint: '/order/customer-orders', route: 'CustomerOrderManage', idParam: 'orderId' },
   self_order: { name: '自主订单', permission: 'order:self-order', endpoint: '/order/self-orders', route: 'SelfOrderManage', idParam: 'orderId' },
   material_demand_plan: { name: '物料需求计划', permission: 'order:material-demand-plan', endpoint: '/order/material-demand-plans', route: 'MaterialDemandPlanManage', idParam: 'planId' },
@@ -23,7 +24,7 @@ type ApprovalBusinessType = DocumentType | `${DocumentType}_unapprove`
 
 export const approvalBusinessOptions = Object.entries(businessDocuments).flatMap(([type, document]) => [
   { value: type, label: document.name },
-  { value: `${type}_unapprove`, label: document.name + '反审核' },
+  ...(type === 'order_adjustment' ? [] : [{ value: `${type}_unapprove`, label: document.name + '反审核' }]),
 ])
 
 export function isApprovalBusinessType(type: unknown): type is ApprovalBusinessType {

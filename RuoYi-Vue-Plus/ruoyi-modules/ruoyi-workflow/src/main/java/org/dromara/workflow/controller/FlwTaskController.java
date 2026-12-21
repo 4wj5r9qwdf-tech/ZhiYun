@@ -15,10 +15,16 @@
  * 修改标记：ZY-ERP-20261120-注释整理；补齐文件说明和业务逻辑注释，不改变运行行为
  * 本次修改：ZY-ERP-20261211-超管审批待办；JY 决定超管可直接通过或退回他人待办，办理人使用会话身份。
  * 修改标记：2026-12-18，JY（Codex 辅助），自主订单和自主订单反审核按各自权限办理待办。
+ * 修改标记：ZY-ERP-20261219-公共订单调整，按调整单授权及待审修订限制办理。
  * 最近测试时间：本次整理未执行功能测试
  * 测试人员：本次整理未执行
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
+ * 修改标记：ZY-ERP-20261221-审批办理，复核调整单的实时授权与账号状态。
+ * 最近修改人员：JY（Codex 辅助）
+ * 最近修改时间：2026-12-21
+ * 最近测试时间：2026-12-21
+ * 测试人员：Codex
  */
 package org.dromara.workflow.controller;
 
@@ -59,6 +65,7 @@ import java.util.List;
 @RequestMapping("/workflow/task")
 public class FlwTaskController extends BaseController {
 
+    private final org.dromara.common.core.service.PermissionService permissions;
     private final IFlwTaskService flwTaskService;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     private static final List<String> INTERNAL_VARIABLES=List.of("ignore", "ignoreDepute", "ignoreCooperate", "autoPass", "initiator", "initiatorOrgId", "businessId", "businessCode", "submit");
@@ -90,16 +97,39 @@ public class FlwTaskController extends BaseController {
             throw new org.dromara.common.core.exception.ServiceException("该待办未分配给当前人员");
         if (!"pending".equals(rows.getFirst().get("state"))) throw new org.dromara.common.core.exception.ServiceException("审批实例状态已变化，请刷新待办");
         // 常规审批与反审核是不同业务授权。超管代审例外也不跳过实例及业务类型检查。
-        String permission=switch(java.util.Objects.toString(rows.getFirst().get("business_type"), "")) {
+        String businessType=java.util.Objects.toString(rows.getFirst().get("business_type"), "");
+        String permission=switch(businessType) {
             case "customer_order" -> "order:customer-order:review";
             case "material_demand_plan" -> "order:material-demand-plan:review";
             case "customer_order_unapprove" -> "order:customer-order:unapprove";
             case "material_demand_plan_unapprove" -> "order:material-demand-plan:unapprove";
             case "self_order" -> "order:self-order:review";
             case "self_order_unapprove" -> "order:self-order:unapprove";
+            case "order_adjustment" -> "order:order-adjustment:approve";
             default -> throw new org.dromara.common.core.exception.ServiceException("该单据尚未配置审批权限");
         };
         cn.dev33.satoken.stp.StpUtil.checkPermission(permission);
+        if ("order_adjustment".equals(businessType)) {
+            cn.dev33.satoken.stp.StpUtil.checkPermission("order:order-adjustment:list");
+            // 中间节点、改派和终止不一定触发终审回调，进引擎前按实际办理人复查。
+            Long actor = org.dromara.common.satoken.utils.LoginHelper.getUserId();
+            var grants = List.copyOf(permissions.getMenuPermission(actor));
+            var matches = cn.dev33.satoken.strategy.SaStrategy.instance.hasElement;
+            if (!matches.apply(grants, permission) || !matches.apply(grants, "order:order-adjustment:list")
+                || !matches.apply(grants, "approval:waiting:list"))
+                throw new org.dromara.common.core.exception.ServiceException("待办或订单调整权限已变更，请刷新");
+            // 校验当前调整单仍对应本待审实例及发起修订，旧待办不能办理新版本。
+            Boolean current = jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM flow_task t JOIN sys_approval_business_instance a ON a.instance_id=t.instance_id
+                    JOIN biz_order_adjustment o ON o.id=a.business_id AND o.approval_instance_id=a.instance_id
+                    WHERE t.id=? AND t.del_flag='0' AND a.business_type='order_adjustment' AND a.state='pending'
+                      AND o.status='PENDING' AND o.revision=a.business_revision
+                      AND EXISTS (SELECT 1 FROM sys_user s WHERE s.user_id=? AND s.status='0' AND s.del_flag='0'
+                        AND NOT EXISTS (SELECT 1 FROM sys_person_ext e WHERE e.user_id=s.user_id AND e.emp_status='离职')))
+                """, Boolean.class, taskId, actor);
+            if (!Boolean.TRUE.equals(current)) throw new org.dromara.common.core.exception.ServiceException("订单调整单已变更，请刷新审批待办");
+        }
     }
 
     /** 节点开关与角色权限共同限制办理操作。 / Enforce node settings in addition to role permissions. */

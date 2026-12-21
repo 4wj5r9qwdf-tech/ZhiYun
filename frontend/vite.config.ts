@@ -1,6 +1,6 @@
 /*
  * 织云文件元信息
- * 文件版本：v1.0
+ * 文件版本：1.0.1
  * 文件用途：前端 Vite 开发服务器与构建工具配置。
  * 功能目的：统一 Vue 插件、组件/导入辅助和本地开发服务行为。
  * 设计思路：将开发期工具插件与打包配置集中在 Vite 配置入口。
@@ -12,7 +12,13 @@
  * 当前责任人：JY（项目维护责任）
  * 最近修改人员：JY（Codex辅助）
  * AI辅助工具：Codex（智能体）
- * 最近修改时间：2026-11-25
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，修复构建产物运行时依赖初始化问题。
+ * 最近测试时间：2026-12-19
+ * 测试人员：Codex
+ * 测试状态：以真实浏览器加载构建产物验证，详见任务记录。
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261219-公共订单调整.md
+ * 既有记录：2026-11-25
  * 修改标记：ZY-ERP-20261125-文件头补齐；按当前开发规范补全元信息字段，仅调整注释。
  * 测试时间：2026-11-20T18:02:03+08:00
  * 测试人员：Codex（文件头元信息核对）
@@ -31,22 +37,7 @@ import AutoImport from 'unplugin-auto-import/vite'
 
 // https://vite.dev/config/
 export default defineConfig({
-  build: {
-    rolldownOptions: {
-      output: {
-        codeSplitting: {
-          groups: [
-            {
-              name: 'vendor',
-              test: /node_modules/,
-              minSize: 100_000,
-              maxSize: 450_000,
-            },
-          ],
-        },
-      },
-    },
-  },
+  // 由打包器按依赖关系拆包。强制按体积切分所有第三方模块会打乱拼音词典的初始化顺序，使登录页白屏。
   plugins: [
     vue(),
     // 按需引入 ant-design-vue（4.x CSS-in-JS，无需 importStyle）

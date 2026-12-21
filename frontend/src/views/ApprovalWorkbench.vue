@@ -31,6 +31,7 @@ import StandardListLayout from '../components/StandardListLayout.vue'
 import FoundationTable from '../components/FoundationTable.vue'
 import ReferenceSelectField from '../components/ReferenceSelectField.vue'
 import StandardPicker from '../components/StandardPicker.vue'
+import OrderAdjustmentApprovalSummary from '../components/OrderAdjustmentApprovalSummary.vue'
 import SelfOrderApprovalSummary from '../components/SelfOrderApprovalSummary.vue'
 import { approvalBusinessName, approvalBusinessOptions, approvalBusinessType as rowBusinessType, approvalDocument, documentBusinessType } from '../utils/approvalBusiness'
 import { useRoute, useRouter } from 'vue-router'
@@ -44,7 +45,7 @@ const taskColumns = computed(() => [{key:'businessTypeLabel',title:'单据类型
 /** 待办办理按单据类型授予审核或反审核权限。 */
 function canHandleBusiness(type: string) {
   const document = approvalDocument(type)
-  return !!document && can(document.permission + (type.endsWith('_unapprove') ? ':unapprove' : ':review'))
+  return !!document && (type !== 'order_adjustment' || can(document.permission + ':list')) && can(document.permission + (type.endsWith('_unapprove') ? ':unapprove' : type === 'order_adjustment' ? ':approve' : ':review'))
 }
 const taskRows = computed(() => rows.value.map(row => {
   const type = rowBusinessType(row)
@@ -414,6 +415,7 @@ onMounted(load)
       <a-table class="approval-po-list" size="small" bordered :pagination="{pageSize:10}" :scroll="{x:1200}" :data-source="order?.items || []" row-key="itemId" :columns="[{title:'客户 PO',dataIndex:'poNumber',key:'poNumber'},{title:'款号 / 子款',key:'style'},{title:'款式颜色 / 尺码',key:'styleSpec'},{title:'物料分类',dataIndex:'categoryName',key:'categoryName'},{title:'物料编码',dataIndex:'materialCode',key:'materialCode'},{title:'物料名称',dataIndex:'materialName',key:'materialName'},{title:'规格 / 颜色',key:'materialSpec'},{title:'供料方式',key:'supplyMode'},{title:'原始需求',key:'original'},{title:'计划需求',key:'planned'}]"><template #bodyCell="{column,record}"><span v-if="column.key==='style'">{{ record.childStyleCode || record.sourceStyleCode }}<span v-if="record.childStyleName"> · {{ record.childStyleName }}</span></span><span v-else-if="column.key==='styleSpec'">{{ [record.colorName,record.sizeName].filter(Boolean).join(' / ') || '—' }}</span><span v-else-if="column.key==='materialSpec'">{{ [record.materialSpec,record.materialColorName].filter(Boolean).join(' / ') || '—' }}</span><span v-else-if="column.key==='supplyMode'">{{ ({customer:'客供',purchase:'自采',mixed:'客供＋自采'} as Record<string,string>)[record.supplyMode] || '—' }}</span><span v-else-if="column.key==='original'">{{ record.originalQuantity }} {{ record.inventoryUnitName }}</span><span v-else-if="column.key==='planned'">{{ record.plannedQuantity }} {{ record.inventoryUnitName }}</span><span v-else>{{ record[String(column.key || '')] || '—' }}</span></template></a-table>
       <a-alert v-if="order?.reviewNote" class="approval-opinion" type="info" show-icon message="最近审核意见" :description="order.reviewNote" />
     </template>
+    <OrderAdjustmentApprovalSummary v-else-if="documentBusinessType(order?.businessType) === 'order_adjustment'" :order="order" />
     <SelfOrderApprovalSummary v-else-if="documentBusinessType(order?.businessType) === 'self_order'" :order="order" />
     <template v-else>
     <a-descriptions v-if="order" bordered size="small" :column="3">

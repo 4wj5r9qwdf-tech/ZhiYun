@@ -26,12 +26,26 @@
  * 测试状态：隔离 PostgreSQL 及 Maven 回归通过。
  * 测试范围与记录位置：OutputDemandBomBasisTest、OrderBudgetDemandBasisTest、StyleOrderSnapshotDeletionTest，Maven Surefire 报告。
  */
+/*
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，已审核客户订单反审核前检查公共调整状态及有效下游，固化承诺交期。
+ * 最近测试时间：待复测
+ * 测试人员：JY
+ * 测试状态：待隔离回归。
+ * 测试范围与记录位置：OrderAdjustmentContractTest。
+ */
 package org.dromara.web.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.stp.StpUtil;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.domain.R;
+import org.dromara.web.service.OrderAdjustmentImpact;
+import org.dromara.web.service.OrderAdjustmentService;
+import org.dromara.web.service.OrderAdjustmentSource;
+import org.dromara.web.service.OrderApprovedSchedule;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.json.utils.JsonUtils;
 import org.dromara.common.satoken.utils.LoginHelper;
@@ -67,7 +81,11 @@ public class CustomerOrderController {
         }
     }
     /** 一次分批交付安排；allocations 按订单行 UUID 记录本次交付数量。 / One partial-delivery schedule with quantities keyed by order-line UUID. */
-    public record Delivery(LocalDate date, String destination, Map<UUID,Integer> allocations, Place destinationRegion) {}
+    public record Delivery(LocalDate date, String destination, Map<UUID,Integer> allocations, Place destinationRegion, UUID batchKey) {
+        public Delivery(LocalDate date, String destination, Map<UUID,Integer> allocations, Place destinationRegion) {
+            this(date, destination, allocations, destinationRegion, null);
+        }
+    }
     /** 一个 PO 的日期、交期、生产下线日、供料覆盖及款式明细。 / One purchase order with schedule, supply override, and style lines. */
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
     public record Po(String number, LocalDate date, LocalDate due, LocalDate offlineDate, String destination, String remark, String supply, List<Line> lines, List<Delivery> deliveries, Place destinationRegion) {}
@@ -159,6 +177,8 @@ public class CustomerOrderController {
         SELECT id::text AS id,order_no AS "orderNo",customer_id::text AS "customerId",company_id::text AS "companyId",
             sales_id::text AS "salesId",follower_id::text AS "followerId",status,revision,created_at AS "createdAt",
             updated_at AS "updatedAt",document::text AS document,demand::text AS demand,
+            status='draft' AND EXISTS (SELECT 1 FROM biz_order_approved_schedule s
+                WHERE s.source_type='CUSTOMER_ORDER' AND s.order_id=biz_customer_order.id) AS "approvedScheduleLocked",
             EXISTS (SELECT 1 FROM sys_approval_business_instance a WHERE a.business_type='customer_order'
                 AND a.business_id=biz_customer_order.id AND a.business_revision=biz_customer_order.revision
                 AND a.state IN ('starting','pending')) AS "workflowManaged",
@@ -445,6 +465,8 @@ public class CustomerOrderController {
         var savedPos=validate(CustomerOrderPriceAccess.preserve(pos,before,StpUtil.hasPermission(CustomerOrderPriceAccess.EDIT) && StpUtil.hasPermission(CustomerOrderPriceAccess.VIEW)),input.customerId(),input.id(),false,before);
         applyDestinationSnapshots(savedPos,oldDocument);
         document.put("pos",savedPos);
+        // 反审核只开放普通数量等编辑，已审核交期按实际 PO 和交付批次保留。
+        if (input.id()!=null) OrderApprovedSchedule.verifyCustomerSave(jdbc, input.id(), document);
         String number = clean(input.orderNo());
         if (number.isEmpty() || (input.id()==null && number.equals(input.suggestedCode()))) number=nextCode();
         if (number.length()>60 || Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -515,9 +537,17 @@ public class CustomerOrderController {
             po.put("destinationRegion",resolveDestination(place,oldPlace));
             if(po.get("deliveries") instanceof List<?> deliveries) {
                 var prior=old.get("deliveries") instanceof List<?> list?list:List.of();
+                var previousByBatch = new HashMap<String,Map<?,?>>();
+                for (var existing : prior) {
+                    if (existing instanceof Map<?,?> batch && batch.get("batchKey") != null)
+                        previousByBatch.put(batch.get("batchKey").toString(), batch);
+                }
                 for(int i=0;i<deliveries.size();i++) if(deliveries.get(i) instanceof Map<?,?> raw) {
                     var delivery=(Map<String,Object>)raw;
-                    Object previous=i<prior.size() && prior.get(i) instanceof Map<?,?> m?m.get("destinationRegion"):null;
+                    // 有稳定键的批次重排后仍继承原地区快照；没有键的录单保持旧客户端兼容方式。
+                    var matched = previousByBatch.get(Objects.toString(delivery.get("batchKey"), ""));
+                    Object previous=matched != null ? matched.get("destinationRegion")
+                        : i<prior.size() && prior.get(i) instanceof Map<?,?> m ? m.get("destinationRegion") : null;
                     Place selection=destinationFromMap(delivery.get("destinationRegion"));
                     if(selection!=null && selection.snapshotKey()!=null) previous=oldSnapshots.getOrDefault(selection.snapshotKey(),previous);
                     delivery.put("destinationRegion",resolveDestination(selection,previous));
@@ -790,12 +820,12 @@ public class CustomerOrderController {
         String reason=clean(request.reason());
         if(reason.isEmpty()||reason.length()>500)throw new ServiceException("请填写反审核原因（最多500字）");
         if(Boolean.TRUE.equals(before.get("reverseApprovalPending")))throw new ServiceException("该订单已有反审核申请正在审批");
+        // 与公共调整共用原单行锁，阻止在途调整和反审核互相覆盖。
+        OrderAdjustmentService.assertNoPendingAdjustment(jdbc, OrderAdjustmentSource.Type.CUSTOMER_ORDER, id);
 
         // 在订单锁内检查仍占承接量的计划；已删除草稿和已取消计划不阻止反审核。
-        Boolean hasProductionPlan=jdbc.queryForObject("""
-            SELECT EXISTS(SELECT 1 FROM biz_production_plan WHERE order_id=? AND status<>'cancelled' AND deleted_at IS NULL)
-            """,Boolean.class,id);
-        if(Boolean.TRUE.equals(hasProductionPlan))throw new ServiceException("请先处理关联的生产计划，再申请订单反审核");
+        if(OrderAdjustmentImpact.hasCustomerProduction(jdbc,id))
+            throw new ServiceException("原订单仍有关联的生产计划、任务或分项，请通过订单调整单办理");
 
         var linkedPlans=jdbc.queryForList("""
             SELECT plan_no AS "planNo",status FROM biz_material_demand_plan WHERE order_id=? AND status<>'cancelled' FOR UPDATE
@@ -808,6 +838,7 @@ public class CustomerOrderController {
         // 无反审核流程时，由反审核权限直接执行；有绑定时通过流程处理。
         if (!lockApprovalBinding("customer_order_unapprove")) {
             var document=JsonUtils.parseMap(JsonUtils.toJsonString(before.get("document")));
+            OrderApprovedSchedule.captureCustomer(jdbc, id, request.revision(), document);
             document.put("reviewNote",reason);
             jdbc.update("UPDATE biz_customer_order SET status='draft',document=?::jsonb,demand='[]'::jsonb,revision=revision+1,updated_at=now() WHERE id=?",JsonUtils.toJsonString(document),id);
             BusinessAudit.record("客户订单反审核",id,"订单编号",Map.of("订单号",before.get("orderNo"),"状态","approved"),Map.of("状态","draft","反审核原因",reason));
