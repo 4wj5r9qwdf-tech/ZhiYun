@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# 修改标记：ZY-ERP-20261221-公共订单调整，接入任务交接和办结结果
+# 最近修改人员：JY（Codex 辅助）
+# 最近修改时间：2026-12-21
+# 最近测试时间：2026-12-21
+# 测试人员：Codex
+# 测试状态：隔离回归范围见公共订单调整任务记录
 # 文件版本：1.0.0
 # 文件用途：织云 PostgreSQL 新库、历史订单库和 Flyway Community 隔离验证。
 # 功能目的：以实际 SQL 核对新建、接管升级、重复执行和恢复，提供多分支验证的临时实例。
@@ -14,9 +20,10 @@
 # AI辅助工具：Codex
 # 最近修改时间：2026-12-19
 # 修改标记：ZY-ERP-20261219-开发联调测试服务器，试验 Flyway Community 与 SQL 回归。
+# 修改标记：ZY-ERP-20261219-公共订单调整，跟随当前初始化同步升级比较的增量顺序。
 # 最近测试时间：2026-12-19
 # 测试人员：JY
-# 测试状态：Codex 执行。Flyway OSS 11.8.2 和 PostgreSQL 16.16 隔离新库、旧库七份增量、重跑、事务回滚和备份恢复通过。
+# 测试状态：Codex 执行。Flyway OSS 11.8.2 和 PostgreSQL 16.16 隔离新库、旧库八份增量、重跑、事务回滚和备份恢复通过。
 # 测试范围与记录位置：本脚本输出及 ../../Docs/规划/系统与流程/开发联调测试服务器.md。
 
 set -euo pipefail
@@ -161,7 +168,7 @@ upgrade_db=zy_flyway_upgrade
 restore_db=zy_flyway_restore
 comparison_db=zy_flyway_schema_reference
 baseline_version=1
-# 以当前主建表引用顺序为准。后续新增迁移由正式试点另行管理。
+# 以当前主建表引用顺序为准，使历史升级结束后的结构与当前初始化一致。
 migrations=(
     '打印模板_20261216.sql'
     '成品SKU_20261217.sql'
@@ -170,6 +177,10 @@ migrations=(
     '套装规格启停_20261217.sql'
     '自主订单_20261217.sql'
     '自主订单审批_20261218.sql'
+    '公共订单调整_20261219.sql'
+    '订单调整任务人员交接_20261221.sql'
+    '公共订单调整任务结案_20261221.sql'
+    '公共订单调整替代单_20261221.sql'
 )
 latest_version=$((baseline_version + ${#migrations[@]}))
 flyway_bin=$(command -v -- "${FLYWAY_BIN:-flyway}") || fail '请用 FLYWAY_BIN 指定 Flyway Community CLI。'
@@ -240,7 +251,7 @@ edition_pattern='Flyway (OSS|Community) Edition [0-9]+\.[0-9]+\.[0-9]+'
 [[ $flyway_version =~ $edition_pattern ]] || fail '请使用 Flyway Community CLI。'
 printf '%s\n' "$BASH_REMATCH"
 
-# 仅复制固定七份源脚本。去掉独立的外层事务行，由 Flyway 统一提交 SQL 和迁移记录。
+# 仅复制上述源脚本。去掉独立的外层事务行，由 Flyway 统一提交 SQL 和迁移记录。
 # 固定脚本以独占行的 BEGIN; 和 COMMIT; 包裹 SQL。出现 psql 指令或该形态之外的外层内容即停止。
 for index in "${!migrations[@]}"; do
     migration=${migrations[index]}
@@ -314,7 +325,7 @@ flyway_db "$upgrade_db" -baselineVersion="$baseline_version" -baselineDescriptio
 flyway_db "$upgrade_db" migrate
 flyway_db "$upgrade_db" validate
 
-# 逐版本核对迁移历史，确保七份增量是实际应用，且均有可供 validate 校验的校验值。
+# 逐版本核对迁移历史，确保每份增量已实际执行且均有可供 validate 校验的校验值。
 [[ $(owner_sql "$upgrade_db" -Atc "SELECT array_agg(version::int ORDER BY installed_rank) = ARRAY(SELECT generate_series($baseline_version, $latest_version))
     AND bool_and(success AND CASE WHEN installed_rank = 1 THEN type = 'BASELINE' AND checksum IS NULL
         ELSE type = 'SQL' AND checksum IS NOT NULL END) FROM flyway_schema_history") == t ]] \

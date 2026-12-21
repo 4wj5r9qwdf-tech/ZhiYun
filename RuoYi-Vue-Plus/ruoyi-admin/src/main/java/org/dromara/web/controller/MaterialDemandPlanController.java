@@ -20,6 +20,20 @@
  * 修改标记：ZY-ERP-20261219-历史代码首轮审查，投产候选复用独立需求来源校验；旧验证见 Docs/项目记录/2026-12-19-投产算料依据.md。
  * 修改标记：ZY-ERP-20261217-PR1修复，审核前复核投产状态。
  */
+/*
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，未复核的订单口径需求不能继续提审或通过。
+ * 最近测试时间：待复测
+ * 测试人员：JY
+ * 测试状态：待隔离回归。
+ * 测试范围与记录位置：OrderAdjustmentContractTest。
+ * 最近修改人员：JY
+ * 最近修改时间：2026-12-21
+ * 修改标记：公共订单调整，直接审核和受阻动作核对需求待办。
+ * 测试状态：待复测。
+ */
 package org.dromara.web.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
@@ -515,7 +529,9 @@ public class MaterialDemandPlanController {
         String action=Objects.toString(request.action(),"");
         // 仅提审和通过依赖有效来源。遗留失效单据仍可撤回、退回或取消，以便清理。
         boolean advancing = Set.of("submit", "approve").contains(action);
-        if (advancing) plans.lockOrderForOutputDemand(id);
+        boolean reconcileAdjustment = Set.of("approve", "return", "cancel").contains(action);
+        // 调整核对与提审沿用先锁来源订单、再写计划的顺序。
+        if (advancing || reconcileAdjustment) plans.lockOrderForDemandApproval(id);
         var before=plans.detail(id,true);
         assertCategories(before);
         if(!Objects.equals(request.revision(),before.get("revision")))throw new ServiceException("计划版本已变化，请重新加载");
@@ -562,7 +578,10 @@ public class MaterialDemandPlanController {
         }
 
         // 有效来源在订单锁内检查。失效时在更新需求和创建工作流实例之前停止。
-        if (advancing) plans.requireActiveOutputSource(before);
+        if (advancing) {
+            plans.requireActiveOutputSource(before);
+            plans.requireCurrentAdjustmentQuantities(id);
+        }
         int nextRevision=request.revision()+1;
         // 同一动作多次判断时复用命名参数，避免状态、操作人和原因错位。状态和修订号仍用于并发校验。
         var parameters=new MapSqlParameterSource()
@@ -580,6 +599,7 @@ public class MaterialDemandPlanController {
             WHERE id=:id AND revision=:revision AND status=:state
             """,parameters);
         if(changed!=1)throw new ServiceException("计划状态已被其他人更新，请重新加载");
+        if (reconcileAdjustment) plans.reconcileAdjustmentTasks(id,target);
 
         if("submit".equals(action)){
             Long instance=workflows.submit("material_demand_plan",id,nextRevision,Objects.toString(before.get("planNo"),""));

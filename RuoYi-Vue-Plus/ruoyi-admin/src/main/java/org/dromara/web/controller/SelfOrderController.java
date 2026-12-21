@@ -17,6 +17,16 @@
  * 测试状态：隔离 PostgreSQL 及 Maven 回归通过。
  * 测试范围与记录位置：SelfOrderContractTest、SelfOrderApprovalContractTest、StyleOrderSnapshotDeletionTest，见 Maven Surefire 报告。
  */
+/*
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，反审核后保存校验已审目标完工日。
+ * 最近测试时间：待复测
+ * 测试人员：JY
+ * 测试状态：待隔离回归。
+ * 测试范围与记录位置：RuoYi-Vue-Plus/ruoyi-admin/src/test/java/org/dromara/web/controller/SelfOrderApprovalContractTest.java。
+ */
 package org.dromara.web.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
@@ -33,6 +43,7 @@ import org.dromara.system.controller.system.BusinessAudit;
 import org.dromara.web.service.CategoryAccessService;
 import org.dromara.web.service.OrderMaterialCalculation;
 import org.dromara.web.service.SelfOrderApprovalService;
+import org.dromara.web.service.OrderApprovedSchedule;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -47,6 +58,8 @@ import java.util.*;
 public class SelfOrderController {
 
     private static final String APPROVAL_FIELDS = """
+        status='draft' AND EXISTS (SELECT 1 FROM biz_order_approved_schedule s
+            WHERE s.source_type='SELF_ORDER' AND s.order_id=biz_self_order.id) AS "approvedScheduleLocked",
         status,revision,created_by::text AS "createdBy",
         EXISTS (SELECT 1 FROM sys_approval_business_instance a WHERE a.business_type='self_order'
             AND a.business_id=biz_self_order.id AND a.business_revision=biz_self_order.revision
@@ -285,6 +298,8 @@ public class SelfOrderController {
         if (!creating && !"draft".equals(before.get("status"))) {
             throw new ServiceException("仅草稿自主订单可以编辑");
         }
+        // 反审核后仍保留已审目标日期，普通保存可沿用原交期修改数量。
+        if (!creating) OrderApprovedSchedule.verifySelfSave(jdbc, input.id(), input.targetDate());
         var company = jdbc.queryForList("SELECT company_name FROM sys_company WHERE company_id=? AND status='0' AND del_flag='0'",String.class,input.companyId());
         if (company.isEmpty()) throw new ServiceException("请选择有效的归属公司");
         var previous = savedLines(before);

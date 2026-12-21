@@ -19,6 +19,16 @@
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
  * 修改标记：2026-12-18，JY（Codex 辅助），在共享反审核回调处理自主订单。
  */
+/*
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，反审核回调复核在途调整及客户订单下游，保留已审交期。
+ * 最近测试时间：待复测
+ * 测试人员：JY
+ * 测试状态：待隔离回归。
+ * 测试范围与记录位置：OrderAdjustmentContractTest。
+ */
 package org.dromara.web.service;
 
 import lombok.RequiredArgsConstructor;
@@ -73,9 +83,12 @@ public class BusinessDocumentReversalApprovalService {
         if(approved){
             if("customer_order_unapprove".equals(type))reverseCustomerOrder(businessId,revision,reason,opinion);
             else if("material_demand_plan_unapprove".equals(type))reverseMaterialDemandPlan(businessId,revision,reason,opinion);
-            else if(SelfOrderApprovalService.REVERSAL_TYPE.equals(type))
+            else if(SelfOrderApprovalService.REVERSAL_TYPE.equals(type)) {
+                // 与调整建单和生效串行，关联反审核申请期间禁止建立公共调整单。
+                jdbc.queryForObject("SELECT id FROM biz_self_order WHERE id=? FOR UPDATE", Long.class, businessId);
+                OrderAdjustmentService.assertNoPendingAdjustment(jdbc, OrderAdjustmentSource.Type.SELF_ORDER, businessId);
                 SelfOrderApprovalService.updateStatus(jdbc,businessId,revision,"approved","draft",opinion);
-            else throw new ServiceException("不支持的反审核业务类型");
+            } else throw new ServiceException("不支持的反审核业务类型");
         }
         int changed=jdbc.update("""
             UPDATE biz_document_reversal_request SET state=?,result_message=?,updated_at=now()
@@ -95,12 +108,17 @@ public class BusinessDocumentReversalApprovalService {
             FROM biz_customer_order WHERE id=? FOR UPDATE
             """,id);
         if(orders.isEmpty())throw new ServiceException("客户订单不存在，无法完成反审核");
+        // 与公共调整共用原单行锁，阻止在途调整和反审核互相覆盖。
+        OrderAdjustmentService.assertNoPendingAdjustment(jdbc, OrderAdjustmentSource.Type.CUSTOMER_ORDER, id);
         var order=orders.getFirst();
         if(!"approved".equals(order.get("status"))||((Number)order.get("revision")).intValue()!=revision)
             throw new ServiceException("客户订单状态或版本已变化，反审核审批无法生效");
+        if(OrderAdjustmentImpact.hasCustomerProduction(jdbc,id))
+            throw new ServiceException("原订单仍有关联的生产计划、任务或分项，请通过订单调整单办理");
         var activePlans=jdbc.queryForList("SELECT plan_no FROM biz_material_demand_plan WHERE order_id=? AND status<>'cancelled' FOR UPDATE",id);
         if(!activePlans.isEmpty())throw new ServiceException("订单仍有关联的有效物料需求计划，请先完成计划反审核或取消");
         var document=JsonUtils.parseMap(Objects.toString(order.get("document"),"{}"));
+        OrderApprovedSchedule.captureCustomer(jdbc, id, revision, document);
         document.put("reviewNote",opinion);
         int changed=jdbc.update("""
             UPDATE biz_customer_order SET status='draft',document=?::jsonb,demand='[]'::jsonb,

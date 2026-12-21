@@ -17,6 +17,16 @@
  * 测试状态：隔离 PostgreSQL 及 Maven 契约测试通过。
  * 测试范围与记录位置：直接办理、回调和旧反审核详情访问边界，见 Maven Surefire 报告。
  */
+/*
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，回归直接和流程反审核交期保护。
+ * 最近测试时间：待复测
+ * 测试人员：JY
+ * 测试状态：待隔离回归。
+ * 测试范围与记录位置：Maven Surefire SelfOrderApprovalContractTest。
+ */
 package org.dromara.web.controller;
 
 import cn.dev33.satoken.exception.NotPermissionException;
@@ -102,6 +112,11 @@ class SelfOrderApprovalContractTest {
             controller.requestReverseApproval(order, new SelfOrderController.ReverseApprovalRequest(2, "修订生产批次"));
             test.permissions().verify(() -> StpUtil.checkPermission("order:self-order:unapprove"), org.mockito.Mockito.atLeastOnce());
             assertState(test, "draft", 3);
+            assertEquals(true, controller.detail(order).getData().get("approvedScheduleLocked"));
+            var changedDate = new SelfOrderController.Input(order, 3, test.company(), LocalDate.of(2026, 12, 18),
+                LocalDate.of(2026, 12, 27), "【测试】反审后改期", "", edit(test, 3).lines());
+            var protectedDate = assertThrows(ServiceException.class, () -> controller.save(changedDate));
+            assertTrue(protectedDate.getMessage().contains("已审目标完工日"));
             controller.save(edit(test, 3));
             assertState(test, "draft", 4);
             assertEquals(6, quantity(test));
@@ -164,6 +179,11 @@ class SelfOrderApprovalContractTest {
             reversalListener.onProcess(event(approved, "finish", "同意重新确认"));
             reversalListener.onProcess(event(approved, "finish", "重复事件"));
             assertState(test, "draft", 4);
+            assertEquals(true, controller.detail(order).getData().get("approvedScheduleLocked"));
+            assertEquals("2026-12-26", test.jdbc().queryForObject("""
+                SELECT schedule->>'targetDate' FROM biz_order_approved_schedule
+                WHERE source_type='SELF_ORDER' AND order_id=? AND order_revision=3
+                """, String.class, order));
             assertEquals("同意重新确认", reviewNote(test));
             assertEquals(Map.of("state", "approved", "reason", "重新核对数量", "result_message", "同意重新确认"), request(test, approved));
             assertEquals("approved", linkState(test, approved));
@@ -208,7 +228,7 @@ class SelfOrderApprovalContractTest {
             jdbc.update("INSERT INTO flow_user(id,type,processed_by,associated) VALUES (?,'4',?,?)",
                 copy, Long.toString(OTHER_EMPLOYEE), copy);
 
-            var approvals = new CustomerOrderApprovalController(jdbc, null, null, null);
+            var approvals = new CustomerOrderApprovalController(jdbc, null, null, null, null);
             test.login().when(LoginHelper::getUserId).thenReturn(OTHER_EMPLOYEE);
             test.login().when(LoginHelper::getUserIdStr).thenReturn(Long.toString(OTHER_EMPLOYEE));
             test.permissions().when(() -> StpUtil.hasPermission("order:self-order:unapprove")).thenReturn(true);

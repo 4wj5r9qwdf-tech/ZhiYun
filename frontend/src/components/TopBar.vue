@@ -32,6 +32,7 @@ import { useTabsStore } from '../store/tabs'
 import api from '../api'
 import { MODULE_FUNCTIONS } from '../config/modules'
 import { approvalBusinessName, documentBusinessType } from '../utils/approvalBusiness'
+import OrderAdjustmentApprovalSummary from './OrderAdjustmentApprovalSummary.vue'
 import SelfOrderApprovalSummary from './SelfOrderApprovalSummary.vue'
 
 const emit = defineEmits<{ (e: 'search', keyword: string): void }>()
@@ -318,7 +319,8 @@ async function savePassword() {
         <div class="notice-content">{{ selectedNotice?.content || '本条通知未附带正文。' }}</div>
       </a-modal>
       <a-modal :open="!!copiedOrder" :title="`抄送的${approvalBusinessName(copiedOrder?.businessType) || '客户订单'}`" :width="800" :footer="null" @cancel="copiedOrder=undefined">
-        <SelfOrderApprovalSummary v-if="documentBusinessType(copiedOrder?.businessType) === 'self_order'" :order="copiedOrder" />
+        <OrderAdjustmentApprovalSummary v-if="documentBusinessType(copiedOrder?.businessType) === 'order_adjustment'" :order="copiedOrder" />
+        <SelfOrderApprovalSummary v-else-if="documentBusinessType(copiedOrder?.businessType) === 'self_order'" :order="copiedOrder" />
         <a-descriptions v-else-if="copiedOrder" bordered size="small" :column="2"><a-descriptions-item label="订单编号">{{ copiedOrder.orderNo }}</a-descriptions-item><a-descriptions-item label="客户">{{ copiedOrder.document?.customerName || '—' }}</a-descriptions-item><a-descriptions-item label="公司">{{ copiedOrder.document?.companyName || '—' }}</a-descriptions-item><a-descriptions-item label="订单日期">{{ copiedOrder.document?.date || '—' }}</a-descriptions-item></a-descriptions>
         <h4 style="margin-top:20px">审批记录</h4><a-timeline><a-timeline-item v-for="(item,index) in copiedOrder?.history || []" :key="index"><strong>{{ item.nodeName }}</strong> · {{ item.approver || '系统' }} · {{ item.action === 'PASS' ? '通过' : item.action === 'REJECT' ? '退回' : '记录' }}<div>{{ item.message || '' }}</div><small>{{ item.updateTime || '' }}</small></a-timeline-item></a-timeline>
       </a-modal>

@@ -8,6 +8,7 @@
 依赖与引用：frontend/src/components/OrderStyleDetailsPopover.vue；Docs/功能任务/ZY-ERP-20261217-自主订单.md
 初始开发人员：JY；初始开发时间：2026-12-17；当前责任人：JY
 最近修改人员：待确认；AI辅助工具：Codex；最近修改时间：2026-12-19
+修改标记：ZY-ERP-20261219-订单交期保护，反审核后保护已审交期及批次范围。
 修改标记：ZY-ERP-20261217-自主订单，增加品牌、列表款式规格弹层及件套数量汇总。
 修改标记：ZY-ERP-20261217-自主订单，接入提审、审核、反审核及审批中心穿透。
 修改标记：ZY-ERP-20261219-历史代码首轮审查，预检规格行数，并按各行保存的生产方式独立呈现件、套及配套。
@@ -46,7 +47,7 @@ type Line = Spec & { styleId:string; styleCode:string; styleName:string; product
 const statuses = { draft:'草稿', submitted:'待审核', approved:'已审核' }
 type OrderStatus = keyof typeof statuses
 type ApprovalState = { approvalConfigured:boolean; reverseApprovalConfigured:boolean }
-type ReviewState = { status?:OrderStatus; canMaintain?:boolean; workflowManaged?:boolean; reverseApprovalPending?:boolean; reverseApprovalInstanceId?:string }
+type ReviewState = { approvedScheduleLocked?:boolean; status?:OrderStatus; canMaintain?:boolean; workflowManaged?:boolean; reverseApprovalPending?:boolean; reverseApprovalInstanceId?:string }
 type Document = { date:string; batch:string; remark:string; companyName:string; lines:Line[]; reviewNote?:string }
 type Form = Document & ReviewState & { id?:string; revision?:number; orderNo?:string; companyId?:string; targetDate?:string }
 type Order = ReviewState & { id:string; revision:number; orderNo:string; companyId:string; targetDate:string; document:Document }
@@ -315,7 +316,7 @@ function setForm(next:Form) {
 function hydrate(order:Order) {
   setForm({...order.document,id:order.id,revision:order.revision,orderNo:order.orderNo,
     companyId:order.companyId,targetDate:order.targetDate,status:order.status ?? 'draft',canMaintain:order.canMaintain,workflowManaged:order.workflowManaged,
-    reverseApprovalPending:order.reverseApprovalPending,reverseApprovalInstanceId:order.reverseApprovalInstanceId})
+    reverseApprovalPending:order.reverseApprovalPending,reverseApprovalInstanceId:order.reverseApprovalInstanceId,approvedScheduleLocked:order.approvedScheduleLocked === true})
   returnReason.value=''
 }
 function create() {
@@ -566,7 +567,7 @@ function close() {
       <label class="zy-filter-field"><span>订单状态</span><a-select v-model:value="statusFilter" allow-clear style="width:130px" :options="statusOptions" /></label>
     </template>
     <FoundationTable ref="listTable" page-toolbar storage-key="self_order_list" :columns="listColumns" :rows="rows"
-      :server-total="total" :server-page="page" :server-page-size="pageSize" :loading="busy" @page-change="changePage">
+      :server-total="total" :server-page="page" :server-page-size="pageSize" :loading="busy" :action-width="160" @page-change="changePage">
       <template #actions>
         <a-button v-if="permissions('add')" type="primary" @click="create">新增</a-button>
         <a-button type="primary" @click="query">查询</a-button>
@@ -601,7 +602,7 @@ function close() {
         </a-space>
         <span v-else :title="String(row[column.key] ?? '')">{{ row[column.key] ?? '—' }}</span>
       </template>
-      <template #action="{ row }"><a-button size="small" type="primary" :disabled="busy" @click="open(String(row.id))">{{ row.status === 'draft' && row.canMaintain !== false && permissions('edit') ? '编辑' : '查看' }}</a-button></template>
+      <template #action="{ row }"><a-space><a-button v-if="row.status==='approved' && can('order:order-adjustment:list') && can('order:order-adjustment:add')" size="small" @click="router.push({name:'OrderAdjustmentManage',query:{sourceType:'SELF_ORDER',sourceId:String(row.id)}})">调整</a-button><a-button size="small" type="primary" :disabled="busy" @click="open(String(row.id))">{{ row.status === 'draft' && row.canMaintain !== false && permissions('edit') ? '编辑' : '查看' }}</a-button></a-space></template>
     </FoundationTable>
   </StandardListLayout>
   <section v-else class="self-order">
@@ -628,10 +629,11 @@ function close() {
               <a-select v-else v-model:value="form.companyId" :options="options.companies" aria-label="归属公司" />
             </a-form-item>
             <a-form-item label="订单日期" html-for="self-order-date" required><DatePicker id="self-order-date" v-model:value="form.date" value-format="YYYY-MM-DD" /></a-form-item>
-            <a-form-item label="目标完工日期" html-for="self-order-target-date" required><DatePicker id="self-order-target-date" v-model:value="form.targetDate" value-format="YYYY-MM-DD" /></a-form-item>
+            <a-form-item label="目标完工日期" html-for="self-order-target-date" required><DatePicker id="self-order-target-date" v-model:value="form.targetDate" value-format="YYYY-MM-DD" :disabled="readonly || busy || form.approvedScheduleLocked" /></a-form-item>
             <a-form-item label="生产批次"><a-input v-model:value="form.batch" aria-label="生产批次" :maxlength="60" /></a-form-item>
             <a-form-item class="self-order-remark" label="备注"><a-input v-model:value="form.remark" :maxlength="500" /></a-form-item>
           </a-form>
+          <a-alert v-if="form.approvedScheduleLocked" type="info" show-icon message="已审核目标完工日期受保护，改期请使用订单调整单；数量仍可修改。" />
           <a-alert v-if="form.reviewNote" type="info" message="最近处理意见" :description="form.reviewNote" />
         </section>
         <section ref="specSection" class="self-order-card">

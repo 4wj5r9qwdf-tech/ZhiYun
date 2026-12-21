@@ -101,6 +101,7 @@ declare module 'vue' {
     ImportResultTable: typeof import('./../components/ImportResultTable.vue')['default']
     MaterialDemandWorkspace: typeof import('./../components/MaterialDemandWorkspace.vue')['default']
     OperationGuidance: typeof import('./../components/OperationGuidance.vue')['default']
+    OrderAdjustmentApprovalSummary: typeof import('./../components/OrderAdjustmentApprovalSummary.vue')['default']
     OrderDestinationRegion: typeof import('./../components/OrderDestinationRegion.vue')['default']
     OrderMaterialResults: typeof import('./../components/OrderMaterialResults.vue')['default']
     OrderProcessAction: typeof import('./../components/OrderProcessAction.vue')['default']

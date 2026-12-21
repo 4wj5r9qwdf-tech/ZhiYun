@@ -19,6 +19,10 @@
  * 测试范围与记录位置：SelfOrderApprovalContractTest，Maven Surefire 报告。
  * 修改标记：2026-12-18，JY（Codex 辅助），审批中心查询接入自主订单审核与反审核。
  * 修改标记：ZY-ERP-20261217-自主订单，限定跨单反审核的读取权限和适用版本。
+ * 修改标记：ZY-ERP-20261219-公共订单调整，按审批实例读取调整提交快照。
+ * 最近修改人员：JY；最近修改时间：2026-12-21。
+ * 修改标记：ZY-ERP-20261221-调整单实时撤权，读取实例快照时校验实际查看和办理权限。
+ * 测试状态：OrderAdjustmentApprovalContractTest 待复测。
  */
 package org.dromara.web.controller;
 
@@ -42,13 +46,14 @@ import org.dromara.common.core.enums.PushTypeEnum;
 import org.dromara.system.controller.system.BusinessAudit;
 import org.dromara.web.service.CategoryAccessService;
 import org.dromara.web.service.MaterialDemandPlanService;
+import org.dromara.web.service.OrderAdjustmentAssignee;
 import cn.dev33.satoken.stp.StpUtil;
 
 import java.util.Map;
 import java.util.List;
 import java.util.Objects;
 
-/** 客户订单、自主订单与物料需求计划共用的审批详情、催审及单据穿透接口。 */
+/** 订单、订单调整单与物料需求计划共用的审批详情、催审及单据穿透接口。 */
 @RestController
 @RequestMapping("/approval/customer-orders")
 @RequiredArgsConstructor
@@ -68,11 +73,14 @@ public class CustomerOrderApprovalController {
         UNION ALL
         SELECT approval_type.business_type,d.id,d.order_no,d.document::text,d.status,d.target_date
         FROM biz_self_order d CROSS JOIN (VALUES ('self_order'::text),('self_order_unapprove'::text)) approval_type(business_type)
+        UNION ALL
+        SELECT 'order_adjustment'::text,id,adjustment_no,NULL::text,status,NULL::date FROM biz_order_adjustment
         """;
     private final JdbcTemplate jdbc;
     private final ISysMessageService messages;
     private final MaterialDemandPlanService plans;
     private final CategoryAccessService categoryAccess;
+    private final OrderAdjustmentAssignee adjustmentAssignees;
 
     /** 提供审批业务类型到单据快照的统一查询片段。 / Build the shared SQL CTE that resolves supported approval business types to document snapshots. */
     private String businessDocumentsCte(){return "WITH business_documents AS ("+BUSINESS_DOCUMENTS+") ";}
@@ -85,6 +93,7 @@ public class CustomerOrderApprovalController {
             case "material_demand_plan_unapprove" -> "物料需求计划反审核";
             case "self_order" -> "自主订单";
             case "self_order_unapprove" -> "自主订单反审核";
+            case "order_adjustment" -> "订单调整单";
             default -> "客户订单";
         };
     }
@@ -201,6 +210,7 @@ public class CustomerOrderApprovalController {
     @SaCheckPermission("approval:waiting:list")
     @GetMapping("/tasks/{taskId}")
     public R<Map<String, Object>> detail(@PathVariable Long taskId) {
+        // 调整单须对应当前待审修订及流程实例，不能用退回后残留的旧待办打开新修订。
         var orders = jdbc.queryForList(businessDocumentsCte()+"""
             SELECT d.document_no AS "orderNo",d.business_type AS "businessType",d.document,d.status,to_char(d.target_date,'YYYY-MM-DD') AS "targetDate",
                    t.node_code AS "nodeCode",t.node_name AS "nodeName",i.id::text AS "instanceId",d.id::text AS "businessId"
@@ -209,9 +219,13 @@ public class CustomerOrderApprovalController {
             JOIN business_documents d ON d.id=a.business_id AND d.business_type=a.business_type
             WHERE t.id=? AND t.del_flag='0' AND i.del_flag='0' AND i.flow_status='waiting'
               AND a.state='pending'
-              AND d.status=CASE WHEN right(a.business_type,10)='_unapprove' THEN 'approved' ELSE 'submitted' END
+              AND d.status=CASE WHEN a.business_type='order_adjustment' THEN 'PENDING'
+                  WHEN right(a.business_type,10)='_unapprove' THEN 'approved' ELSE 'submitted' END
               AND (a.business_type NOT IN ('self_order','self_order_unapprove') OR EXISTS (
                   SELECT 1 FROM biz_self_order so WHERE so.id=a.business_id AND so.revision=a.business_revision))
+              AND (a.business_type<>'order_adjustment' OR EXISTS (
+                  SELECT 1 FROM biz_order_adjustment o WHERE o.id=a.business_id AND o.revision=a.business_revision
+                    AND o.approval_instance_id=a.instance_id))
               AND (? OR EXISTS (SELECT 1 FROM flow_user u WHERE u.associated=t.id
                   AND u.processed_by=? AND u.type IN ('1','2','3') AND u.del_flag='0'))
             """, taskId, LoginHelper.isSuperAdmin(), LoginHelper.getUserIdStr());
@@ -278,6 +292,7 @@ public class CustomerOrderApprovalController {
     /** 按审批实例类型返回关联业务详情，并再次校验对应业务菜单和物料分类权限。 / Resolve the linked document by type and recheck its business and material-category permissions. */
     private Map<String,Object> enrichBusinessDocument(Map<String,Object> row, boolean activeTask) {
         String type=Objects.toString(row.get("businessType"),"");
+        if ("order_adjustment".equals(type)) return enrichOrderAdjustment(row, activeTask);
         boolean reversal=type.endsWith("_unapprove");
         String documentType=reversal?type.substring(0,type.length()-"_unapprove".length()):type;
         if("customer_order".equals(documentType)) {
@@ -319,6 +334,29 @@ public class CustomerOrderApprovalController {
         if(reversal)plan.put("reversal",reversalInfo(Objects.toString(row.get("instanceId"),"")));
         plan.put("history",instanceHistory(row.get("instanceId").toString()));
         return plan;
+    }
+
+    /** 已校验审批参与权限后，返回该次审批时锁定的调整单内容。 */
+    private Map<String,Object> enrichOrderAdjustment(Map<String,Object> row, boolean activeTask) {
+        var access = adjustmentAssignees.taskAccess(LoginHelper.getUserId());
+        if (!access.canList()) throw new ServiceException("缺少订单调整单查看权限");
+        if (activeTask && !access.canApprove()) throw new ServiceException("缺少订单调整审核权限");
+        // 入口已通过实例参与者授权。这里仅返回该次提交快照，原单不另行开放。
+        long instanceId = Long.parseLong(row.get("instanceId").toString());
+        long adjustmentId = Long.parseLong(row.get("businessId").toString());
+        var snapshots = jdbc.queryForList("""
+            SELECT s.document::text FROM biz_order_adjustment_approval_snapshot s
+            JOIN sys_approval_business_instance a ON a.business_key=s.business_key
+            WHERE a.business_type='order_adjustment' AND a.instance_id=? AND a.business_id=?
+            """, String.class, instanceId, adjustmentId);
+        if (snapshots.isEmpty()) throw new ServiceException("订单调整单审批快照不存在，请联系管理员核对该审批实例");
+
+        // 摘要组件直接读取调整字段，通用审批页面仍使用审批节点和实例信息。
+        var document = JsonUtils.parseMap(snapshots.getFirst());
+        row.put("document", document);
+        row.putAll(document);
+        row.put("history", instanceHistory(Long.toString(instanceId)));
+        return row;
     }
 
     /** 读取本次反审核申请原因和处理结果，供审批人及发起人查看。 / Load the current reversal request reason and result for approvers and initiators. */

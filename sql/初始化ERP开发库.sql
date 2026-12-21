@@ -9,6 +9,7 @@
 -- 当前责任人：待确认
 -- 最近修改人员：Codex（整合）
 -- 最近修改时间：2026-12-19
+-- 修改标记：ZY-ERP-20261219-公共订单调整，核对独立入口与操作权限节点。
 -- 修改标记：ZY-ERP-20261217-自主订单，检查空库初始化的自主订单和打印模板权限节点。
 -- 最近测试时间：2026-12-19
 -- 测试人员：Codex（整合）
@@ -47,7 +48,9 @@ BEGIN
         'rd:bom:review','system:print-template:list','system:print-template:add',
         'system:print-template:edit','system:print-template:remove',
         'order:self-order:list','order:self-order:add','order:self-order:edit',
-        'order:self-order:submit','order:self-order:review','order:self-order:unapprove'
+        'order:self-order:submit','order:self-order:review','order:self-order:unapprove',
+        'order:order-adjustment:list','order:order-adjustment:add','order:order-adjustment:edit',
+        'order:order-adjustment:submit','order:order-adjustment:approve','order:order-adjustment:handle'
     ]) AS required(perm)
     WHERE NOT EXISTS (SELECT 1 FROM sys_menu m WHERE m.perms=required.perm AND m.status='0');
     IF missing_perms IS NOT NULL THEN

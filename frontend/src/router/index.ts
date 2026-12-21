@@ -103,7 +103,7 @@ const router = createRouter({
       { path: 'finished', name: 'ApprovalFinished', component: () => import('../views/ApprovalWorkbench.vue'), props: { kind: 'finished' }, meta: { title: '我的已办', tab: true } },
       { path: 'bindings', name: 'ApprovalBindingManage', component: () => import('../views/ApprovalBindingManage.vue'), meta: { title: '审批对象配置', tab: true } },
     ] },
-    { path: '/order', component: () => import('../views/Home.vue'), children: [{ path: '', name: 'OrderIndex', component: () => import('../views/OrderIndex.vue'), meta: { title: '订单' } }, { path: 'manage', name: 'CustomerOrderManage', component: () => import('../views/CustomerOrderManage.vue'), meta: { title: '客户订单', tab: true } }, { path: 'self-orders', name: 'SelfOrderManage', component: () => import('../views/SelfOrderManage.vue'), meta: { title: '自主订单', tab: true } }, { path: 'customer', name: 'CustomerManage', component: () => import('../views/CustomerManage.vue'), meta: { title: '客户档案', tab: true } }, { path: 'brands', redirect: { name: 'BrandManage' } }, { path: 'demand-plans', name: 'MaterialDemandPlanManage', component: () => import('../views/MaterialDemandPlanManage.vue'), meta: { title: '物料需求计划', tab: true } }] },
+    { path: '/order', component: () => import('../views/Home.vue'), children: [{ path: '', name: 'OrderIndex', component: () => import('../views/OrderIndex.vue'), meta: { title: '订单' } }, { path: 'manage', name: 'CustomerOrderManage', component: () => import('../views/CustomerOrderManage.vue'), meta: { title: '客户订单', tab: true } }, { path: 'adjustments', name: 'OrderAdjustmentManage', component: () => import('../views/OrderAdjustmentManage.vue'), meta: { title: '订单调整单', tab: true } }, { path: 'self-orders', name: 'SelfOrderManage', component: () => import('../views/SelfOrderManage.vue'), meta: { title: '自主订单', tab: true } }, { path: 'customer', name: 'CustomerManage', component: () => import('../views/CustomerManage.vue'), meta: { title: '客户档案', tab: true } }, { path: 'brands', redirect: { name: 'BrandManage' } }, { path: 'demand-plans', name: 'MaterialDemandPlanManage', component: () => import('../views/MaterialDemandPlanManage.vue'), meta: { title: '物料需求计划', tab: true } }] },
     { path: '/production', component: () => import('../views/Home.vue'), children: [
       { path: '', name: 'ProductionIndex', component: () => import('../views/ProductionIndex.vue'), meta: { title: '生产' } },
       // 旧书签进入研发的正式入口，沿用目标页的权限校验和模块高亮。
@@ -194,6 +194,7 @@ const ROUTE_PERMS: Record<string, string> = {
   PrintHiprintComparison: 'system:print-template:list', PrintPdfmeComparison: 'system:print-template:list',
   StyleManage: 'rd:style:list',
   CustomerOrderManage: 'order:customer-order:list',
+  OrderAdjustmentManage: 'order:order-adjustment:list',
   SelfOrderManage: 'order:self-order:list',
   MaterialDemandPlanManage: 'order:material-demand-plan:list',
   ProductionStageManage: 'production:stage:list',

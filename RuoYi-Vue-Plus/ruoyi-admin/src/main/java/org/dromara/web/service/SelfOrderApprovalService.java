@@ -17,6 +17,16 @@
  * 测试状态：隔离 PostgreSQL 及 Maven 契约测试通过。
  * 测试范围与记录位置：SelfOrderApprovalContractTest 的直接办理、回调及幂等性，见 Maven Surefire 报告。
  */
+/*
+ * 最近修改人员：JY
+ * AI辅助工具：Codex
+ * 最近修改时间：2026-12-19
+ * 修改标记：ZY-ERP-20261219-公共订单调整，自主订单反审核前检查在途调整，固化已审目标完工日。
+ * 最近测试时间：待复测
+ * 测试人员：JY
+ * 测试状态：待隔离回归。
+ * 测试范围与记录位置：OrderAdjustmentContractTest。
+ */
 package org.dromara.web.service;
 
 import cn.dev33.satoken.stp.StpUtil;
@@ -110,6 +120,8 @@ public class SelfOrderApprovalService {
         StpUtil.checkPermission("order:self-order:unapprove");
         requireRevision(revision, before);
         if (!"approved".equals(before.get("status"))) throw new ServiceException("只有已审核订单可以申请反审核");
+        // 与公共调整共用原单行锁，阻止在途调整和反审核互相覆盖。
+        OrderAdjustmentService.assertNoPendingAdjustment(jdbc, OrderAdjustmentSource.Type.SELF_ORDER, id);
         String note = Objects.toString(reason, "").strip();
         if (note.isEmpty() || note.length() > 500) throw new ServiceException("请填写反审核原因（最多500字）");
         // 持有订单行锁后重新读取申请，第二个并发请求也能看到先提交的待办。
@@ -140,6 +152,8 @@ public class SelfOrderApprovalService {
 
     /** 反审核结果和直接反审核沿用同一状态更新，保留原订单及审核意见。 */
     static void updateStatus(JdbcTemplate jdbc, Long id, int revision, String state, String target, String note) {
+        // 两条反审核路径共用同一个持锁状态变更，都先保留原审核目标日期。
+        if ("approved".equals(state) && "draft".equals(target)) OrderApprovedSchedule.captureSelf(jdbc, id, revision);
         int changed = jdbc.update("""
             UPDATE biz_self_order SET status=?,revision=revision+1,updated_at=now(),
                 document=jsonb_set(document,'{reviewNote}',to_jsonb(?::text),true)

@@ -18,6 +18,7 @@
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
  * 修改标记：2026-12-18，JY（Codex 辅助），接入自主订单审核与反审核，验证见自主订单任务记录。
+ * 修改标记：ZY-ERP-20261219-公共订单调整，在审批实例启动前固定提交修订快照。
  */
 package org.dromara.web.service;
 
@@ -44,7 +45,8 @@ public class BusinessApprovalWorkflowService {
     private static final Map<String,String> BUSINESS_TYPES = Map.of(
         "customer_order", "客户订单", "material_demand_plan", "物料需求计划",
         "customer_order_unapprove", "客户订单反审核", "material_demand_plan_unapprove", "物料需求计划反审核",
-        "self_order", "自主订单", "self_order_unapprove", "自主订单反审核");
+        "self_order", "自主订单", "self_order_unapprove", "自主订单反审核",
+        "order_adjustment", "订单调整单");
 
     private final JdbcTemplate jdbc;
     private final ObjectProvider<WorkflowService> workflows;
@@ -111,6 +113,20 @@ public class BusinessApprovalWorkflowService {
                 (business_key,business_type,business_id,business_revision,flow_code,state,initiator_id)
             VALUES (?,?,?,?,?,'starting',?)
             """, businessKey, businessType, businessId, revision, flowCode, LoginHelper.getUserId());
+
+        // 在创建引擎实例前固定提交版内容。引擎变量允许通过配置调整，审批历史独立读取已固定的快照。
+        if ("order_adjustment".equals(businessType)) {
+            int snapshots = jdbc.update("""
+                INSERT INTO biz_order_adjustment_approval_snapshot(business_key,document)
+                SELECT ?,jsonb_build_object(
+                    'id',id::text,'adjustmentNo',adjustment_no,'batchNo',batch_no,'sourceType',source_type,
+                    'orderId',order_id::text,'orderNo',order_no,'sourceRevision',source_revision,
+                    'revision',revision,'reason',reason,'customerConfirmation',customer_confirmation,
+                    'changes',changes,'impacts',impacts)
+                FROM biz_order_adjustment WHERE id=? AND revision=?
+                """, businessKey, businessId, revision);
+            if (snapshots != 1) throw new ServiceException("订单调整单版本已变化，请刷新后重新提交");
+        }
 
         var start = new StartProcessDTO();
         start.setBusinessId(businessKey);

@@ -1,4 +1,18 @@
 <!--
+修改标记：ZY-ERP-20261221-公共订单调整，接入任务交接和办结结果
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：Codex
+测试状态：隔离回归范围见公共订单调整任务记录
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-19
+修改标记：ZY-ERP-20261219-公共订单调整，补充跨来源调整契约
+最近测试时间：2026-12-19
+测试人员：Codex
+测试状态：静态核对，运行验证按对应任务记录
+测试范围与记录位置：Docs/功能任务/ZY-ERP-20261219-公共订单调整.md
+既有记录
 文件版本：1.0.0
 文件用途：API/MCP 接口和运行时状态总索引
 功能目的：汇总 ERP REST/MCP 接口契约入口及其运行时接入、发现和可调用状态。
@@ -17,6 +31,12 @@
 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
 既有文件头记录（仅供追溯）
+修改标记：ZY-ERP-20261221-公共调整复核，补充办理权限与批次错误语义
+最近修改人员：JY（Codex 辅助）
+最近修改时间：2026-12-21
+最近测试时间：2026-12-21
+测试人员：Codex
+测试状态：本地接口规则静态核对，服务验证见公共订单调整任务
 -->
 <!--
 文件用途：API/MCP 接口和运行时状态总索引
@@ -382,3 +402,56 @@ clientid: e5cd7e4891bf95d1d19206ce24a7b32e
 状态为 draft（草稿）、submitted（待审核）、approved（已审核）。只有草稿可编辑。未绑定审核流程时可直接审核已保存草稿。绑定后提交进入审批中心，按节点办理，不能从订单直接通过流程。workflowManaged、workflowPending 标识流程接管及待办情况。反审核审批期间保持已审核，reverseApprovalPending 和 reverseApprovalInstanceId 用于提示和查看进度。审批不生成正式物料需求。
 
 主键和 SKU 编码用字符串传输。新明细按款式与规格校验分类权限、规格状态和重复项，保存配套及当时的 SKU，SKU 可空。已有行沿用保存时的快照。详情与保存响应只为原 SKU 为空且有权限查看的完全匹配规格返回 `supplementedSku`。套装须核对发码快照中的子款、颜色、尺码和每套件数；补码字段仅供读取，原 `skuId`、`skuCode` 保留。
+
+## 公共订单调整 order_adjustment
+
+页面使用登录态调用 REST，路径前缀 `/order/order-adjustments`。权限前缀 `order:order-adjustment:`，除本人任务摘要接口外，同时校验对应原订单的读取及数据范围。标识按十进制字符串传输，修订号为整数。未注册专用 MCP 工具。实测边界见[任务记录](../功能任务/ZY-ERP-20261219-公共订单调整.md)。
+
+| 方法及相对路径 | 输入与用途 | 结果或副作用 |
+| --- | --- | --- |
+| GET /sources | sourceType 必填，keyword 可按原订单号检索 | 可见的已审核订单 |
+| GET /source | sourceType、orderId | 当前 sourceRevision、scopes、可调日期及规格行 |
+| GET /list | 可按 sourceType、orderId、batchNo、status 筛选 | 当前权限内的调整记录 |
+| GET /{id} | 调整单主键 | 原单、原因、前后值、影响范围、审批和任务进度 |
+| POST /preview | 一份调整输入 | 返回 changes、impacts 和 canCreate，不保存或占用原单 |
+| POST /batch | requestId 为本次操作 UUID，orders 为调整输入数组 | 按原单独立创建草稿，返回 batchNo 和 results |
+| PUT /{id} | 调整输入另加当前调整单 revision | 保存可编辑的草稿或退回单 |
+| POST /{id}/void | revision、reason 必填 | 作废本人草稿或退回单，保留原因和历史 |
+| POST /{id}/submit | revision | 提交并绑定适用审批流程 |
+| POST /{id}/decision | revision、action 为 approve 或 return，退回必填 reason | 直接审核或退回。已进入审批流程时在审批中心办理 |
+| POST /batch/submit | orders 数组，每项含 id、revision | 逐单提交，逐项返回结果 |
+| POST /batch/decision | 同批量提交，另带 action、reason | 每张单独立校验和办理 |
+| GET /unassigned | pageNum、pageSize | 可见原单范围内未指派、原负责人失效或权限不足的未办任务 |
+| GET /tasks/{taskId}/candidates | keyword、pageNum、pageSize | 校验待办及原单范围，仅返回合格办理人的 userId、name、jobNo |
+| POST /tasks/{taskId}/assign | ownerId、previousOwnerId，首次分配时 previousOwnerId 传 null | 复查原责任人和候选人授权，指派并发送站内提醒 |
+| GET /tasks/{taskId}/handover | 与补派相同权限，允许查已办任务 | canRegister、message、现行交接 id、双方姓名及原因 |
+| POST /tasks/{taskId}/handover | successorId、previousOwnerId、reason | 原下游制单人不能办理且任务未办时，登记并同时改派。仅作用于相同来源、原单和下游目标 |
+| DELETE /tasks/{taskId}/handover | 查询参数 handoverId | 撤销指定登记，保留历史和已分配任务 |
+| POST /tasks/{taskId}/replacement | replacementNo、expectedCurrentTargetId | 原目标取消后关联同源同范围的重编单，重新核对当前目标和访问权限 |
+| GET /my-tasks | status 可为 OPEN、DONE 或省略，按 pageNum、pageSize 分页 | 仅返回本人获派的下游任务摘要，不授予原单查看权 |
+| POST /my-tasks/{taskId}/resolve | mode、reason 必填，按任务主键校验本人身份 | 仅办理本人任务，返回任务摘要 |
+| POST /{id}/tasks/{taskId}/resolve | mode、reason 必填 | 仅记录关联任务办理结果 |
+
+连续调整按同一来源和下游单据归并未办任务。详情 impacts[].targetChanges 保存处理目标。taskStatus 保留 OPEN/DONE，taskOutcome 区分 MERGED（并入后续调整）、AUTO_VERIFIED（下游生效后核销）和 MANUAL（人工办结），历史数据允许为空。本人只见获派范围的规格和交期前后值。人工办结须传 mode（OFFLINE 线下已处理，NO_CHANGE 无需变更），reason 填办理依据或凭据，最长 494 字。关联需求仍待审、退回或撤回待处置，或投产草稿未确认时须先处理下游。currentTargetId 和 replacementNo 指示当前绑定。
+
+查询需 list 权限，预览需 add 或 edit，建单需 add，修改和作废需 edit，提交需 submit，直接审核或退回需 approve，办理任务需 handle。待分配、候选人查询和指派均实时核对 list、approve、handle 及原单可见范围，候选人须账号有效且具备 list、handle。状态包括 DRAFT（草稿）、PENDING（待审核）、RETURNED（退回）、EFFECTIVE（生效）和 VOIDED（作废）。
+
+查询分页使用 pageNum、pageSize，默认第 1 页、每页 20 条，每页最多 100 条，读取 data.rows 和 data.total。写入先检查响应 code，再逐项检查 data.results 的 error。每批 1 至 100 张。网络超时应以原请求标识和相同内容重试，修改内容后作为新操作。不能因总体请求成功就认定全部单据已生效。
+
+调整输入示例，具体主键、修订和范围键须从来源接口取得。
+
+```json
+{
+  "sourceType": "SELF_ORDER",
+  "orderId": "123",
+  "sourceRevision": 2,
+  "reason": "调整入库目标",
+  "changes": [{"scopeKey":"self","afterDate":"2027-01-15"}]
+}
+```
+
+sourceType 取 CUSTOMER_ORDER 或 SELF_ORDER。reason 必填，调整客户承诺交期还须提供 customerConfirmation，文本最长 500 字。changes 为 1 至 500 项，每项以 scopeKey 定位范围。有分批的 PO 也有默认交期范围，此时只在具体批次范围调量。改期传 afterDate（YYYY-MM-DD），调量传 lineKey 和整数 afterQuantity（调整后的目标量）。每个字段在同一请求内只写一次。原单版本过期须读取最新范围并重新确认，调整单版本过期须刷新详情。已生效记录不能重复冲减原单。
+
+批量创建、提审和审核按原单独立事务返回。某一项写入异常时保留其错误，继续处理后续项。调用方应先刷新核对该项实际状态，避免重复发起。直接审核须同时满足实时调整权限及原单访问范围。流程办理在进引擎前复核账号、待办、调整查看和审批权限。已办结任务以相同说明重试不新增办结审计，不同说明拒绝覆盖。
+
+列表和详情的 canMaintain 指示当前人员是否具备制单人身份，操作仍须核对权限和单据状态。workflowManaged 表示当前实例由审批流程办理。本人任务返回 taskId、adjustmentNo、targetType、targetId、targetNo、message、taskStatus、resolution、createdAt、resolvedAt、taskOutcome 和 targetChanges，不返回原订单正文、客户确认内容或其他任务的调整项。办理本人任务需 list 和 handle 权限，状态为 OPEN 或 DONE。待分配清单及人工指派还需 approve 权限和来源单据访问范围。已办结任务不可转派。原订单详情的 approvedScheduleLocked 标识反审核后应保护的交期，批次已有 batchKey 须原样传回。

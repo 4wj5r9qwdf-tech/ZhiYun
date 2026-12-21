@@ -77,7 +77,7 @@ onMounted(load)
 </script>
 <template>
   <StandardListLayout>
-    <template #filters><a-alert type="info" show-icon message="客户订单、自主订单、物料需求计划及其反审核分别绑定流程。未绑定流程时按对应审核或反审核权限操作。生产任务单将在对应功能实施时接入。" /></template>
+    <template #filters><a-alert type="info" show-icon message="客户订单、自主订单、物料需求计划及其反审核分别绑定流程；订单调整单单独绑定流程。未绑定流程时按对应审核或反审核权限操作。生产任务单将在对应功能实施时接入。" /></template>
     <FoundationTable storage-key="approval_binding_list" :columns="columns" :rows="rows" :loading="loading" :action-width="120">
       <template #actions><a-button @click="load">刷新</a-button></template>
       <template #cell="{ column, row }">{{ row[column.key] || '—' }}</template>

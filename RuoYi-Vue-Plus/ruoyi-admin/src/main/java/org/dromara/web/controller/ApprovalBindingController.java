@@ -18,6 +18,7 @@
  * 测试状态：待功能回归；历史测试记录待追溯
  * 测试范围与记录位置：本次为注释/元信息整理；见 Docs/功能任务/ZY-ERP-20261120-既有功能注释整理.md
  * 修改标记：2026-12-18，JY（Codex 辅助），增加自主订单及其反审核的流程绑定。
+ * 修改标记：ZY-ERP-20261219-公共订单调整，独立绑定已发布的调整单流程。
  */
 package org.dromara.web.controller;
 
@@ -47,6 +48,7 @@ public class ApprovalBindingController {
         "customer_order","客户订单", "material_demand_plan","物料需求计划",
         "customer_order_unapprove","客户订单反审核", "material_demand_plan_unapprove","物料需求计划反审核",
         "self_order","自主订单", "self_order_unapprove","自主订单反审核",
+        "order_adjustment","订单调整单",
         "production_task","生产任务单");
 
     public record BindingRequest(String flowCode) {}
@@ -73,13 +75,14 @@ public class ApprovalBindingController {
     @SaCheckPermission("approval:binding:list")
     public R<Map<String,Object>> list() {
         var bindings=jdbc.queryForList("SELECT business_type AS \"businessType\",flow_code AS \"flowCode\",update_time AS \"updateTime\" FROM sys_approval_binding ORDER BY business_type");
-        // 按业务前缀隔离流程候选，避免将客户订单流程误绑定到需求计划。
+        // 调整单使用独立前缀，避免将调整流程列为原订单普通审核的候选。
         var flows=jdbc.queryForList("""
             SELECT flow_code AS "flowCode",flow_name AS "flowName",version,
                    CASE
                      WHEN flow_code LIKE 'order\\_unapprove\\_%' ESCAPE '\\' THEN 'customer_order_unapprove'
                      WHEN flow_code LIKE 'mrp\\_unapprove\\_%' ESCAPE '\\' THEN 'material_demand_plan_unapprove'
                      WHEN flow_code LIKE 'self\\_order\\_unapprove\\_%' ESCAPE '\\' THEN 'self_order_unapprove'
+                     WHEN flow_code LIKE 'adjustment\\_%' ESCAPE '\\' THEN 'order_adjustment'
                      WHEN flow_code LIKE 'order\\_%' ESCAPE '\\' THEN 'customer_order'
                      WHEN flow_code LIKE 'mrp\\_%' ESCAPE '\\' THEN 'material_demand_plan'
                      WHEN flow_code LIKE 'self\\_order\\_%' ESCAPE '\\' THEN 'self_order'
@@ -87,7 +90,7 @@ public class ApprovalBindingController {
             FROM flow_definition
             WHERE is_publish=1 AND activity_status=1 AND del_flag='0'
               AND (flow_code LIKE 'order\\_%' ESCAPE '\\' OR flow_code LIKE 'mrp\\_%' ESCAPE '\\'
-                OR flow_code LIKE 'self\\_order\\_%' ESCAPE '\\')
+                OR flow_code LIKE 'self\\_order\\_%' ESCAPE '\\' OR flow_code LIKE 'adjustment\\_%' ESCAPE '\\')
             ORDER BY flow_name,flow_code
             """);
         return R.ok(Map.of("types",TYPES,"bindings",bindings,"flows",flows));
@@ -126,6 +129,7 @@ public class ApprovalBindingController {
             case "material_demand_plan_unapprove" -> "mrp_unapprove_";
             case "self_order" -> "self_order_";
             case "self_order_unapprove" -> "self_order_unapprove_";
+            case "order_adjustment" -> "adjustment_";
             default -> null;
         };
     }
