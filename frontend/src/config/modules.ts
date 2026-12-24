@@ -1,23 +1,25 @@
 /*
- * 修改标记：ZY-ERP-20261221-独立班组任务入口，按执行权限访问。最近修改人员：JY（Codex 辅助）。最近修改时间：2026-12-21。
- * 文件版本：1.0.1
- * 文件用途：支撑织云 ERP 前端的modules启动、路由、布局或样式。
- * 功能目的：支撑织云 ERP 前端的modules启动、路由、布局或样式。
- * 设计思路：集中管理全局基础行为；业务页面遵循统一模板，权限由服务端复核。
- * 实现方法：由 Vite/Vue 入口加载并向业务页面提供公共依赖或行为。
- * 关键约束：不得与实际 API、权限和页面布局契约冲突。
- * 依赖与引用：Docs/规范/前端规范.md；frontend/src/App.vue；frontend/src/router/index.ts
+ * 文件版本：1.1.1
+ * 文件用途：支撑织云 ERP 前端的全站模块目录与功能卡片聚合入口。
+ * 功能目的：集中导出左侧模块目录与各模块功能卡片，并按赛道聚合生产与库存模块的独立扩展槽位，消除多人并行修改冲突。
+ * 设计思路：保留既有基础与核心功能卡片定义不变，新增生产/库存并行赛道卡片统一从 config/moduleSlots/*.ts 聚合引入，避免同名目录解析歧义。
+ * 实现方法：由 Vite/Vue 入口加载，复用 config/moduleSlots/types.ts 共享类型并展开各赛道扩展卡片数组。
+ * 关键约束：不得改变既有功能卡片的 key、route、module 与权限码语义；新赛道卡片只在对应子文件追加。
+ * 依赖与引用：Docs/规范/前端规范.md；frontend/src/App.vue；frontend/src/router/index.ts；frontend/src/config/moduleSlots/types.ts；Docs/功能任务/ZY-ERP-20261224-生产并行防冲突脚手架.md
  * 初始开发人员：JY（织云项目自研内容）
  * 初始开发时间：待追溯（不以补录时间代替原始开发时间）
  * 当前责任人：JY（项目维护责任；框架文件仅限项目改造范围）
- * 最近修改人员：JY（Codex 辅助）
- * 最近修改时间：2026-12-17
- * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
- * 最近测试时间：2026-12-17
- * 测试人员：待确认（Codex 辅助）
- * 测试状态：本次核对文件头和相关引用，运行验证及覆盖边界见复审记录。
- * 测试范围与记录位置：`Docs/项目记录/2026-12-17-文件头与业务注释复审.md`
+ * 最近修改人员：lfg
+ * AI辅助工具：Antigravity
+ * 最近修改时间：2026-12-24
+ * 修改标记：ZY-T-0006-改由config/moduleSlots聚合扩展卡片以消除同名目录解析歧义
+ * 最近测试时间：2026-12-24
+ * 测试人员：lfg
+ * 测试状态：本地前端全量单测、构建与 Chrome 实机路由回归通过，详情见任务记录（待独立复审与正式提交）
+ * 测试范围与记录位置：Docs/功能任务/ZY-ERP-20261224-生产并行防冲突脚手架.md
  * 既有文件头记录（仅供追溯）
+ * 修改标记：ZY-ERP-20261221-独立班组任务入口，按执行权限访问。最近修改人员：JY（Codex 辅助）。最近修改时间：2026-12-21。
+ * 修改标记：ZY-ERP-20261217-审查文件头与业务注释，通过 zhiyun-review Skill 复审补齐元信息。
  */
 // 文件用途：支撑织云 ERP 前端的modules启动、路由、布局或样式。
 // 文件版本：1.0.1
@@ -38,6 +40,17 @@
 // 既有测试记录（2026-11-20）：注释整理时未执行功能测试；历史测试记录待追溯。
 // 最近测试时间、测试人员及结果：见 Docs/功能任务/ZY-ERP-20261207-生产计划.md。
 import { canEnter } from '../utils/perms'
+import type { FunctionDef, ModuleDef } from './moduleSlots/types'
+import { INVENTORY_EXTRA_FUNCTIONS } from './moduleSlots/inventory'
+import { PRODUCTION_FLOW_FUNCTIONS } from './moduleSlots/productionFlow'
+import { CUTTING_FUNCTIONS } from './moduleSlots/cutting'
+import { SEWING_FUNCTIONS } from './moduleSlots/sewing'
+import { OUTSOURCING_FUNCTIONS } from './moduleSlots/outsourcing'
+import { FINISHING_FUNCTIONS } from './moduleSlots/finishing'
+import { SHIPPING_FUNCTIONS } from './moduleSlots/shipping'
+
+// 保持既有导出符号完全兼容，供工作台、顶栏和各模块首页直接引用。
+export type { ModuleDef, FunctionDef }
 /**
  * 全站目录配置（系统级，集中维护）：
  * - modules：左侧竖排模块导航（Home/Workbench 共用）
@@ -46,8 +59,6 @@ import { canEnter } from '../utils/perms'
  */
 
 // 模块首页路由供工作台和业务页共用。未配置路由时，该模块显示开发中提示。
-export interface ModuleDef { key: string; icon: string; label: string; homeRoute?: string }
-
 export const MODULES: ModuleDef[] = [
   { key: 'workbench', icon: 'DashboardOutlined', label: '工作台', homeRoute: 'Workbench' },
   { key: 'order', icon: 'ShoppingOutlined', label: '订单', homeRoute: 'OrderIndex' },
@@ -64,8 +75,6 @@ export const MODULES: ModuleDef[] = [
 ]
 
 // 功能卡片目录：moduleKey → 功能列表（key 唯一，route=路由 name，module=所属模块）
-export interface FunctionDef { key: string; title: string; desc: string; icon: string; route: string; module: string; perm?: string }
-
 // 各环节复用同一计划来源和权限。此目录同时用于功能卡片、路由和调度台穿透。
 export const PRODUCTION_WORK = {
   arrival: { title:'到料计划', path:'arrival-plans', route:'ProductionArrivalPlans', icon:'InboxOutlined', desc:'按物料、供料方式及 PO 安排预计到料' },
@@ -80,6 +89,12 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'production_output_plan', title: '投产计划', desc: '按订单和交付批次编制承接量、加裁和投产量', icon: 'ProfileOutlined', route: 'OutputPlanManage', module: 'prod', perm: 'production:plan:list' },
   ...Object.entries(PRODUCTION_WORK).map(([key,work])=>({key:`production_${key}`,title:work.title,
     desc:work.desc,icon:work.icon,route:work.route,module:'prod',perm:'production:plan:list'})),
+  // 生产模块各并行赛道（流转/裁剪/缝制/外协/后整）扩展卡片由独立子文件聚合，避免多人并行修改本文件。
+  ...PRODUCTION_FLOW_FUNCTIONS,
+  ...CUTTING_FUNCTIONS,
+  ...SEWING_FUNCTIONS,
+  ...OUTSOURCING_FUNCTIONS,
+  ...FINISHING_FUNCTIONS,
   { key: 'approval_categories', title: '流程类别', desc: '维护审批流程分类', icon: 'FolderOutlined', route: 'ApprovalCategories', module: 'approve', perm: 'workflow:category:list' },
   { key: 'approval_definitions', title: '流程定义', desc: '查看审批流程', icon: 'ApartmentOutlined', route: 'ApprovalDefinitions', module: 'approve', perm: 'workflow:definition:list' },
   { key: 'approval_instances', title: '流程实例', desc: '查看运行中与已结束的流程实例', icon: 'ClusterOutlined', route: 'ApprovalInstances', module: 'approve', perm: 'workflow:instance:list' },
@@ -148,6 +163,9 @@ export const MODULE_FUNCTIONS: FunctionDef[] = [
   { key: 'inventory_warehouse', title: '仓库管理', desc: '维护仓库档案、类型标签与负责人', icon: 'DatabaseOutlined', route: 'WarehouseManage', module: 'stock', perm: 'inventory:warehouse:list' },
   { key: 'inventory_location', title: '仓库布局', desc: '维护库区、货架、货位及所属关系', icon: 'EnvironmentOutlined', route: 'WarehouseLayoutManage', module: 'stock', perm: 'inventory:location:list' },
   { key: 'inventory_material', title: '物料档案', desc: '维护库存、采购和BOM共用物料资料', icon: 'InboxOutlined', route: 'MaterialManage', module: 'stock', perm: 'inventory:material:list' },
+  // 库存与成品入库发运赛道扩展卡片由独立子文件聚合，避免多人并行修改本文件。
+  ...INVENTORY_EXTRA_FUNCTIONS,
+  ...SHIPPING_FUNCTIONS,
 ]
 
 // 取某模块的功能卡片
